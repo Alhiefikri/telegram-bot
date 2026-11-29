@@ -190,6 +190,7 @@ final class CanbosoPostgresConcurrencyTest extends TestCase
         Http::swap(new Factory);
         Http::preventStrayRequests();
         $version = $supplier->fresh()->version;
+        $skuObservedAt = $sku->fresh()->synced_at->toISOString();
 
         $results = $this->withBarriers(function (string $directory) use ($supplier): array {
             return $this->race([
@@ -232,9 +233,12 @@ final class CanbosoPostgresConcurrencyTest extends TestCase
         $this->assertSame(1_000_000, $supplier->fresh()->reserved_balance_micros);
         $this->assertNull($supplier->fresh()->sync_token);
         $this->assertNull($supplier->fresh()->sync_lease_expires_at);
-        $this->assertSame(9, $sku->fresh()->stock);
+        // The provider's one-unit drop may already be this unsettled purchase.
+        // Keep the pre-debit observation and subtract the local hold only once.
+        $this->assertSame(10, $sku->fresh()->stock);
+        $this->assertSame($skuObservedAt, $sku->fresh()->synced_at->toISOString());
         $this->assertSame(1, $sku->fresh()->reserved_quantity);
-        $this->assertSame(8, $product->fresh()->supplier_available_stock);
+        $this->assertSame(9, $product->fresh()->supplier_available_stock);
         $this->assertSame(0, $product->fresh()->stock);
         $this->assertSame(0, ProductStockItem::count());
         $this->assertNull($purchase->fresh()->committed_at);
