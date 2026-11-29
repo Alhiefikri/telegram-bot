@@ -440,16 +440,20 @@ final class SupplierHealthTest extends NonTransactionalDatabaseTestCase
     public function test_scheduler_spaces_prodseller_catalog_reads_to_leave_recovery_budget(): void
     {
         $supplier = $this->supplier(['synced_at' => null, 'sync_expires_at' => null]);
-        $products = array_map(fn ($id) => ['id' => 'sku-'.$id, 'name' => 'Fixture', 'price' => '1', 'stock' => 1], range(1, 30));
-        Http::fake(fn ($request) => Http::response(str_ends_with($request->url(), '/balance') ? ['balance' => '10'] : ['products' => $products]));
+        $products = array_map(fn ($id) => ['id' => 'sku-'.$id, 'name' => 'Fixture', 'price' => '1', 'inStock' => true], range(1, 30));
+        Http::fake(fn ($request) => Http::response(match (basename($request->url())) {
+            'balance' => ['balance' => '10'],
+            'products' => ['products' => $products],
+            default => ['id' => basename($request->url()), 'name' => 'Fixture', 'price' => '1', 'stock' => 1],
+        }));
         $this->artisan('suppliers:sync')->assertSuccessful();
-        Http::assertSentCount(2);
+        Http::assertSentCount(32);
         $this->travel(2)->minutes();
         $this->artisan('suppliers:sync')->assertSuccessful();
-        Http::assertSentCount(2);
+        Http::assertSentCount(32);
         $this->travel(1)->minutes();
         $this->artisan('suppliers:sync')->assertSuccessful();
-        Http::assertSentCount(4);
+        Http::assertSentCount(64);
         $this->assertTrue($supplier->fresh()->sync_expires_at->isFuture());
     }
 

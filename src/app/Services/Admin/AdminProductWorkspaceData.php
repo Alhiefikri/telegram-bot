@@ -23,7 +23,7 @@ final class AdminProductWorkspaceData
         'appearance' => ['icon', 'is_active', 'featured_rank', 'image_path', 'telegram_image_path', 'telegram_channel_image_path'],
     ];
 
-    public const CATALOG_COLUMNS = ['id', 'supplier_id', 'external_id', 'name', 'stock', 'orderable', 'requires_input', 'currency', 'unit_price_micros', 'price_tiers', 'bulk_discounts'];
+    public const CATALOG_COLUMNS = ['id', 'supplier_id', 'external_id', 'name', 'stock', 'orderable', 'requires_input', 'currency', 'unit_price_micros', 'price_tiers', 'bulk_discounts', 'synced_at'];
 
     public const SUPPLIER_COLUMNS = ['id', 'name', 'provider', 'currency', 'exchange_rate_idr', 'is_active', 'version', 'synced_at', 'sync_expires_at'];
 
@@ -123,10 +123,12 @@ final class AdminProductWorkspaceData
 
     public function supplier(SupplierCatalogItem $item): array
     {
+        $expiry = $item->observationExpiresAt($item->supplier);
+
         return $item->supplier->only(['id', 'name', 'provider', 'currency', 'exchange_rate_idr', 'is_active']) + [
-            'synced_at' => $item->supplier->synced_at?->toISOString(),
-            'sync_expires_at' => $item->supplier->sync_expires_at?->toISOString(),
-            'is_fresh' => $item->supplier->sync_expires_at?->isFuture() === true,
+            'synced_at' => $item->synced_at?->toISOString(),
+            'sync_expires_at' => $expiry?->toISOString(),
+            'is_fresh' => $expiry?->isFuture() === true,
         ];
     }
 

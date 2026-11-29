@@ -22,6 +22,7 @@ use App\Services\ProductWaitlistNotificationService;
 use App\Services\Suppliers\SupplierAvailability;
 use App\Services\Suppliers\SupplierCatalogSync;
 use App\Services\Suppliers\SupplierMoney;
+use App\Services\Suppliers\SupplierPricing;
 use App\Services\Telegram\StockNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramCatalogProjectionCache;
 use App\Services\Telegram\TelegramProductNotificationService;
@@ -647,6 +648,52 @@ final class SupplierAvailabilityTest extends TestCase
         $this->assertTrue($supplier->fresh()->sync_expires_at->greaterThan($originalExpiry));
         $this->assertSame(10, $product->fresh()->availableStock());
         $this->assertSame(1, InventoryMovement::query()->count());
+    }
+
+    public function test_prodseller_scheduler_keeps_positive_stock_visible_and_never_sells_expired_stock(): void
+    {
+        [$product, $supplier, $item] = $this->mapped();
+        $list = array_map(fn (int $id): array => ['id' => 'sku-'.$id, 'name' => 'Fixture', 'price' => '1', 'inStock' => true], range(1, 60));
+        Http::fake(fn ($request) => Http::response(match (basename($request->url())) {
+            'balance' => ['balance' => '10'],
+            'products' => ['products' => $list],
+            default => array_replace($this->row(20), ['id' => basename($request->url())]),
+        }));
+
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        $this->assertSame(10, $product->fresh()->availableStock());
+        Http::assertSentCount(62);
+        for ($minute = 1; $minute <= 5; $minute++) {
+            $this->travel(1)->minute();
+            $this->artisan('suppliers:sync')->assertSuccessful();
+            $this->assertSame(10, $product->fresh()->availableStock());
+        }
+        Http::assertSentCount(62);
+        $this->assertSame(20, $item->fresh()->stock);
+        $this->assertSame(10_000_000, $supplier->fresh()->balance_micros);
+        $this->assertSame(1_000_000, app(SupplierPricing::class)->acquirableCostMicros($supplier->fresh(), $item->fresh(), 1));
+        $this->travel(1)->minute();
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        Http::assertSentCount(124);
+        $this->assertSame(10, $product->fresh()->availableStock());
+
+        $this->travelTo($supplier->fresh()->sync_expires_at);
+        $this->assertSame(0, $product->fresh()->availableStock());
+        $this->assertNull(app(SupplierPricing::class)->acquirableCostMicros($supplier->fresh(), $item->fresh(), 1));
+    }
+
+    public function test_prodseller_does_not_throttle_large_catalogs_that_include_stock_inline(): void
+    {
+        [$product, $supplier] = $this->mapped();
+        $products = array_map(fn (int $id): array => array_replace($this->row(20), ['id' => 'sku-'.$id]), range(1, 60));
+        Http::fake(fn ($request) => Http::response(str_ends_with($request->url(), '/balance') ? ['balance' => '10'] : ['products' => $products]));
+
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        $this->assertTrue($supplier->fresh()->sync_expires_at->equalTo(now()->addMinutes(5)));
+        $this->travel(1)->minute();
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        Http::assertSentCount(4);
+        $this->assertSame(10, $product->fresh()->availableStock());
     }
 
     public function test_failed_supplier_does_not_starve_an_unattempted_connection(): void

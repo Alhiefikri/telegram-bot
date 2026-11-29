@@ -211,7 +211,7 @@ final class ProductSupplierManager
                 foreach ($sources as $source) {
                     $item = $source->catalogItem;
                     $supplier = $item->supplier;
-                    if (! $supplier->is_active || ! $supplier->currency_confirmed || ! $supplier->sync_expires_at?->isFuture() || ! $item->orderable || $item->requires_input || ($item->currency !== null && $item->currency !== $supplier->currency)) {
+                    if (! $supplier->is_active || ! $supplier->currency_confirmed || ! $item->observationExpiresAt($supplier)?->isFuture() || ! $item->orderable || $item->requires_input || ($item->currency !== null && $item->currency !== $supplier->currency)) {
                         continue;
                     }
                     $micros = $this->pricing->costMicros($item, 1);

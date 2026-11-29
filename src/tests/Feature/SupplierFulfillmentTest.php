@@ -1152,6 +1152,44 @@ class SupplierFulfillmentTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    #[DataProvider('stockBeforeConcurrentProdSellerSync')]
+    public function test_prodseller_purchase_and_catalog_sync_reconcile_stock(int $stockBefore, int $observed, int $afterPurchase): void
+    {
+        [$product, $supplier, $sku, $cart] = $this->fixture();
+        $sku->update(['stock' => $stockBefore]);
+        $order = $this->checkout($cart);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        Http::fake(function ($request) use ($supplier, $sku, $observed) {
+            if ($request->method() === 'GET') {
+                return Http::response(str_ends_with($request->url(), '/balance')
+                    ? ['balance' => '9']
+                    : ['products' => [
+                        ['id' => 'fixture-sku', 'name' => 'Private', 'price' => '1', 'stock' => $observed],
+                        ['id' => 'unrelated-sku', 'name' => 'Unrelated', 'price' => '1', 'stock' => 8],
+                    ]]);
+            }
+            $this->travel(1)->minute();
+            $this->assertTrue(app(SupplierCatalogSync::class)->sync($supplier));
+            $this->assertSame($observed === 1 ? 2 : $observed, $sku->fresh()->stock);
+            $this->assertTrue($sku->fresh()->synced_at->equalTo($sku->synced_at));
+            $freshSupplier = $supplier->fresh();
+            $this->assertEquals($freshSupplier->synced_at, SupplierCatalogItem::where('external_id', 'unrelated-sku')->sole()->synced_at);
+            $this->assertEquals($sku->synced_at->addMinutes(5), $sku->fresh()->observationExpiresAt($freshSupplier));
+
+            return Http::response(['status' => 'delivered', 'orderId' => 'sync-during-purchase', 'quantity' => 1, 'amount' => '1', 'deliveredKeys' => ['fixture-only-key']]);
+        });
+        app(SupplierFulfillmentService::class)->process(SupplierFulfillment::where('order_id', $order->id)->sole()->id);
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(9_000_000, $supplier->fresh()->balance_micros);
+        $this->assertSame($afterPurchase, $product->fresh()->availableStock());
+        $this->assertSame($afterPurchase, $sku->fresh()->stock);
+    }
+
+    public static function stockBeforeConcurrentProdSellerSync(): array
+    {
+        return ['only our purchase affected stock' => [2, 1, 1], 'stock also fell independently' => [20, 5, 4]];
+    }
+
     public function test_metadata_omission_cannot_erase_a_previously_observed_quantity_mismatch(): void
     {
         [, $supplier, , $cart] = $this->fixture();

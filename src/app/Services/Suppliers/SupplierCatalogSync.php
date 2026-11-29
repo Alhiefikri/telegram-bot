@@ -14,7 +14,10 @@ use Illuminate\Support\Str;
 
 final class SupplierCatalogSync
 {
-    public const FRESHNESS_SECONDS = 300;
+    public const FRESHNESS_SECONDS = Supplier::OBSERVATION_FRESHNESS_SECONDS;
+
+    // Leave room for the minute scheduler tick and the bounded snapshot read.
+    private const SCHEDULER_MARGIN_SECONDS = 120;
 
     public function __construct(private readonly SupplierClient $client, private readonly SupplierAvailability $availability) {}
 
@@ -80,13 +83,18 @@ final class SupplierCatalogSync
                         return false;
                     }
                 }
-                // Any provider wallet may already include an unsettled purchase's
-                // debit. Keep the pre-debit wallet until local finalization, but
-                // refresh catalog observations and freshness independently.
-                $balanceBlocked = SupplierPurchase::query()->where('supplier_id', $locked->id)
-                    ->whereNull('committed_at')->whereIn('state', ['sending', 'ambiguous', 'awaiting_delivery', 'review'])->exists();
+                // The remote snapshot may already include an unsettled purchase.
+                // Keep both its wallet and affected SKU observations on the local
+                // pre-debit baseline so finalization debits them exactly once.
+                $unsettled = SupplierPurchase::query()->where('supplier_id', $locked->id)
+                    ->whereNull('committed_at')->whereIn('state', ['sending', 'ambiguous', 'awaiting_delivery', 'review']);
+                $pendingUnits = $unsettled->selectRaw('supplier_catalog_item_id, SUM(quantity) AS units')
+                    ->groupBy('supplier_catalog_item_id')->pluck('units', 'supplier_catalog_item_id');
+                $balanceBlocked = $pendingUnits->isNotEmpty();
                 SupplierCatalogItem::query()->where(fn ($query) => $query->where('supplier_id', $locked->id)->orWhereIn('id', $mappedItems))
                     ->select('id')->orderBy('id')->lockForUpdate()->get();
+                $withheld = $balanceBlocked ? $locked->catalogItems()->whereIn('id', $pendingUnits->keys())
+                    ->get(['id', 'external_id', 'stock', 'synced_at'])->keyBy('external_id') : new Collection;
                 $previousItems = SupplierHealthService::adminTarget() === null
                     ? new Collection
                     : SupplierCatalogItem::query()->where('supplier_id', $locked->id)->whereIn('id', $mappedItems)
@@ -95,6 +103,14 @@ final class SupplierCatalogSync
                 $now = now();
                 $rows = [];
                 foreach ($snapshot->products as $item) {
+                    $baseline = $withheld->get($item->externalId);
+                    $stock = $item->stock;
+                    if ($baseline !== null && $stock !== null && $baseline->stock !== null
+                        && $baseline->stock - $stock <= (int) $pendingUnits[$baseline->id]) {
+                        // The difference can be explained by our pending orders.
+                        // A larger drop cannot: use the lower provider count.
+                        $stock = $baseline->stock;
+                    }
                     $rows[] = [
                         'supplier_id' => $locked->id,
                         'external_id' => $item->externalId,
@@ -102,12 +118,12 @@ final class SupplierCatalogSync
                         'description' => $item->description,
                         'currency' => $snapshot->currency,
                         'unit_price_micros' => $item->unitPriceMicros,
-                        'stock' => $item->stock,
+                        'stock' => $stock,
                         'orderable' => $item->orderable,
                         'requires_input' => $item->requiresInput,
                         'price_tiers' => json_encode($item->priceTiers, JSON_THROW_ON_ERROR),
                         'bulk_discounts' => json_encode($item->bulkDiscounts, JSON_THROW_ON_ERROR),
-                        'synced_at' => $now,
+                        'synced_at' => $baseline === null ? $now : $baseline->synced_at,
                         'created_at' => $now,
                         'updated_at' => $now,
                     ];
@@ -123,6 +139,12 @@ final class SupplierCatalogSync
                     ->whereNotIn('external_id', array_column($rows, 'external_id'))
                     ->update(['stock' => 0, 'orderable' => false, 'synced_at' => $now, 'updated_at' => $now]);
                 $balance = $balanceBlocked ? $locked->balance_micros : $snapshot->balanceMicros;
+                // Budget for balance/list plus actual detail reads, retaining
+                // headroom for purchases and exact-order recovery.
+                $delay = $locked->provider === 'prodseller'
+                    ? max(60, (int) ceil(($snapshot->productDetailReads + 2) * 900 / 180))
+                    : 60;
+                $freshness = max(self::FRESHNESS_SECONDS, $delay + self::SCHEDULER_MARGIN_SECONDS);
                 if ($locked->sync_expires_at?->isFuture() !== true) {
                     DB::table('supplier_health_states')->where('supplier_id', $locked->id)->update(['error_recovered_at' => null]);
                 }
@@ -130,13 +152,9 @@ final class SupplierCatalogSync
                     'balance_micros' => $balance,
                     'balance_observed_at' => $balanceBlocked ? $locked->balance_observed_at : $now,
                     'synced_at' => $now,
-                    // Reserve headroom for exact-order recovery and purchases.
-                    // ProdSeller may require a detail GET for every catalog row.
-                    'sync_next_attempt_at' => $now->copy()->addSeconds($locked->provider === 'prodseller'
-                        ? max(60, (int) ceil((count($snapshot->products) + 2) * 900 / 180))
-                        : 60),
+                    'sync_next_attempt_at' => $now->copy()->addSeconds($delay),
                     'sync_failures' => 0,
-                    'sync_expires_at' => $now->copy()->addSeconds(self::FRESHNESS_SECONDS),
+                    'sync_expires_at' => $now->copy()->addSeconds($freshness),
                     'sync_token' => null,
                     'sync_lease_expires_at' => null,
                     'last_error' => null,

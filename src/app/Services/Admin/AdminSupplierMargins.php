@@ -234,7 +234,7 @@ final class AdminSupplierMargins
             && SupplierProvider::tryFrom($supplier->provider) !== null
             && SupplierExchangeRate::isStorable($supplier->currency, $supplier->exchange_rate_idr)
             && ($item->currency === null || $item->currency === $supplier->currency);
-        $stale = $valid && ($item->synced_at === null || $supplier->synced_at === null || ! $supplier->sync_expires_at?->isFuture());
+        $stale = $valid && ! $item->observationExpiresAt($supplier)?->isFuture();
         $cost = null;
         $acquirable = false;
         try {

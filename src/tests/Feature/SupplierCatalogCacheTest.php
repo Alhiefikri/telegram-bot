@@ -75,6 +75,7 @@ final class SupplierCatalogCacheTest extends NonTransactionalDatabaseTestCase
         for ($i = 0; $i < 3; $i++) {
             $this->travel(1)->minutes();
             $this->supplier->forceFill(['synced_at' => now(), 'sync_expires_at' => now()->addMinutes(5)])->save();
+            $this->item->update(['synced_at' => now()]);
             $this->refreshAvailability();
             $this->assertSame($versions, $this->versions());
             $this->assertSame(0, $this->catalogProductQueries());
@@ -127,6 +128,7 @@ final class SupplierCatalogCacheTest extends NonTransactionalDatabaseTestCase
         $this->travel(5)->minutes();
         $this->assertStock(0);
         $this->supplier->forceFill(['synced_at' => now(), 'sync_expires_at' => now()->addMinutes(5)])->save();
+        $this->item->update(['synced_at' => now()]);
         $this->refreshAvailability();
         $this->assertStock(10);
     }

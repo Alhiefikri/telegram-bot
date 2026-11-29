@@ -11,6 +11,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 #[Hidden(['api_key', 'sync_token', 'webhook_secret', 'external_account_id', 'account_metadata'])]
 class Supplier extends Model
 {
+    public const OBSERVATION_FRESHNESS_SECONDS = 300;
+
     protected function casts(): array
     {
         return [

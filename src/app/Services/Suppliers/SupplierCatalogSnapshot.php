@@ -10,5 +10,6 @@ final readonly class SupplierCatalogSnapshot
         public string $currency,
         public array $products,
         public array $accountMetadata = [],
+        public int $productDetailReads = 0,
     ) {}
 }

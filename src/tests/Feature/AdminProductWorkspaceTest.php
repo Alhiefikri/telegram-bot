@@ -497,7 +497,9 @@ final class AdminProductWorkspaceTest extends TestCase
             ->assertJsonStructure(['sources' => [['supplier' => ['synced_at', 'sync_expires_at']]], 'stock' => ['supplier_available_until']]);
 
         $product->forceFill(['supplier_available_until' => now()->addMinute()])->save();
-        $item->supplier->forceFill(['sync_expires_at' => now()->addHour()])->save();
+        $observedAt = now()->startOfSecond();
+        $item->supplier->forceFill(['synced_at' => $observedAt, 'sync_expires_at' => $observedAt->copy()->addMinutes(5)])->save();
+        $item->update(['synced_at' => $observedAt]);
         $this->getJson(route('admin.products.workspace', $product))->assertOk()
             ->assertJsonPath('sources.0.supplier.is_fresh', true)
             ->assertJsonPath('stock.supplier_available_stock', 12)
@@ -580,7 +582,9 @@ final class AdminProductWorkspaceTest extends TestCase
         $this->manager();
         $product = $this->tieredProduct();
         $item = $this->catalogItem();
-        $item->supplier->forceFill(['is_active' => true, 'sync_expires_at' => now()->addHour()])->save();
+        $observedAt = now()->startOfSecond();
+        $item->supplier->forceFill(['is_active' => true, 'synced_at' => $observedAt, 'sync_expires_at' => $observedAt->copy()->addMinutes(5)])->save();
+        $item->update(['synced_at' => $observedAt]);
         $this->source($product, $item, ['is_active' => true]);
         $this->postJson(route('admin.products.supplier-pricing', $product), ['version' => 0, 'mode' => 'fixed', 'markup_basis_points' => 0, 'profit_idr' => 0, 'minimum_profit_idr' => 0, 'rounding_idr' => 1])
             ->assertUnprocessable()->assertJsonValidationErrors('mode');

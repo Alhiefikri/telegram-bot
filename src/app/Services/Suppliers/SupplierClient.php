@@ -105,7 +105,7 @@ final class SupplierClient
             throw new SupplierUnavailable('snapshot_timeout');
         }
 
-        return new SupplierCatalogSnapshot($balance, $supplier->currency, $products);
+        return new SupplierCatalogSnapshot($balance, $supplier->currency, $products, productDetailReads: $detailCount);
     }
 
     public function purchase(Supplier $supplier, SupplierCatalogItem $item, int $quantity, string $reference): SupplierOrderResult

@@ -91,8 +91,7 @@ final class SupplierAvailability
 
                 continue;
             }
-            if ($supplier->synced_at === null || $supplier->sync_expires_at === null
-                || ! $supplier->sync_expires_at->isFuture() || $item->synced_at === null) {
+            if (! $item->observationExpiresAt($supplier)?->isFuture()) {
                 $reasons[] = 'Observasi katalog supplier sudah stale; sinkronkan sebelum kapasitas dapat digunakan.';
 
                 continue;
@@ -186,7 +185,8 @@ final class SupplierAvailability
                     || ($item->currency !== null && $item->currency !== $supplier->currency) || ! $item->orderable || $item->requires_input) {
                     continue;
                 }
-                if ($supplier->sync_expires_at === null || ! $supplier->sync_expires_at->isFuture()) {
+                $sourceExpiry = $item->observationExpiresAt($supplier);
+                if (! $sourceExpiry?->isFuture()) {
                     $hasStaleSource = true;
 
                     continue;
@@ -214,10 +214,10 @@ final class SupplierAvailability
                 if ($candidate > $capacity) {
                     // One source must support the entire advertised range through its cutoff.
                     $capacity = $candidate;
-                    $until = $supplier->sync_expires_at;
-                } elseif ($candidate > 0 && $candidate === $capacity && $supplier->sync_expires_at->greaterThan($until)) {
+                    $until = $sourceExpiry;
+                } elseif ($candidate > 0 && $candidate === $capacity && $sourceExpiry->greaterThan($until)) {
                     // An equally capable fallback can keep that range available for longer.
-                    $until = $supplier->sync_expires_at;
+                    $until = $sourceExpiry;
                 }
             }
             if ($capacity === 0 && $hasStaleSource) {

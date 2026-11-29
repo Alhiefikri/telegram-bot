@@ -100,9 +100,7 @@ final class SupplierPricing
         $provider = SupplierProvider::tryFrom($supplier->provider);
         if ($provider === null || $quantity < 1 || $quantity > $provider->maxOrderQuantity() || ! $supplier->is_active || ! $supplier->currency_confirmed
             || ! SupplierExchangeRate::isStorable($supplier->currency, $supplier->exchange_rate_idr)
-            || $supplier->synced_at === null
-            || $supplier->sync_expires_at === null || ! $supplier->sync_expires_at->isFuture()
-            || $item->supplier_id !== $supplier->id || $item->synced_at === null
+             || $item->supplier_id !== $supplier->id || ! $item->observationExpiresAt($supplier)?->isFuture()
             || ($item->currency !== null && $item->currency !== $supplier->currency)
             || ! $item->orderable || $item->requires_input || $item->stock === null
             || $quantity > max(0, $item->stock - $item->reserved_quantity)

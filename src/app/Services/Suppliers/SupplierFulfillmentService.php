@@ -495,7 +495,7 @@ final class SupplierFulfillmentService
             && SupplierMoney::micros((string) $approval->exchange_rate_idr) === SupplierMoney::micros((string) $purchase->exchange_rate_idr)
             && SupplierMoney::micros((string) $approval->exchange_rate_idr) === SupplierMoney::micros((string) $supplier->exchange_rate_idr)
             && (int) $approval->cost_idr === SupplierMoney::costIdr($cost, $purchase->exchange_rate_idr)
-            && $supplier->sync_expires_at?->isFuture() && $sku->synced_at?->gte(now()->subMinutes(5));
+            && $sku->observationExpiresAt($supplier)?->isFuture();
     }
 
     private function finalize(int $id, int $purchaseId, string $token, SupplierOrderResult $result, bool $read, ?array $debitEvidence = null): void
@@ -718,7 +718,7 @@ final class SupplierFulfillmentService
             $source = ProductSupplierSource::find($candidate['source_id']);
             $cost = $sku ? $this->pricing->costMicros($sku, $quantity) : null;
             $provider = $supplier ? SupplierProvider::tryFrom($supplier->provider) : null;
-            if ($provider === null || $quantity > $provider->maxOrderQuantity() || ! $source?->is_active || ! $supplier?->is_active || ! $supplier->currency_confirmed || ! $sku?->orderable || $sku->requires_input || $sku->external_id !== $candidate['external_id'] || $supplier->currency !== $candidate['currency'] || ! $supplier->synced_at || $supplier->synced_at->lt(now()->subMinutes(5)) || ! $sku->synced_at || $sku->synced_at->lt(now()->subMinutes(5)) || $cost === null || SupplierMoney::costIdr($cost, $candidate['exchange_rate_idr']) > $this->remainingCostLimit($f) || ($sku->stock ?? 0) - $sku->reserved_quantity < $quantity || ($supplier->balance_micros ?? 0) - $supplier->reserved_balance_micros < $cost) {
+            if ($provider === null || $quantity > $provider->maxOrderQuantity() || ! $source?->is_active || ! $supplier?->is_active || ! $supplier->currency_confirmed || ! $sku?->orderable || $sku->requires_input || $sku->external_id !== $candidate['external_id'] || $supplier->currency !== $candidate['currency'] || ! $sku->observationExpiresAt($supplier)?->isFuture() || $cost === null || SupplierMoney::costIdr($cost, $candidate['exchange_rate_idr']) > $this->remainingCostLimit($f) || ($sku->stock ?? 0) - $sku->reserved_quantity < $quantity || ($supplier->balance_micros ?? 0) - $supplier->reserved_balance_micros < $cost) {
                 continue;
             }
             $this->hold($f, $supplier, $sku, $cost, $quantity);
@@ -1129,8 +1129,7 @@ final class SupplierFulfillmentService
             if ($provider === null || $quantity < 1 || $quantity > $provider->maxOrderQuantity()
                 || ! $source?->is_active || $source->supplier_catalog_item_id !== $sku?->id
                 || $source->product_id !== (int) OrderItem::query()->whereKey($f->order_item_id)->value('product_id')
-                || ! $supplier?->is_active || ! $supplier->currency_confirmed || ! $supplier->sync_expires_at?->isFuture()
-                || ! $sku?->synced_at || $sku->synced_at->lt(now()->subMinutes(5))
+                || ! $supplier?->is_active || ! $supplier->currency_confirmed || ! $sku?->observationExpiresAt($supplier)?->isFuture()
                 || $sku->requires_input || $sku->external_id !== $candidate['external_id']
                 || $supplier->currency !== $candidate['currency'] || $cost === null) {
                 return ['status' => 'unavailable'];
