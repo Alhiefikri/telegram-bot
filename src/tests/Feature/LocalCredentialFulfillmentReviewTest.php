@@ -45,7 +45,11 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         parent::setUp();
         Queue::fake();
         Http::preventStrayRequests();
-        config(['services.telegram.token' => 'fixture-token', 'services.telegram.admin_telegram_chat_id' => '999123']);
+        config([
+            'app.url' => 'https://shop.example.com',
+            'services.telegram.token' => 'fixture-token',
+            'services.telegram.admin_telegram_chat_id' => '999123',
+        ]);
     }
 
     public static function channels(): array
@@ -247,6 +251,20 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->expectException(CustomerApiFailure::class);
         $this->expectExceptionMessage('Resource not found.');
         $orders->delivery($foreign, $order->id);
+    }
+
+    public function test_reseller_notice_falls_back_when_the_dashboard_url_is_not_https(): void
+    {
+        config(['app.url' => 'http://localhost']);
+        [$order] = $this->purchase('api', unlimited: true);
+        Http::fake(fn () => Http::response(['ok' => true, 'result' => ['message_id' => 123]]));
+
+        app(TelegramAdminPaidOrderNotifier::class)->sendEffect($order, '999123', reviewNotice: true);
+
+        $notice = Http::recorded()->sole()[0];
+        $this->assertStringContainsString('Review fulfillment API', $notice['text']);
+        $this->assertStringNotContainsString('Tekan Isi akun pesanan', $notice['text']);
+        $this->assertStringNotContainsString('#local-credentials', json_encode($notice['reply_markup'], JSON_THROW_ON_ERROR));
     }
 
     public function test_bot_order_only_needs_one_admin_notice_and_hides_the_unlimited_stock_number(): void
