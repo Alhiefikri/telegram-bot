@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\CartService;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\CustomerApi\CustomerApiCredentials;
+use App\Services\CustomerApi\CustomerApiFailure;
 use App\Services\CustomerApi\CustomerApiOrderCheckout;
 use App\Services\CustomerApi\CustomerApiOrderRequest;
 use App\Services\CustomerApi\CustomerApiOrders;
@@ -185,6 +186,7 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $path = route('admin.manual-fulfillment-reviews.show', $review, absolute: false);
         foreach (Http::recorded() as [$request]) {
             $this->assertStringContainsString('menunggu akun lokal', $request['text']);
+            $this->assertStringNotContainsString('Pesanan reseller perlu diisi', $request['text']);
             $this->assertSame([
                 'text' => '🔐 Isi akun pesanan',
                 'url' => 'https://shop.example.com'.$path.'#local-credentials',
@@ -203,6 +205,48 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertStringContainsString('jangan kirim ulang', $fallback['text']);
         $this->assertSame(route('admin.orders.show', $order), $fallback['reply_markup']['inline_keyboard'][0][0]['url']);
         $this->assertSame('🧾 Buka detail invoice', $fallback['reply_markup']['inline_keyboard'][0][0]['text']);
+    }
+
+    public function test_unlimited_reseller_order_exposes_the_invoice_credentials_only_to_its_api_owner(): void
+    {
+        config(['app.url' => 'https://shop.example.com']);
+        [$order, , $principal] = $this->purchase('api', unlimited: true);
+        $review = ManualFulfillmentReview::query()->where('order_id', $order->id)->sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $review->reason);
+        $this->assertSame(PaymentStatus::Paid, $order->payment_status);
+        $orders = app(CustomerApiOrders::class);
+        $this->assertFalse($orders->detail($principal, $order->id)['data']['delivery']['available']);
+        $this->assertSame('not_ready', $orders->delivery($principal, $order->id)['data']['state']);
+
+        Http::fake(fn () => Http::response(['ok' => true, 'result' => ['message_id' => 123]]));
+        app(TelegramAdminPaidOrderNotifier::class)->sendEffect($order, '999123', reviewNotice: true);
+        $notice = Http::recorded()->sole()[0];
+        $this->assertStringContainsString('Pesanan reseller perlu diisi', $notice['text']);
+        $this->assertStringContainsString('reseller dapat mengambilnya lewat API', $notice['text']);
+        $this->assertStringContainsString($order->invoice_number, $notice['text']);
+        $this->assertSame([
+            'text' => '🔐 Isi akun pesanan',
+            'url' => 'https://shop.example.com'.route('admin.manual-fulfillment-reviews.show', $review, absolute: false).'#local-credentials',
+            'style' => 'primary',
+        ], $notice['reply_markup']['inline_keyboard'][0][0]);
+
+        $secret = 'fixture-redeem-code';
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]))
+            ->post(route('admin.manual-fulfillment-reviews.credentials', $review), [
+                'items' => [$order->orderItems()->sole()->id => ['format' => 'legacy', 'credentials' => $secret]],
+            ])->assertSessionHasNoErrors();
+
+        $this->assertTrue($orders->detail($principal, $order->id)['data']['delivery']['available']);
+        $delivery = $orders->delivery($principal, $order->id)['data'];
+        $this->assertSame('ready', $delivery['state']);
+        $this->assertSame($secret, collect($delivery['units'])->sole()['text']);
+        $this->assertSame($delivery, $orders->delivery($principal, $order->id)['data']);
+
+        $credentials = app(CustomerApiCredentials::class);
+        $foreign = $credentials->authenticate('Bearer '.$credentials->generate(Customer::factory()->create())->takeSecret());
+        $this->expectException(CustomerApiFailure::class);
+        $this->expectExceptionMessage('Resource not found.');
+        $orders->delivery($foreign, $order->id);
     }
 
     public function test_bot_order_only_needs_one_admin_notice_and_hides_the_unlimited_stock_number(): void
@@ -404,17 +448,22 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->artisan('telegram:recover-outbound')->assertSuccessful();
         Http::assertSentCount(1);
         $text = (string) Http::recorded()->sole()[0]['text'];
-        $this->assertMatchesRegularExpression('/Review fulfillment|Order perlu ditinjau/', $text);
+        if ($review->order->api_order_claim_id !== null) {
+            $this->assertStringContainsString('Pesanan reseller perlu diisi', $text);
+        } else {
+            $this->assertMatchesRegularExpression('/Review fulfillment|Order perlu ditinjau/', $text);
+        }
         $this->assertStringContainsString($review->order->invoice_number, $text);
         $this->assertTrue($notice->fresh()->state === TelegramOutboundEffectState::Sent
             || $paid?->fresh()->state === TelegramOutboundEffectState::Sent);
         $this->assertSame(1, TelegramOutboundEffect::where('source_type', ManualFulfillmentReview::class)->where('source_id', $review->id)->count());
     }
 
-    private function purchase(string $channel, bool $managed = false, string $currency = 'IDR'): array
+    private function purchase(string $channel, bool $managed = false, string $currency = 'IDR', bool $unlimited = false): array
     {
         $customer = Customer::factory()->create(['telegram_id' => 765432109]);
-        $product = Product::factory()->create(['price_amount' => 5000, 'usdt_price_amount' => 2_000_000, 'stock' => $managed ? 1 : 5, 'reserved_stock' => 0]);
+        $product = Product::factory()->create(['price_amount' => 5000, 'usdt_price_amount' => 2_000_000,
+            'stock' => $unlimited ? 0 : ($managed ? 1 : 5), 'reserved_stock' => 0, 'manual_unlimited' => $unlimited]);
         if ($managed) {
             ProductStockItem::create(['product_id' => $product->id, 'secret' => 'fixture-credential']);
         }

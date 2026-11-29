@@ -14,7 +14,7 @@ final class TelegramLocalFulfillmentLink
 {
     use HasAdminWebAppButton;
 
-    public function reviewFor(Order $order): ?ManualFulfillmentReview
+    public function reviewFor(Order $order, bool $includeResellerUnlimited = false): ?ManualFulfillmentReview
     {
         if ($order->payment_status !== PaymentStatus::Paid || $order->order_status !== OrderStatus::Processing) {
             return null;
@@ -22,7 +22,11 @@ final class TelegramLocalFulfillmentLink
 
         $reviews = ManualFulfillmentReview::query()->where('order_id', $order->id)->open()->limit(2)->get();
         $review = $reviews->count() === 1 ? $reviews->first() : null;
-        if ($review?->reason !== ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING
+        $eligibleReasons = [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING];
+        if ($includeResellerUnlimited && $order->api_order_claim_id !== null) {
+            $eligibleReasons[] = ManualFulfillmentReview::REASON_MANUAL_UNLIMITED;
+        }
+        if ($review === null || ! in_array($review->reason, $eligibleReasons, true)
             || $review->state !== ManualFulfillmentReview::STATE_PENDING
             || ! $order->payments->contains(fn ($payment) => $payment->id === $review->payment_id && $payment->status === PaymentStatus::Paid)
             || OrderRefund::query()->where('order_id', $order->id)->exists()

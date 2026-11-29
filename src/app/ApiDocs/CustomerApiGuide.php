@@ -61,7 +61,7 @@ MD),
 3. `GET /api/v1/products/{id}?quantity=1` dan catat nilai `total` dari kutipan mata uang yang Anda otorisasi.
 4. Simpan key stabil dan body yang telah diotorisasi bersama, lalu `POST /api/v1/orders` dengan keduanya.
 5. Simpan `id` pesanan. Bila respons hilang, ulangi langkah 4 dengan key dan payload yang sama, atau baca `GET /api/v1/orders`.
-6. `GET /api/v1/orders/{id}/delivery` setelah pengiriman siap. Pembacaan berulang mengembalikan unit yang sama; bila `pagination.has_more` true, lanjutkan dengan `pagination.next_cursor`.
+6. Cek `GET /api/v1/orders/{id}` dan ambil kredensial dari endpoint `/delivery` saat `delivery.available` bernilai true. Pembacaan berulang mengembalikan unit yang sama; bila `pagination.has_more` true, lanjutkan dengan `pagination.next_cursor`.
 
 Contoh membaca variabel lingkungan yang relevan, memakai batas waktu, dan memeriksa status HTTP. Contoh Python, JavaScript, dan PHP untuk checkout memerlukan `ORDER_BODY` yang disimpan bersama `IDEMPOTENCY_KEY`.
 MD, <<<'MD'
@@ -70,9 +70,69 @@ MD, <<<'MD'
 3. `GET /api/v1/products/{id}?quantity=1` and note the `total` of each currency quote you authorize.
 4. Store a stable key and the authorized body together, then `POST /api/v1/orders` with both.
 5. Keep the order `id`. If the response is lost, repeat step 4 with the same key and payload, or read `GET /api/v1/orders`.
-6. `GET /api/v1/orders/{id}/delivery` once delivery is ready. Repeated reads return the same units; when `pagination.has_more` is true, continue with `pagination.next_cursor`.
+6. Check `GET /api/v1/orders/{id}` and retrieve credentials from `/delivery` when `delivery.available` is true. Repeated reads return the same units; when `pagination.has_more` is true, continue with `pagination.next_cursor`.
 
 Examples read the relevant environment variables, use explicit timeouts and check HTTP status. The Python, JavaScript and PHP checkout examples require `ORDER_BODY` saved together with `IDEMPOTENCY_KEY`.
+MD),
+
+            $this->section('reseller-delivery', 'Integrasi reseller: produk dengan pengiriman menyusul', 'Reseller integration: products with delayed delivery', <<<'MD'
+**1. Sinkronkan katalog.** Ambil `GET /api/v1/products?available=true` dan ikuti `pagination.next_cursor` sampai `has_more` bernilai false. Produk dengan pemenuhan manual tetap muncul di filter ini, termasuk saat tidak ada stok lokal. Contoh potongan respons:
+
+```json
+{"stock":{"available":null,"is_available":true,"quantity_available":true}}
+```
+
+Gunakan `stock.is_available` untuk label **Tersedia**, dan `stock.quantity_available` untuk jumlah yang diminta. `stock.available: null` bukan stok nol atau stok siap kirim. Kalau ada `manual_support`, beri tahu pembeli sebelum bayar: **“Pengiriman mungkin diproses manual.”** Ketersediaan katalog bukan jaminan checkout berhasil atau pengiriman instan.
+
+**2. Hubungkan kedua pesanan.** Pembayaran pembeli di bot atau toko Anda terpisah dari checkout API, yang mendebit saldo akun reseller. Simpan `Idempotency-Key` dan body yang diotorisasi sebelum checkout. Saat checkout diterima, simpan `data.id` pesanan API bersama ID pesanan dan penerima di sistem Anda. `payment_status: "paid"` pada pesanan API bukan bukti barang sudah siap.
+
+> Pembayaran diterima. Pesanan #R-5678 sedang diproses. Akun atau kode akan dikirim setelah siap. Kamu tidak perlu memesan ulang.
+
+**3. Ambil dan kirim hasil.** Jadwalkan pengecekan di backend; API tidak menyediakan webhook pengiriman. Contoh alur satu pengecekan:
+
+```text
+GET /api/v1/orders/{id}
+  refund.state == refunded     → hentikan pengecekan, tangani refund di sistem Anda
+  delivery.available == false → tetap Sedang diproses; jadwalkan cek lagi
+  delivery.available == true  → GET /api/v1/orders/{id}/delivery
+                                 ikuti next_cursor selama has_more
+                                 klaim setiap unit sebelum mengirim ke pembeli
+```
+
+`not_ready` dan `partial` pada endpoint delivery adalah respons 200, bukan alasan membeli ulang. Untuk `partial`, cek lagi nanti dari halaman pertama.
+
+Sebelum kirim, klaim unit secara atomik di database reseller dengan kunci unik `(ID pesanan API, units[].id)` (misalnya insert jika belum ada). Hanya worker yang berhasil mendapat klaim yang boleh mengirim, setelah klaim tersimpan. Saat bot mengonfirmasi pengiriman, tandai unit terkirim. Jika hasil kirim tidak pasti atau worker berhenti di tengah pengiriman, jangan otomatis ambil alih klaim atau kirim ulang; periksa dulu. Tandai pesanan selesai setelah semua unit berhasil diteruskan.
+
+Perlambat pengecekan berkala, hormati `Retry-After`, dan arahkan pesanan yang lama tertunda ke dukungan dengan nomor invoice yang sama. Jangan tulis API key atau isi kredensial ke log.
+MD, <<<'MD'
+**1. Sync the catalog.** Read `GET /api/v1/products?available=true` and follow `pagination.next_cursor` until `has_more` is false. Products that can be fulfilled manually are included in this filter even with no local stock. Example response excerpt:
+
+```json
+{"stock":{"available":null,"is_available":true,"quantity_available":true}}
+```
+
+Use `stock.is_available` for the **Available** label and `stock.quantity_available` for the requested quantity. `stock.available: null` is not zero stock or ready-to-ship inventory. If `manual_support` is present, tell buyers before payment: **“Delivery may be processed manually.”** Catalog availability guarantees neither checkout acceptance nor instant delivery.
+
+**2. Link the two orders.** Your buyer's payment in your bot or store is separate from API checkout, which debits the reseller account balance. Save the `Idempotency-Key` and authorized body before checkout. On acceptance, store the API order's `data.id` alongside the order and recipient in your system. An API order's `payment_status: "paid"` does not mean its items are ready.
+
+> Payment received. Order #R-5678 is being processed. Your account or code will be sent when ready. You do not need to order again.
+
+**3. Retrieve and send the result.** Schedule checks in your backend; the API does not provide delivery webhooks. Example flow for one check:
+
+```text
+GET /api/v1/orders/{id}
+  refund.state == refunded     → stop checking, handle the refund in your system
+  delivery.available == false → keep Processing; schedule another check
+  delivery.available == true  → GET /api/v1/orders/{id}/delivery
+                                 follow next_cursor while has_more is true
+                                 claim each unit before sending it to the buyer
+```
+
+`not_ready` and `partial` from the delivery endpoint are HTTP 200 responses, not reasons to buy again. For `partial`, check again later from the first page.
+
+Before sending, atomically claim each unit in the reseller database using the unique key `(API order ID, units[].id)` (for example, insert only if absent). Commit the claim before sending; only the worker that acquired it can send. Mark the unit sent after the bot confirms delivery. If the outcome is uncertain or a worker stops mid-send, do not automatically take over the claim or resend; reconcile the outcome first. Mark your order complete after all units have been forwarded successfully.
+
+Back off between checks, honor `Retry-After`, and route orders that stay pending to support with the same invoice number. Never log API keys or credential contents.
 MD),
 
             $this->section('authentication', 'Autentikasi dan keamanan key', 'Authentication and key security', <<<'MD'
@@ -292,7 +352,7 @@ Jadi `payment_status: "paid"` berarti uang sudah masuk, bukan bahwa unit sudah b
 | `complete` | semua unit pesanan sudah boleh dibaca |
 | `refunded` | pesanan selesai melalui refund |
 
-`GET /api/v1/orders/{id}/delivery` mengembalikan hasil yang sama pada setiap pembacaan, tanpa alokasi ulang, debit tambahan, atau pengiriman ulang. Bila respons checkout hilang, ulangi pembacaan hasil ini, bukan pembelian. Pengiriman supplier yang sebagian, peninjauan manual, dan unit yang dihentikan dilaporkan apa adanya; unit yang sudah dihentikan tidak pernah muncul kembali.
+`GET /api/v1/orders/{id}/delivery` tidak mengalokasikan ulang, mendebit saldo, atau mengirim ulang. Setelah Owner menyimpan akun atau kode di invoice, unit tersedia melalui endpoint ini ketika pengirimannya sudah diotorisasi. API tidak meneruskan kredensial ke pembeli akhir; sistem reseller yang mengirimkannya. Bila respons checkout hilang sebelum ID pesanan diketahui, ikuti cara pemulihan di bagian idempotensi. Unit yang sudah dihentikan tidak pernah muncul kembali.
 
 Respons hasil dibatasi ukurannya. Bila semua unit tidak muat dalam satu respons, endpoint membaginya menjadi halaman berurutan berdasarkan identitas unit teralokasi dan memberi `pagination.next_cursor`. Lanjutkan dengan cursor itu sampai `pagination.has_more` false: setiap unit muncul tepat sekali, dan mengulang halaman yang sama mengembalikan unit yang sama selama entitlement tidak berubah. `state` serta `progress` tetap menggambarkan seluruh pesanan, jadi `has_more` bukan tanda pengiriman supplier sebagian. Setiap halaman memeriksa ulang kepemilikan dan otorisasi lifecycle; refund, review, atau peninjauan ulang di antara halaman menghentikan pelepasan. Pesanan kecil tetap terbaca penuh dalam satu respons tanpa parameter paginasi.
 
@@ -314,7 +374,7 @@ So `payment_status: "paid"` means the money is in, not that units are readable. 
 | `complete` | every ordered unit is readable |
 | `refunded` | the order settled through a refund |
 
-`GET /api/v1/orders/{id}/delivery` returns the same results on every read, with no reallocation, extra debit or resend. When a checkout response is lost, repeat this result read instead of buying again. Partial supplier delivery, manual review and retired units are reported as they are; a retired unit never reappears.
+`GET /api/v1/orders/{id}/delivery` never reallocates, debits or resends. Once the Owner saves an account or code on the invoice, the unit becomes available through this endpoint when authorized for delivery. The API does not forward credentials to the end buyer; the reseller's system does. If the checkout response is lost before the order ID is known, follow the recovery steps in the idempotency section. A retired unit never reappears.
 
 Result responses are size-bounded. When every unit does not fit in one response, the endpoint splits them into consecutive pages by allocated-unit identity and returns `pagination.next_cursor`. Follow that cursor until `pagination.has_more` is false: every unit appears exactly once, and repeating the same page returns the same units while entitlement is unchanged. `state` and `progress` still describe the whole Order, so `has_more` is not a sign of partial supplier fulfillment. Every page rechecks ownership and lifecycle authorization; a refund, review or renewed hold between pages stops release. A small Order still returns in full in one response without pagination input.
 

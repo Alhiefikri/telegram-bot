@@ -38,7 +38,9 @@ positive and fit a signed 64-bit integer. Treat IDs and cursors as opaque string
 - `category_id` / `family_id`: exact optional positive IDs, combined with AND.
 - `available`: omit for all visible Products; `true` restricts to Products
   available for API checkout; `false` restricts to unavailable Products.
-  Manual-unlimited Products appear in `available=true`; fulfillment is manual.
+  Visible manual-unlimited Products appear in `available=true` even without
+  local stock. Delivery can be automatic or manual; this filter is not a
+  promise of instant delivery.
 - `currency`: detail only, `IDR` or `USD`. Both quote objects are always returned.
   Explicit `USD` rejects a missing USD price with 422 `currency_unavailable`;
   without that assertion the USD object is returned with `eligible: false`.
@@ -139,7 +141,11 @@ Synthetic quote for quantity 2, base IDR 15000 with an IDR reseller override of
 Visibility and stock reuse `Product::publicVisible`, `availableForPurchase`,
 `withAvailability` and `availableStock`. Manual-unlimited Products report
 `stock.available: null` rather than a finite quantity, with `is_available` and
-`quantity_available` true. Active uncategorized, local, supplier-backed and
+`quantity_available` true. Integrations should use `stock.is_available` to
+show availability and `stock.quantity_available` for the quoted quantity,
+not treat `stock.available: null` as zero or replace it with invented stock.
+Use `manual_support` to disclose possible delayed delivery before payment.
+Active uncategorized, local, supplier-backed and
 zero-stock visible Products remain discoverable. Inactive, soft-deleted and private-category Products return the
 same 404 as missing IDs. Expired supplier capacity contributes zero. Stock
 contains aggregate availability, never local/upstream source breakdowns or

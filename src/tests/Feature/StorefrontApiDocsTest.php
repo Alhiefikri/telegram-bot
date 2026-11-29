@@ -57,6 +57,30 @@ class StorefrontApiDocsTest extends TestCase
         $this->assertStringNotContainsString('capi_', $body);
     }
 
+    public function test_reseller_delayed_delivery_guidance_is_published_without_changing_the_stock_schema(): void
+    {
+        $stock = '{"stock":{"available":null,"is_available":true,"quantity_available":true}}';
+        $this->get('/api-docs')->assertOk()
+            ->assertSee('id="reseller-delivery"', false)
+            ->assertSee('Pengiriman mungkin diproses manual.')
+            ->assertSee('Delivery may be processed manually.')
+            ->assertSee($stock);
+        $this->get('/api-docs/reference.md')->assertOk()
+            ->assertSee($stock, false)
+            ->assertSee('the API does not provide delivery webhooks', false)
+            ->assertSee('Commit the claim before sending; only the worker that acquired it can send.', false)
+            ->assertSee('do not automatically take over the claim or resend', false)
+            ->assertSee('unit_count: (.units | length)', false)
+            ->assertDontSee('console.log(unit.number, unit.format, unit.text)', false);
+        $schema = $this->get('/api-docs/openapi.json')->assertOk();
+        $schema->assertJsonPath('components.schemas.ProductStock.properties.available.type', ['integer', 'null'])
+            ->assertJsonPath('components.schemas.ProductStock.required', ['available', 'is_available', 'quantity_available']);
+        $openapi = $schema->json();
+        $parameter = collect($openapi['paths']['/api/v1/products']['get']['parameters'])->firstWhere('name', 'available');
+        $this->assertStringContainsString('even without local stock', $parameter['description']);
+        $this->assertStringContainsString('no delivery webhook', $openapi['paths']['/api/v1/orders/{id}/delivery']['get']['responses'][200]['description']);
+    }
+
     public function test_openapi_document_parses_and_matches_the_implemented_routes(): void
     {
         $response = $this->get(route('storefront.api-docs.openapi'))->assertOk();

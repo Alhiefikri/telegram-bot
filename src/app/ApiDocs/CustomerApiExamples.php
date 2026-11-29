@@ -878,14 +878,27 @@ CODE;
 # Recovery read. `not_ready` and `partial` are normal 200 answers, not errors.
 # When `data.pagination.has_more` is true, request the same path with
 # `?cursor=<data.pagination.next_cursor>` until it is false. Each unit appears once.
-: "${STORE_ORIGIN:?export STORE_ORIGIN first}"
-: "${CUSTOMER_API_KEY:?export CUSTOMER_API_KEY first}"
-: "${ORDER_ID:?export ORDER_ID first}"
+# Requires jq. Prints only the state, number of units on this page, and pagination metadata.
+(
+  set +x
+  : "${STORE_ORIGIN:?export STORE_ORIGIN first}"
+  : "${CUSTOMER_API_KEY:?export CUSTOMER_API_KEY first}"
+  : "${ORDER_ID:?export ORDER_ID first}"
+  command -v jq >/dev/null 2>&1 || { echo 'jq is required' >&2; exit 1; }
 
-curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 15 \
-  --header "Authorization: Bearer ${CUSTOMER_API_KEY}" \
-  --header 'Accept: application/json' \
-  "${STORE_ORIGIN}/api/v1/orders/${ORDER_ID}/delivery"
+  payload=$(printf 'Authorization: Bearer %s\n' "$CUSTOMER_API_KEY" |
+    curl -q --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+      --header @- --header 'Accept: application/json' \
+      "${STORE_ORIGIN}/api/v1/orders/${ORDER_ID}/delivery") || exit $?
+
+  printf '%s\n' "$payload" | jq -e '
+    .data
+    | select(.state == "not_ready" or .state == "partial" or .state == "ready")
+    | select((.units | type) == "array" and (.pagination.has_more | type) == "boolean")
+    | {state, unit_count: (.units | length), has_more: .pagination.has_more,
+       next_cursor: (.pagination.next_cursor | if type == "string" and test("^[A-Za-z0-9_-]{1,512}$") then . else null end)}
+  ' 2>/dev/null || { echo 'Invalid delivery response' >&2; exit 1; }
+)
 CODE;
     }
 
@@ -921,7 +934,7 @@ def call(path: str) -> tuple[int, dict]:
 for attempt in range(6):
     status, payload = call(f"/api/v1/orders/{ORDER_ID}/delivery")
     if status != 200:
-        raise SystemExit(f"delivery failed: {status} {payload}")
+        raise SystemExit(f"delivery failed: HTTP {status}")
 
     result = payload["data"]
     if result["state"] == "ready" or attempt == 5:
@@ -934,17 +947,14 @@ cursor = result["pagination"]["next_cursor"]
 while cursor is not None:
     status, payload = call(f"/api/v1/orders/{ORDER_ID}/delivery?cursor={cursor}")
     if status != 200:
-        raise SystemExit(f"delivery failed: {status} {payload}")
+        raise SystemExit(f"delivery failed: HTTP {status}")
 
     page = payload["data"]
     units.extend(page["units"])
     cursor = page["pagination"]["next_cursor"] if page["pagination"]["has_more"] else None
 
 print("state:", result["state"], "progress:", result["progress"]["state"], "units:", len(units))
-for unit in units:
-    print(unit["number"], unit["format"], unit["text"])
-for guide in result["usage_guides"]:
-    print("guide:", guide["title"], guide["url"])
+# Hand `units` to your private buyer-delivery job; never log their contents.
 CODE;
     }
 
@@ -958,11 +968,12 @@ const orderId = process.env.ORDER_ID;
 const read = async (cursor) => {
   const suffix = cursor === undefined ? "" : `?cursor=${cursor}`;
   const response = await fetch(`${origin}/api/v1/orders/${orderId}/delivery${suffix}`, {
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
     headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
   });
   const payload = await response.json().catch(() => ({}));
-  if (response.status !== 200) throw new Error(`delivery failed: ${response.status} ${JSON.stringify(payload)}`);
+  if (response.status !== 200) throw new Error(`delivery failed: HTTP ${response.status}`);
   return payload.data;
 };
 
@@ -983,8 +994,7 @@ do {
 } while (cursor !== undefined);
 
 console.log("state:", result.state, "progress:", result.progress.state, "units:", units.length);
-for (const unit of units) console.log(unit.number, unit.format, unit.text);
-for (const guide of result.usage_guides) console.log("guide:", guide.title, guide.url);
+// Hand `units` to your private buyer-delivery job; never log their contents.
 CODE;
     }
 
@@ -1021,7 +1031,7 @@ $read = function (?string $cursor) use ($origin, $key, $orderId): array {
 for ($attempt = 0; $attempt < 6; $attempt++) {
     [$status, $payload] = $read(null);
     if ($status !== 200) {
-        exit('delivery failed: '.$status.' '.json_encode($payload));
+        exit('delivery failed: HTTP '.$status);
     }
     $result = $payload['data'];
     if ($result['state'] === 'ready' || $attempt === 5) {
@@ -1041,7 +1051,7 @@ while (true) {
     } else {
         [$status, $payload] = $read($cursor);
         if ($status !== 200) {
-            exit('delivery failed: '.$status.' '.json_encode($payload));
+            exit('delivery failed: HTTP '.$status);
         }
         $page = $payload['data'];
     }
@@ -1053,12 +1063,7 @@ while (true) {
 }
 
 printf("state: %s progress: %s units: %d\n", $result['state'], $result['progress']['state'], count($units));
-foreach ($units as $unit) {
-    printf("%d %s %s\n", $unit['number'], $unit['format'], $unit['text']);
-}
-foreach ($result['usage_guides'] as $guide) {
-    printf("guide: %s %s\n", $guide['title'], $guide['url']);
-}
+// Hand $units to your private buyer-delivery job; never log their contents.
 CODE;
     }
 }

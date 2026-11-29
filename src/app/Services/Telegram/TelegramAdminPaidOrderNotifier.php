@@ -54,7 +54,7 @@ class TelegramAdminPaidOrderNotifier
         $claimed = $order->fresh(['customer', 'orderItems', 'payments']) ?? $order;
         $fulfillments = SupplierFulfillment::query()->with(['currentPurchase', 'purchases.supplier', 'manualHandoffs'])
             ->where('order_id', $claimed->getKey())->orderBy('id')->get();
-        $review = $this->fulfillmentLink->reviewFor($claimed);
+        $review = $this->fulfillmentLink->reviewFor($claimed, includeResellerUnlimited: true);
         $fulfillmentUrl = $review === null ? null : $this->fulfillmentLink->url($review);
         $monitor = $fixedReview && $reviewId === null ? null : ManualFulfillmentReview::query()->where('order_id', $claimed->id)
             ->when($reviewId !== null, fn ($query) => $query->whereKey($reviewId), fn ($query) => $query->open()
@@ -83,10 +83,14 @@ class TelegramAdminPaidOrderNotifier
             $outcome = app(AdminPaidOrderOutcome::class)->read($order);
         }
 
+        $resellerNeedsAccounts = $order->api_order_claim_id !== null && $canFillAccounts;
         $lines = [
-            $this->uiIcons->renderLegacyIcons($reviewNotice
-                ? ($order->api_order_claim_id !== null ? '🔔 Review fulfillment API' : '🔔 Review fulfillment')
-                : ($outcome !== null ? ($outcome['resolved'] ? '🔔 Hasil order' : '🔔 Order perlu ditinjau') : '🔔 Pembayaran diterima')),
+            $this->uiIcons->renderLegacyIcons(match (true) {
+                $resellerNeedsAccounts => '🔔 Pesanan reseller perlu diisi',
+                $reviewNotice => $order->api_order_claim_id !== null ? '🔔 Review fulfillment API' : '🔔 Review fulfillment',
+                $outcome !== null => $outcome['resolved'] ? '🔔 Hasil order' : '🔔 Order perlu ditinjau',
+                default => '🔔 Pembayaran diterima',
+            }),
             '━━━━━━━━━━━━━━',
             'Invoice: '.$order->invoice_number,
             'Pembeli: '.$this->buyerLabel($order),
@@ -111,9 +115,11 @@ class TelegramAdminPaidOrderNotifier
             '',
             'Paid at: '.$this->timeLabel($payment?->paid_at ?? $order->updated_at),
             '',
-            $canFillAccounts
-                ? 'Tekan Isi akun pesanan untuk melengkapi akun invoice ini. Jangan kirim data akun lewat chat.'
-                : ($outcome['action'] ?? 'Buka detail invoice untuk memeriksa pesanan ini.'),
+            match (true) {
+                $resellerNeedsAccounts => 'Tekan Isi akun pesanan untuk mengisi akun atau kode di invoice ini. Setelah siap, reseller dapat mengambilnya lewat API. Jangan kirim data akun lewat chat.',
+                $canFillAccounts => 'Tekan Isi akun pesanan untuk melengkapi akun invoice ini. Jangan kirim data akun lewat chat.',
+                default => $outcome['action'] ?? 'Buka detail invoice untuk memeriksa pesanan ini.',
+            },
         ];
 
         return implode("\n", $lines);

@@ -259,8 +259,8 @@ final class CustomerApiDocumentation
                         'Optional Product category filter as a positive id, combined with AND.', ['pattern' => '^[1-9][0-9]*$']),
                     self::query('family_id', 'string', 'Filter opsional Product Family berupa id positif, digabung dengan AND.',
                         'Optional Product Family filter as a positive id, combined with AND.', ['pattern' => '^[1-9][0-9]*$']),
-                    self::query('available', 'string', 'Opsional. `true` atau `false` memfilter ketersediaan pembelian umum, bukan kecukupan stok untuk `quantity`; hilangkan untuk keduanya.',
-                        'Optional. `true` or `false` filters general purchase availability, not whether stock covers `quantity`; omit for both.', ['enum' => ['true', 'false']]),
+                    self::query('available', 'string', 'Opsional. `true` atau `false` memfilter ketersediaan pembelian umum, bukan kecukupan stok untuk `quantity`; hilangkan untuk keduanya. Produk unlimited yang terlihat publik tetap masuk `available=true` walau stok lokal kosong.',
+                        'Optional. `true` or `false` filters general purchase availability, not whether stock covers `quantity`; omit for both. Visible manual-unlimited Products are included with `available=true` even without local stock.', ['enum' => ['true', 'false']]),
                 ],
                 'request' => null,
                 'responses' => [
@@ -270,8 +270,8 @@ final class CustomerApiDocumentation
                 'notes' => [
                     ['id' => 'Produk nonaktif, terhapus lunak, dan kategori privat berperilaku seperti id yang tidak ada.',
                         'en' => 'Inactive, soft-deleted and private-category Products behave exactly like a missing id.'],
-                    ['id' => 'Stok bersifat informasional dan bukan reservasi. Produk unlimited memakai `available: null`; pemenuhan dapat otomatis atau manual.',
-                        'en' => 'Stock is informational and is not a reservation. Unlimited Products use `available: null`; fulfillment can be automatic or manual.'],
+                    ['id' => 'Stok bersifat informasional dan bukan reservasi. Gunakan `stock.is_available` untuk label ketersediaan, bukan angka `stock.available`. Nilai `null` bukan stok habis atau jaminan kirim instan.',
+                        'en' => 'Stock is informational and is not a reservation. Use `stock.is_available` for availability labels instead of a numeric `stock.available` check. A null value is neither out of stock nor a promise of instant delivery.'],
                     ['id' => 'Jika satu Produk gagal dikutip dengan aman, halaman tetap 200. Kedua kutipan Produk itu memakai `eligible: false` dan nilai harga null; Produk lain dan cursor tidak berubah. Detail Produk itu mengembalikan 422 `quote_unavailable`.',
                         'en' => 'If one Product cannot be quoted safely, the page still returns 200. Both quotes for that Product have `eligible: false` and null amounts; other Products and cursors are unchanged. Its detail returns 422 `quote_unavailable`.'],
                 ],
@@ -430,7 +430,7 @@ final class CustomerApiDocumentation
                 ],
                 'request' => null,
                 'responses' => [
-                    ['status' => 200, 'schema' => 'DeliveryEnvelope', 'description' => ['id' => 'Unit yang sudah boleh dibaca beserta panduan pemakaiannya. `not_ready` dan `partial` juga 200.', 'en' => 'Released units with their usage guides. `not_ready` and `partial` are also 200.']],
+                    ['status' => 200, 'schema' => 'DeliveryEnvelope', 'description' => ['id' => 'Unit yang sudah boleh dibaca, termasuk akun atau kode yang diisi Owner di invoice setelah diotorisasi. `not_ready` dan `partial` juga 200. Tidak ada webhook pengiriman; reseller mengambil hasil dan meneruskannya ke pembeli.', 'en' => 'Released units, including authorized credentials entered by the Owner on the invoice. `not_ready` and `partial` are also 200. There is no delivery webhook: resellers retrieve results and forward them to buyers.']],
                 ],
                 'errors' => ['unauthenticated', 'backend_only', 'not_found', 'invalid_input', 'rate_limited', 'temporarily_unavailable'],
                 'notes' => [
@@ -513,8 +513,8 @@ final class CustomerApiDocumentation
                 'description' => 'Aggregate availability for the requested quantity. Informational only; it is not a reservation.',
                 'properties' => [
                     'available' => ['type' => ['integer', 'null'], 'minimum' => 0, 'description' => 'Aggregate sellable units across local and supplier-backed capacity, or null for manual-unlimited fulfillment.'],
-                    'is_available' => ['type' => 'boolean', 'description' => 'True when at least one unit is available.'],
-                    'quantity_available' => ['type' => 'boolean', 'description' => 'True when the requested `quantity` is covered.'],
+                    'is_available' => ['type' => 'boolean', 'description' => 'Use this flag to show general availability. True when at least one unit is available or the Product supports manual-unlimited fulfillment.'],
+                    'quantity_available' => ['type' => 'boolean', 'description' => 'True when stock covers the requested `quantity` or the Product supports manual-unlimited fulfillment. This is not checkout authorization or a delivery promise.'],
                 ],
             ],
             'Quote' => [
@@ -560,7 +560,7 @@ final class CustomerApiDocumentation
                     'category' => ['oneOf' => [['$ref' => '#/components/schemas/Category'], ['type' => 'null']]],
                     'family' => ['oneOf' => [['$ref' => '#/components/schemas/Family'], ['type' => 'null']]],
                     'stock' => ['$ref' => '#/components/schemas/ProductStock'],
-                    'manual_support' => ['$ref' => '#/components/schemas/ManualSupport', 'description' => 'Support information for unlimited Products if delivery is not ready after payment.'],
+                    'manual_support' => ['$ref' => '#/components/schemas/ManualSupport', 'description' => 'Present for manual-unlimited Products. Use it to indicate that delivery may be processed manually, not to infer that an order is already waiting.'],
                     'quantity' => ['type' => 'integer', 'minimum' => self::QUANTITY_MIN, 'maximum' => self::QUANTITY_MAX, 'description' => 'Quantity used for both quotes.'],
                     'quotes' => ['type' => 'array', 'description' => 'Exactly the IDR quote followed by the USD quote, including an ineligible USD quote with null values.', 'items' => ['$ref' => '#/components/schemas/Quote']],
                     'input_requirements' => ['type' => 'array', 'maxItems' => 0, 'items' => ['type' => 'object'], 'description' => 'Always empty: canonical automatic checkout accepts no buyer-supplied Product input fields.'],

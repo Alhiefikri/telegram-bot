@@ -109,6 +109,19 @@ or redeem code. This is not a delivered credential: delivery units remain empty
 until authorized by the normal lifecycle. The field is absent for other products
 and when the Order is no longer paid and processing.
 
+For a reseller bot, the reseller's buyer payment is separate from API checkout.
+Persist the API Order ID alongside the reseller's own order and recipient. The
+Owner can enter missing credentials on the API order's invoice using the same
+Dashboard form as for retail fulfillment. Once authorized, those units are returned by the API to the
+owning reseller account. There is no delivery webhook or automatic forwarding
+to the reseller's buyer. Poll order detail with backoff, fetch `/delivery` when
+`delivery.available` is true. Atomically claim each unit in the reseller's
+database using a unique `(API Order ID, units[].id)` key before forwarding.
+Only the worker that acquired the claim sends; mark it sent on confirmation
+and reconcile uncertain outcomes before resending. Respect `Retry-After`, follow delivery
+pagination, and never log credential contents or place a new order because
+delivery is delayed.
+
 ## Idempotency
 
 Scope is Customer + `create_order` + `Idempotency-Key`, never the key version, so rotation
