@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Storefront\StorefrontLocale;
+use App\Storefront\StorefrontQuantity;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StorefrontShopCartAddRequest extends FormRequest
@@ -19,7 +20,7 @@ class StorefrontShopCartAddRequest extends FormRequest
     {
         return [
             'product_id' => ['required', 'integer', 'min:1'],
-            'quantity' => ['required', 'integer', 'min:1', 'max:20'],
+            'quantity' => ['required', 'integer', 'min:1', 'max:'.StorefrontQuantity::MAX_PER_PRODUCT],
         ];
     }
 

@@ -189,6 +189,24 @@ final class SupplierPostgresConcurrencyTest extends TestCase
     }
 
     #[Group('postgres-release')]
+    public function test_competing_unlimited_checkouts_reserve_the_last_local_account_once(): void
+    {
+        [$product, , , $first] = $this->fixture();
+        $product->forceFill(['manual_unlimited' => true, 'stock' => 1])->save();
+        ProductStockItem::create(['product_id' => $product->id, 'secret' => 'last-local-account']);
+        $second = $this->cart($product->id, 790002);
+        $reserve = fn (Cart $cart): array => [
+            'reserved' => $this->checkout($cart)->orderItems()->sole()->localStockQuantity(),
+        ];
+        $result = $this->race([fn () => $reserve($first), fn () => $reserve($second)]);
+        $this->assertEqualsCanonicalizing([0, 1], array_column($result, 'reserved'));
+        $this->assertSame(1, $product->fresh()->reserved_stock);
+        $this->assertNotNull($product->stockItems()->sole()->order_item_id);
+        $this->assertSame(2, Order::count());
+        $this->assertSame(0, SupplierFulfillment::count());
+    }
+
+    #[Group('postgres-release')]
     public function test_concurrent_unlimited_payments_do_not_overspend_last_supplier_unit(): void
     {
         [$product, $supplier, $sku, $cart] = $this->fixture();

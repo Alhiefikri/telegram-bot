@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Models\ManualPaymentSetting;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Storefront\StorefrontLocale;
+use App\Storefront\StorefrontQuantity;
 use App\Storefront\StorefrontUrl;
 use App\Support\PaymentProvider;
 use Illuminate\Contracts\Validation\Validator;
@@ -49,7 +50,7 @@ class StorefrontShopCheckoutRequest extends FormRequest
                 'nullable',
                 'integer',
                 'min:1',
-                'max:20',
+                'max:'.StorefrontQuantity::MAX_PER_PRODUCT,
                 'required_with:product_id',
             ],
             'buyer_name' => $this->user('customer') === null

@@ -445,18 +445,20 @@ class OrderStateMachine implements OrderLifecycle
         $this->inventory->recordOrderSales($order);
         $this->supplierFulfillment()->paid($order);
 
+        $manualUnlimitedHold = $order->orderItems()->where('manual_unlimited', true)->where('deferred_local_quantity', '>', 0)->exists();
+        $deferredHold = $order->orderItems()->where('deferred_local_quantity', '>', 0)->exists();
+        $mixedLocalHold = ! $deferredHold && $order->orderItems()->where('manual_unlimited', true)->exists()
+            && $this->supplierFulfillment()->hasMissingLocalCredentials($order);
+        $credentialHold = $deferredHold || $mixedLocalHold;
+
         $payment->update(['status' => PaymentStatus::Paid, 'paid_at' => now()]);
         $order->update([
             'payment_status' => PaymentStatus::Paid,
             'order_status' => $this->supplierFulfillment()->hasPending($order)
-                || $order->orderItems()->where('manual_unlimited', true)->where('deferred_local_quantity', '>', 0)->exists()
+                || $credentialHold
                     ? OrderStatus::Processing : $this->paidOrderStatus($payment, $order),
         ]);
-        $manualUnlimitedHold = $order->orderItems()->where('manual_unlimited', true)->where('deferred_local_quantity', '>', 0)->exists();
-        $uniqueEmailHold = $order->orderItems()->where('deferred_local_quantity', '>', 0)->exists();
-        $mixedLocalHold = $order->orderItems()->where('manual_unlimited', true)->where('supplier_quantity', '>', 0)->exists()
-            && $this->supplierFulfillment()->hasMissingLocalCredentials($order);
-        if ($uniqueEmailHold || $mixedLocalHold || $this->needsLocalCredentialReview($order)) {
+        if ($credentialHold || $this->needsLocalCredentialReview($order)) {
             $review = ManualFulfillmentReview::query()->firstOrCreate(
                 ['payment_id' => $payment->id],
                 [
@@ -465,7 +467,7 @@ class OrderStateMachine implements OrderLifecycle
                     'currency' => $payment->currency,
                     'reason' => $manualUnlimitedHold
                         ? ManualFulfillmentReview::REASON_MANUAL_UNLIMITED
-                        : ($uniqueEmailHold
+                        : ($deferredHold
                             ? ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE
                             : ($mixedLocalHold
                                 ? ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING
@@ -482,7 +484,7 @@ class OrderStateMachine implements OrderLifecycle
         }
         $this->dispatchAdminPendingNotificationDelete($order);
 
-        $salesProofEnabled = ! $uniqueEmailHold && ! $this->supplierFulfillment()->hasPending($order)
+        $salesProofEnabled = ! $credentialHold && ! $this->supplierFulfillment()->hasPending($order)
             && ($order->api_order_claim_id === null || app(SalesProofEligibility::class)->rejectionReason($order) === null)
             && (bool) StoreChannelSetting::current()->sales_proof_enabled;
 
@@ -502,7 +504,7 @@ class OrderStateMachine implements OrderLifecycle
         $this->recordAndDispatchAdminOrderPaid($order);
 
         $paid = $order->fresh(['payments']);
-        if (! $uniqueEmailHold && ! $this->supplierFulfillment()->hasPending($paid)) {
+        if (! $credentialHold && ! $this->supplierFulfillment()->hasPending($paid)) {
             $this->dispatchReceiptMaterialization($paid);
         }
         $this->credentialMails()->record($paid);
@@ -511,7 +513,7 @@ class OrderStateMachine implements OrderLifecycle
             order: $paid,
             payment: $paid->payments->firstWhere('id', $payment->id),
             newlyApplied: true,
-            receiptEligible: ! $uniqueEmailHold && ! $this->supplierFulfillment()->hasPending($paid) && in_array($paid->order_status, [OrderStatus::Processing, OrderStatus::Completed], true),
+            receiptEligible: ! $credentialHold && ! $this->supplierFulfillment()->hasPending($paid) && in_array($paid->order_status, [OrderStatus::Processing, OrderStatus::Completed], true),
             salesProofEligible: $salesProofEnabled,
         );
     }

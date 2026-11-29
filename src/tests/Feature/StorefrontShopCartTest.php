@@ -78,6 +78,52 @@ class StorefrontShopCartTest extends TestCase
         $this->assertDatabaseMissing('cart_items', ['cart_id' => $cart->id, 'product_id' => $product->id]);
     }
 
+    public function test_unlimited_web_cart_caps_accumulated_quantity_and_rejects_old_oversized_cart(): void
+    {
+        $this->manualPaymentModeIsActive();
+        $product = $this->availableProduct(['stock' => 0, 'manual_unlimited' => true]);
+        $key = 'unlimited-quantity-limit';
+        $this->withSession(['storefront.checkout_client_key' => $key])
+            ->post(route('storefront.shop.cart.items.store'), ['product_id' => $product->id, 'quantity' => 20])
+            ->assertRedirect(route('storefront.shop.cart'))->assertSessionHasNoErrors();
+        $this->withSession(['storefront.checkout_client_key' => $key])
+            ->post(route('storefront.shop.cart.items.store'), ['product_id' => $product->id, 'quantity' => 1])
+            ->assertRedirect(route('storefront.shop.cart'))->assertSessionHasErrors('cart');
+        $line = CartItem::sole();
+        $this->assertSame(20, $line->quantity);
+
+        $line->update(['quantity' => 21]);
+        $this->withSession(['storefront.checkout_client_key' => $key])
+            ->post(route('storefront.shop.checkout'), [
+                'cart_snapshot' => $this->checkoutSnapshot($key), 'buyer_name' => 'Limit Buyer',
+                'payment_method' => 'qris', 'checkout_attempt' => '73000000-0000-4000-8000-000000000009',
+                'terms_accepted' => '1',
+            ])->assertRedirect(route('storefront.shop.checkout.start'));
+        $this->assertSame(0, Order::count());
+        $this->assertSame(0, InventoryMovement::count());
+    }
+
+    public function test_unlimited_web_checkout_preserves_telegram_stock_floor_without_rejecting_order(): void
+    {
+        Queue::fake();
+        $this->manualPaymentModeIsActive();
+        config()->set('services.storefront.telegram_reservation_floor', 1);
+        $product = $this->availableProduct(['stock' => 2, 'manual_unlimited' => true]);
+        foreach (['first-local-account', 'last-local-account'] as $secret) {
+            ProductStockItem::create(['product_id' => $product->id, 'secret' => $secret]);
+        }
+        $this->post(route('storefront.shop.checkout'), [
+            'product_id' => $product->id, 'quantity' => 2, 'buyer_name' => 'Floor Buyer',
+            'payment_method' => 'qris', 'checkout_attempt' => '73000000-0000-4000-8000-000000000010',
+            'terms_accepted' => '1',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $item = Order::sole()->orderItems()->sole();
+        $this->assertSame(1, $item->localStockQuantity());
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame(1, $product->fresh()->localAvailableStock());
+    }
+
     public function test_guest_cart_isolated_by_session_identity(): void
     {
         $first = $this->availableProduct(['name' => 'First Browser Product']);

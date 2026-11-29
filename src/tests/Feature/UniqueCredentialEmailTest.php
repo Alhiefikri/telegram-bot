@@ -393,6 +393,48 @@ final class UniqueCredentialEmailTest extends NonTransactionalDatabaseTestCase
         });
     }
 
+    public function test_unlimited_reserves_only_local_accounts_with_eligible_unique_emails(): void
+    {
+        $customer = $this->customer();
+        $product = $this->product();
+        $product->update(['manual_unlimited' => true]);
+        $this->restock($product, ['previous@example.test|first-password']);
+        $this->assertSame(OrderStatus::Completed, $this->purchase($customer, $product)->order_status);
+
+        [$duplicate, $eligible] = $this->restock($product, [
+            'PREVIOUS@example.test|other-password',
+            'eligible@example.test|new-password',
+        ]);
+        $order = $this->purchase($customer, $product, 2);
+        $item = $order->orderItems()->sole();
+
+        $this->assertSame(OrderStatus::Processing, $order->order_status);
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $order->manualFulfillmentReviews()->sole()->reason);
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame($eligible->id, $item->stockItems()->sole()->id);
+        $this->assertNull($duplicate->fresh()->order_item_id);
+        $this->assertSame(1, $product->fresh()->stock);
+    }
+
+    public function test_unlimited_unique_email_scan_leaves_units_deferred_after_the_scan_budget(): void
+    {
+        $customer = $this->customer();
+        $product = $this->product();
+        $product->update(['manual_unlimited' => true]);
+        $this->restock($product, ['duplicate@example.test|original']);
+        $this->purchase($customer, $product);
+        $stock = array_fill(0, 500, 'DUPLICATE@example.test|different-password');
+        $stock[] = 'eligible@example.test|new-password';
+        $this->restock($product, $stock);
+
+        $order = $this->purchase($customer, $product);
+        $item = $order->orderItems()->sole();
+        $this->assertSame(OrderStatus::Processing, $order->order_status);
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame(0, $item->stockItems()->count());
+        $this->assertSame(501, $product->fresh()->stock);
+    }
+
     public function test_unlimited_manual_order_stays_paid_pending_until_accounts_are_supplied(): void
     {
         $customer = $this->customer();

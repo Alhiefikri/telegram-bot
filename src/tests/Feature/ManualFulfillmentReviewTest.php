@@ -10,6 +10,7 @@ use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\PaymentBscDetail;
 use App\Models\Product;
 use App\Models\ProductStockItem;
 use App\Models\User;
@@ -123,7 +124,20 @@ class ManualFulfillmentReviewTest extends TestCase
             'method' => 'USDT_BEP20',
             'status' => PaymentStatus::Pending,
             'amount' => $order->total_amount,
+            'currency' => 'USDT',
             'provider_total_payment' => $order->total_amount,
+        ]);
+        $detail = PaymentBscDetail::factory()->forPayment($payment)->create();
+        $detail->update([
+            'verification_status' => PaymentBscDetail::STATUS_MANUAL_REVIEW,
+            'evidence_payload' => ['verified_review_candidate' => [
+                'tx_hash' => '0x'.str_repeat('a', 64),
+                'log_index' => 0,
+                'receipt_status' => 'success',
+                'receiver_address' => $detail->receiver_address,
+                'token_contract' => $detail->token_contract,
+                'amount_units' => $detail->expected_token_units,
+            ]],
         ]);
         $review = ManualFulfillmentReview::query()->create([
             'order_id' => $order->id,
@@ -166,6 +180,56 @@ class ManualFulfillmentReviewTest extends TestCase
         $this->assertSame(0, $product->fresh()->stock);
         $this->assertNotNull($credential->fresh()->order_item_id);
         $this->assertDatabaseHas('audit_logs', ['action' => 'manual_fulfillment_review.fulfilled', 'user_id' => $owner->id]);
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+    }
+
+    public function test_late_unlimited_approval_after_local_stock_is_reassigned_allows_manual_completion(): void
+    {
+        Queue::fake();
+        $product = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'manual_unlimited' => true]);
+        $stock = ProductStockItem::create(['product_id' => $product->id, 'secret' => 'local-account']);
+        $late = $this->latePaidOrder($product);
+        $cart = app(CartService::class)->activeCartFor(Customer::factory()->create());
+        app(CartService::class)->addItem($cart, $product, 1);
+        $other = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        $this->assertSame($other->orderItems()->sole()->id, $stock->fresh()->order_item_id);
+        $this->assertSame(0, $late->orderItems()->sole()->stockItems()->count());
+
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $service = app(ManualFulfillmentResolutionService::class);
+        $review = $service->resolve($late->manualFulfillmentReviews()->sole(), $owner, 'fulfill', 'Approve late payment');
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $review->reason);
+        $this->assertSame(OrderStatus::Processing, $late->fresh()->order_status);
+        Queue::assertNotPushed(SendTelegramReceipt::class);
+
+        $item = $late->orderItems()->sole();
+        $service->provideLocalCredentials($review, $owner, [$item->id => ['manual-account']]);
+        $this->assertSame(OrderStatus::Completed, $late->fresh()->order_status);
+        $this->assertSame('manual-account', $item->stockItems()->sole()->secret);
+        $this->assertSame($other->orderItems()->sole()->id, $stock->fresh()->order_item_id);
+        $this->assertSame(1, $product->fresh()->reserved_stock);
+        $this->assertSame(1, $product->fresh()->stock);
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+    }
+
+    public function test_late_unlimited_approval_reuses_local_stock_that_is_still_available(): void
+    {
+        Queue::fake();
+        $product = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'manual_unlimited' => true]);
+        $stock = ProductStockItem::create(['product_id' => $product->id, 'secret' => 'available-account']);
+        $order = $this->latePaidOrder($product);
+        $this->assertNull($stock->fresh()->order_item_id);
+
+        $review = app(ManualFulfillmentResolutionService::class)->resolve(
+            $order->manualFulfillmentReviews()->sole(), User::factory()->create(['role' => UserRole::Owner]),
+            'fulfill', 'Approve late payment',
+        );
+
+        $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, $review->state);
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame($order->orderItems()->sole()->id, $stock->fresh()->order_item_id);
+        $this->assertSame(0, $product->fresh()->stock);
+        $this->assertSame(0, $product->fresh()->reserved_stock);
         Queue::assertPushed(SendTelegramReceipt::class, 1);
     }
 

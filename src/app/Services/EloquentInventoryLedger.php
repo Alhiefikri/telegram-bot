@@ -191,7 +191,12 @@ class EloquentInventoryLedger implements InventoryLedger
             }
 
             $this->assertLocalQuantity($item);
-            if (! $product->isPublicVisible() || $product->localAvailableStock() < $item->localStockQuantity()) {
+            $available = $item->manual_unlimited
+                ? min(max(0, $product->stock - $product->reserved_stock), $item->stockItems()
+                    ->localCatalogStock()->whereNull('retired_at')->count())
+                : $product->localAvailableStock();
+            if ((! $product->isPublicVisible() && (! $item->manual_unlimited || $item->localStockQuantity() > 0))
+                || $available < $item->localStockQuantity()) {
                 throw new InsufficientStock('Ordered product no longer has valid available inventory.');
             }
 

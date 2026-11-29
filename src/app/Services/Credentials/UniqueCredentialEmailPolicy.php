@@ -12,6 +12,8 @@ use Throwable;
 
 final class UniqueCredentialEmailPolicy
 {
+    private const UNLIMITED_SCAN_BUDGET = 500;
+
     public function __construct(
         private readonly CredentialDeliveryFormatter $formatter,
         private readonly CredentialIdentityNormalizer $normalizer,
@@ -45,7 +47,7 @@ final class UniqueCredentialEmailPolicy
     }
 
     /** @return list<array{email: string, invoice_number: string, order_id: string}> */
-    private function historyFor(int $customerId, int $productId): array
+    private function historyFor(int $customerId, int $productId, ?int $budget = null): array
     {
         $history = [];
         foreach (ProductStockItem::query()
@@ -53,6 +55,9 @@ final class UniqueCredentialEmailPolicy
             ->whereHas('orderItem.order', fn ($query) => $query->where('customer_id', $customerId))
             ->with('orderItem.order:id,invoice_number')
             ->lazyById(100) as $stock) {
+            if ($budget !== null && count($history) >= $budget) {
+                throw ValidationException::withMessages(['credentials' => 'Riwayat email akun perlu diperiksa secara manual.']);
+            }
             $email = $this->email($stock);
             if ($email === null) {
                 throw ValidationException::withMessages(['credentials' => 'Riwayat email akun belum dapat diverifikasi. Periksa format kredensial pada pesanan '.$stock->orderItem->order->invoice_number.'.']);
@@ -92,23 +97,33 @@ final class UniqueCredentialEmailPolicy
         return $this->availableFor((int) $item->order()->value('customer_id'), (int) $item->product_id, $quantity);
     }
 
+    /** @return list<ProductStockItem> Limited discovery; unverified units remain deferred. */
+    public function selectAvailableForUnlimited(OrderItem $item, int $quantity): array
+    {
+        return $this->availableFor((int) $item->order()->value('customer_id'), (int) $item->product_id, $quantity, self::UNLIMITED_SCAN_BUDGET);
+    }
+
     public function canAllocate(int $customerId, int $productId, int $quantity): bool
     {
         return count($this->availableFor($customerId, $productId, $quantity)) === $quantity;
     }
 
     /** @return list<ProductStockItem> */
-    private function availableFor(int $customerId, int $productId, int $quantity): array
+    private function availableFor(int $customerId, int $productId, int $quantity, ?int $budget = null): array
     {
         try {
-            $seen = array_fill_keys(array_column($this->historyFor($customerId, $productId), 'email'), true);
+            $seen = array_fill_keys(array_column($this->historyFor($customerId, $productId, $budget), 'email'), true);
         } catch (ValidationException) {
             return [];
         }
         $selected = [];
+        $scanned = 0;
         foreach (ProductStockItem::query()->where('product_id', $productId)
             ->localCatalogStock()->whereNull('order_item_id')->whereNull('retired_at')
             ->orderBy('id')->lazyById(100) as $stock) {
+            if ($budget !== null && $scanned++ >= $budget) {
+                break;
+            }
             $email = $this->email($stock);
             if ($email === null || isset($seen[$email])) {
                 continue;

@@ -257,11 +257,17 @@ if it was never delivered, the review effect can send its own card. After acknow
 completion, outbound recovery can delete superseded notices for local and
 unlimited reviews. Telegram may refuse to delete old messages.
 
-An unlimited order item initially records all units as deferred (no local
-stock reservation). On normal payment confirmation, the supplier service moves
-the entire item to the first eligible mapped source using fresh cached
-availability, retail cost limits and the existing wallet/SKU hold. Provider
-transport runs after commit. Otherwise, the units remain manual. An Owner can
+An unlimited order item reserves available local credentials at checkout and
+records only the shortage as deferred. On normal payment confirmation, the
+supplier service moves only the deferred units to the first eligible mapped
+source using fresh cached availability, retail cost limits and the existing
+wallet/SKU hold. Provider transport runs after commit. If no eligible source can
+cover the shortage, the remaining units require manual credentials. An Owner can
+approve a late payment before a fresh local allocation is attempted; any
+shortage stays in review rather than reclaiming already-reserved accounts.
+Storefront checkout retains its Telegram stock floor and per-product quantity
+limit; unique-email discovery at Unlimited checkout is bounded and defers any
+unverified units. For an open Unlimited review, an Owner can
 refresh mapped suppliers and queue a purchase from the review; the service
 rechecks the review and item under the same Order and supplier locks used for
 manual credentials. For a previously attempted purchase, the review reuses

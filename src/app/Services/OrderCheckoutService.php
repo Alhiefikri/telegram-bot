@@ -49,6 +49,8 @@ use App\Services\UsdtBalance\UsdtMicroAmount;
 use App\Services\UsdtBalance\UsdtPurchase;
 use App\Services\UsdtFunding\CustomerUsdtFundingGate;
 use App\Storefront\StorefrontCheckoutAdmission;
+use App\Storefront\StorefrontCheckoutError;
+use App\Storefront\StorefrontQuantity;
 use App\Support\PaymentProvider;
 use DateTimeInterface;
 use Illuminate\Database\QueryException;
@@ -306,12 +308,19 @@ class OrderCheckoutService
         if ($items->isEmpty()) {
             throw new InvalidCheckout('Cart is empty.');
         }
+        $isWebCheckout = $storefrontAdmission !== null || $lockedCart->origin === CartOrigin::StorefrontBalance;
+        if ($isWebCheckout && $items->contains(fn ($item) => $item->quantity > StorefrontQuantity::MAX_PER_PRODUCT)) {
+            throw new StorefrontCheckoutError('cart_quantity_update');
+        }
 
         $products = $this->inventory->lockedCheckoutProducts($items);
         if ($starsCustomer === null) {
             $this->supplierFulfillment->lockCheckoutResources($products);
         }
-        $this->assertWebReservationBudget($lockedCart, $items, $products);
+        $stockFloor = $isWebCheckout || $lockedCart->customer?->telegram_id === null
+            ? max(0, (int) config('services.storefront.telegram_reservation_floor', 1))
+            : 0;
+        $this->assertWebReservationBudget($items, $products, $stockFloor);
 
         // Provider switch mutations and checkout creation share this lock so a
         // selected intent is persisted atomically with its order and payment.
@@ -461,7 +470,11 @@ class OrderCheckoutService
                 'subtotal' => $quote->idrSubtotal,
                 'usdt_subtotal' => $usdtSubtotal,
             ]);
-            $this->credentials->allocate($orderItem, $product, $localQuantity, allowDeferred: ! $isStars);
+            if ($orderItem->manual_unlimited) {
+                $this->credentials->reserveUnlimitedStock($orderItem, $product, $stockFloor);
+            } else {
+                $this->credentials->allocate($orderItem, $product, $localQuantity, allowDeferred: ! $isStars);
+            }
             if ($isStars && $orderItem->stockItems()->whereNull('supplier_purchase_id')->whereNull('retired_at')->count() !== $item->quantity) {
                 throw new InsufficientStock('Telegram Stars requires full local credential stock.');
             }
@@ -577,13 +590,8 @@ class OrderCheckoutService
         throw new InvalidCheckout('Changing the Binance payment rail requires cancelling the existing Order and starting checkout again.');
     }
 
-    private function assertWebReservationBudget(Cart $cart, $items, $products): void
+    private function assertWebReservationBudget($items, $products, int $floor): void
     {
-        if ($cart->origin !== CartOrigin::StorefrontBalance && $cart->customer?->telegram_id !== null) {
-            return;
-        }
-
-        $floor = max(0, (int) config('services.storefront.telegram_reservation_floor', 1));
         if ($floor === 0) {
             return;
         }

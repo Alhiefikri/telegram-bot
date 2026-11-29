@@ -12,6 +12,7 @@ use App\Storefront\StorefrontCartPageBuilder;
 use App\Storefront\StorefrontCheckoutError;
 use App\Storefront\StorefrontGuestCart;
 use App\Storefront\StorefrontLocale;
+use App\Storefront\StorefrontQuantity;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -32,7 +33,7 @@ class StorefrontShopCartController extends Controller
             $product = $this->product((int) $request->validated('product_id'));
             DB::transaction(function () use ($request, $guestCart, $product): void {
                 $cart = $guestCart->active($request->session());
-                $this->carts->addItem($cart, $product, (int) $request->validated('quantity'));
+                $this->carts->addItem($cart, $product, (int) $request->validated('quantity'), StorefrontQuantity::MAX_PER_PRODUCT);
             });
 
             return redirect()

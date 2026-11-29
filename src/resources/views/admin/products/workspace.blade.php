@@ -65,7 +65,7 @@
                             <p id="workspace-unique-credential-email-help" class="workspace-muted">Khusus Admin. Pembeli yang sama tidak boleh menerima email akun yang sama pada produk ini, meski kata sandinya berbeda. Pembeli lain boleh menerima email tersebut. Jika stok lokal yang sesuai tidak tersedia, pembayaran tetap berjalan dan pesanan menunggu Admin mengisi akun secara manual.</p>
                             <span id="workspace-error-unique-credential-email" class="workspace-field-error" x-text="error('detail', 'unique_credential_email')"></span>
                             <label class="workspace-checkbox"><input type="checkbox" name="manual_unlimited" x-model="draft.detail.manual_unlimited" x-bind:aria-invalid="Boolean(error('detail', 'manual_unlimited'))"><span>Stok tak terbatas (∞)</span></label>
-                            <p class="workspace-muted">Pembeli dapat memesan tanpa stok lokal. Setelah pembayaran, supplier yang terhubung dicoba lebih dulu. Jika belum bisa memenuhi pesanan, Admin dapat mengisi akun manual.</p>
+                            <p class="workspace-muted">Stok akun lokal dipakai lebih dulu. Setelah pembayaran, kekurangannya dibeli dari supplier yang terhubung jika saldo dan stoknya cukup. Jika tidak, Admin mengisi akun yang masih kurang secara manual.</p>
                             <span class="workspace-field-error" x-text="error('detail', 'manual_unlimited')"></span>
                         </fieldset>
                         @include('admin.products.workspace-feedback', ['formKey' => 'detail', 'saveLabel' => 'Simpan detail'])

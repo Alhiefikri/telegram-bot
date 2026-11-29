@@ -169,7 +169,7 @@
                                     <input type="checkbox" name="manual_unlimited" value="1" x-model="productManualUnlimited" class="h-5 w-5 shrink-0 rounded border-admin-line accent-admin-accent">
                                     Stok tak terbatas (∞)
                                 </label>
-                                <p class="mt-1 text-xs leading-5 text-admin-muted">Pembeli dapat memesan tanpa stok lokal. Setelah pembayaran, supplier yang terhubung dicoba lebih dulu. Jika belum bisa memenuhi pesanan, Admin dapat mengisi akun manual.</p>
+                                <p class="mt-1 text-xs leading-5 text-admin-muted">Stok akun lokal dipakai lebih dulu. Setelah pembayaran, kekurangannya dibeli dari supplier yang terhubung jika saldo dan stoknya cukup. Jika tidak, Admin mengisi akun yang masih kurang secara manual.</p>
                                 @error('manual_unlimited', 'productCreate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
                                 @error('manual_unlimited', 'productUpdate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
                             </div>

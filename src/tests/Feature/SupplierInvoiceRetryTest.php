@@ -14,6 +14,7 @@ use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Payment;
 use App\Models\Product;
+use App\Models\ProductStockItem;
 use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
@@ -44,7 +45,117 @@ use Tests\Support\NonTransactionalDatabaseTestCase as TestCase;
 
 class SupplierInvoiceRetryTest extends TestCase
 {
-    public function test_paid_unlimited_prefers_supplier_without_using_local_stock(): void
+    public static function localStockMappings(): array
+    {
+        return ['funded supplier' => [true], 'no supplier' => [false]];
+    }
+
+    #[DataProvider('localStockMappings')]
+    public function test_paid_unlimited_uses_local_stock_first(bool $mapped): void
+    {
+        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 1, mapped: $mapped);
+        $item = $order->orderItems()->sole();
+        $this->assertSame(1, $product->fresh()->reserved_stock);
+        $this->assertSame('local-account-1', $item->stockItems()->sole()->secret);
+        $this->assertSame(0, $item->deferred_local_quantity);
+
+        $lifecycle = app(OrderLifecycle::class);
+        $lifecycle->applyManualCompletion($order);
+        $lifecycle->applyManualCompletion($order);
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(0, $product->fresh()->stock);
+        $this->assertSame(0, $product->fresh()->reserved_stock);
+        $this->assertSame(0, SupplierFulfillment::count());
+        $this->assertSame(0, ManualFulfillmentReview::count());
+        Http::assertNothingSent();
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+        $this->assertNotNull(app(TelegramOutboundEffectService::class)->recordReceipt($order->fresh()));
+    }
+
+    public function test_paid_unlimited_buys_only_the_quantity_not_covered_by_local_stock(): void
+    {
+        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 1, quantity: 2);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+
+        $fulfillment = SupplierFulfillment::sole();
+        $this->assertSame(1, $fulfillment->quantity);
+        $this->assertSame(1, $fulfillment->orderItem->localStockQuantity());
+        $this->assertSame(0, $product->fresh()->stock);
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+        $this->deliverFixture($fulfillment);
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertEqualsCanonicalizing(
+            ['local-account-1', 'retry-account'],
+            $fulfillment->orderItem->stockItems()->get()->pluck('secret')->all(),
+        );
+        Queue::assertPushed(SendTelegramReceipt::class);
+    }
+
+    public function test_paid_unlimited_without_supplier_asks_admin_only_for_missing_accounts(): void
+    {
+        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 1, quantity: 2, mapped: false);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        $item = $order->orderItems()->sole();
+        $review = ManualFulfillmentReview::sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $review->reason);
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame(0, SupplierFulfillment::count());
+        Queue::assertNotPushed(SendTelegramReceipt::class);
+
+        app(ManualFulfillmentResolutionService::class)->provideLocalCredentials(
+            $review, User::factory()->create(['role' => UserRole::Owner]), [$item->id => ['manual-account']],
+        );
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertEqualsCanonicalizing(
+            ['local-account-1', 'manual-account'],
+            $item->stockItems()->get()->pluck('secret')->all(),
+        );
+        $this->assertSame(0, $product->fresh()->stock);
+        Queue::assertPushed(SendTelegramReceipt::class);
+    }
+
+    public function test_unlimited_retry_after_supplier_topup_buys_only_missing_accounts(): void
+    {
+        [$order, , $product, $sku] = $this->checkoutInvoice(unlimited: true, balance: 0, localStock: 1, quantity: 2);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        $item = $order->orderItems()->sole();
+        $review = ManualFulfillmentReview::sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $review->reason);
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame(0, SupplierFulfillment::count());
+        Http::assertNothingSent();
+
+        $this->fakeSnapshot($sku);
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $this->assertSame('queued', app(SupplierFulfillmentService::class)->retryUnlimitedReview($review, $item->id, $owner));
+        $fulfillment = SupplierFulfillment::sole();
+        $this->assertSame(1, $fulfillment->quantity);
+        $this->deliverFixture($fulfillment);
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, $review->fresh()->state);
+        $this->assertSame(0, $product->fresh()->stock);
+        $this->assertEqualsCanonicalizing(['local-account-1', 'retry-account'], $item->stockItems()->get()->pluck('secret')->all());
+    }
+
+    public function test_cancelled_unlimited_returns_reserved_local_stock(): void
+    {
+        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 1, quantity: 2, mapped: false);
+        $item = $order->orderItems()->sole();
+        $this->assertSame(1, $product->fresh()->reserved_stock);
+        $this->assertSame(1, $item->stockItems()->count());
+
+        app(OrderLifecycle::class)->applyManualRejection($order);
+
+        $this->assertSame(1, $product->fresh()->localAvailableStock());
+        $this->assertSame(0, $product->fresh()->reserved_stock);
+        $this->assertSame(0, $item->stockItems()->count());
+    }
+
+    public function test_paid_unlimited_uses_supplier_when_local_stock_is_empty(): void
     {
         [$order, , $product] = $this->checkoutInvoice(unlimited: true);
         Http::assertNothingSent();
@@ -366,6 +477,23 @@ class SupplierInvoiceRetryTest extends TestCase
         Queue::assertPushed(SendTelegramReceipt::class);
     }
 
+    public function test_stocked_unlimited_line_does_not_hide_missing_accounts_on_another_line(): void
+    {
+        [$order] = $this->checkoutInvoice(unlimited: true, includeMissingLocal: true, localStock: 1);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+        $review = ManualFulfillmentReview::sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING, $review->reason);
+        Queue::assertNotPushed(SendTelegramReceipt::class);
+
+        $missing = $order->orderItems()->where('manual_unlimited', false)->sole();
+        app(ManualFulfillmentResolutionService::class)->provideLocalCredentials(
+            $review, User::factory()->create(['role' => UserRole::Owner]), [$missing->id => ['missing-account']],
+        );
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+    }
+
     public function test_unlimited_review_replaces_paid_telegram_card_sent_before_review_existed(): void
     {
         config(['services.telegram.token' => 'test-token', 'services.telegram.admin_telegram_chat_id' => '999123', 'app.url' => 'https://lhiestore.web.id']);
@@ -655,11 +783,14 @@ class SupplierInvoiceRetryTest extends TestCase
         return [$fulfillment, $supplier, $sku];
     }
 
-    private function checkoutInvoice(bool $ambiguous = false, bool $unlimited = false, int $balance = 10_000_000, bool $includeMissingLocal = false): array
+    private function checkoutInvoice(bool $ambiguous = false, bool $unlimited = false, int $balance = 10_000_000, bool $includeMissingLocal = false, int $localStock = 0, int $quantity = 1, bool $mapped = true): array
     {
         Queue::fake();
         Http::fake();
-        $product = Product::factory()->create(['stock' => 0, 'reserved_stock' => 0, 'price_amount' => 5000, 'manual_unlimited' => $unlimited]);
+        $product = Product::factory()->create(['stock' => $localStock, 'reserved_stock' => 0, 'price_amount' => 5000, 'manual_unlimited' => $unlimited]);
+        for ($i = 1; $i <= $localStock; $i++) {
+            ProductStockItem::create(['product_id' => $product->id, 'secret' => "local-account-{$i}"]);
+        }
         $supplier = Supplier::forceCreate([
             'name' => 'Retry supplier', 'provider' => $ambiguous ? 'warzone' : 'prodseller', 'api_key' => 'test-secret',
             'currency' => $ambiguous ? 'USD' : 'USDT',
@@ -672,11 +803,13 @@ class SupplierInvoiceRetryTest extends TestCase
             'synced_at' => now(), 'price_tiers' => [], 'bulk_discounts' => [],
         ]);
         SupplierPricePolicy::create(['product_id' => $product->id, 'mode' => 'manual', 'minimum_profit_idr' => 500, 'rounding_idr' => 1]);
-        ProductSupplierSource::create(['product_id' => $product->id, 'supplier_catalog_item_id' => $sku->id, 'is_active' => true, 'priority' => 0]);
+        if ($mapped) {
+            ProductSupplierSource::create(['product_id' => $product->id, 'supplier_catalog_item_id' => $sku->id, 'is_active' => true, 'priority' => 0]);
+        }
         app(SupplierAvailability::class)->refreshProducts([$product->id]);
         $customer = Customer::factory()->create(['telegram_id' => 790001]);
         $cart = Cart::factory()->create(['customer_id' => $customer->id, 'expires_at' => now()->addHour()]);
-        CartItem::factory()->create(['cart_id' => $cart->id, 'product_id' => $product->id, 'quantity' => 1]);
+        CartItem::factory()->create(['cart_id' => $cart->id, 'product_id' => $product->id, 'quantity' => $quantity]);
         if ($includeMissingLocal) {
             $local = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'manual_unlimited' => false]);
             CartItem::factory()->create(['cart_id' => $cart->id, 'product_id' => $local->id, 'quantity' => 1]);

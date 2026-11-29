@@ -379,8 +379,10 @@ class ManualFulfillmentResolutionService
             throw new InvalidOrderTransition('Gunakan tombol Coba beli dari supplier pada item yang terkait.');
         }
         $order = Order::query()->lockForUpdate()->findOrFail($review->order_id);
+        $late = $review->reason === ManualFulfillmentReview::REASON_LATE_PAYMENT;
         if (in_array($review->reason, ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS, true)
-            || $order->orderItems()->where('deferred_local_quantity', '>', 0)->exists()) {
+            || $order->orderItems()->where('deferred_local_quantity', '>', 0)
+                ->when($late, fn ($items) => $items->where('manual_unlimited', false))->exists()) {
             throw new InvalidOrderTransition('Provide all missing local credentials through the account submission form.');
         }
         $payment = Payment::query()->lockForUpdate()->findOrFail($review->payment_id);
@@ -407,10 +409,26 @@ class ManualFulfillmentResolutionService
             if ($items->contains(fn ($item) => $item->supplier_quantity > 0)) {
                 throw new InvalidOrderTransition('This order needs explicit manual delivery through the fulfillment review.');
             }
+            if ($late) {
+                foreach ($items->where('manual_unlimited', true) as $item) {
+                    $this->credentials->reallocateLateUnlimitedStock($item, $products[$item->product_id]);
+                }
+            }
             $this->inventory->recordLatePaymentSales($order, $items, $products, $movements);
             foreach ($items as $item) {
+                if ($late && $item->manual_unlimited) {
+                    continue;
+                }
                 $product = $products[$item->product_id] ?? throw new InsufficientStock('Ordered product is no longer available.');
                 $this->credentials->allocate($item, $product, $item->quantity);
+            }
+            if ($late && $items->contains('manual_unlimited', true) && app(SupplierFulfillmentService::class)->hasMissingLocalCredentials($order)) {
+                $order->update(['order_status' => OrderStatus::Processing]);
+                $review->update(['reason' => $items->where('manual_unlimited', true)->contains(fn (OrderItem $item) => $item->deferred_local_quantity > 0)
+                    ? ManualFulfillmentReview::REASON_MANUAL_UNLIMITED : ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING]);
+                $this->audit->log('manual_fulfillment_review.late_delivery_approved', $review, new: ['reason' => $reason], user: $actor, ip: $ip);
+
+                return $review->fresh();
             }
             $order->update(['order_status' => OrderStatus::Completed]);
             $this->guestOrderNotifications->record($order, GuestOrderNotificationEvent::FulfillmentCompleted);

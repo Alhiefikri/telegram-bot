@@ -1270,6 +1270,34 @@ class SupplierFulfillmentTest extends TestCase
         $this->assertTrue(app(CredentialDeliveryEligibility::class)->allows($order->fresh()));
     }
 
+    public function test_late_supplier_order_with_unlimited_shortage_waits_for_local_manual_accounts(): void
+    {
+        [, , , $cart] = $this->fixture();
+        $unlimited = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'manual_unlimited' => true]);
+        ProductStockItem::create(['product_id' => $unlimited->id, 'secret' => 'one-local-account']);
+        $cart->cartItems()->create(['product_id' => $unlimited->id, 'quantity' => 2]);
+        $order = $this->checkout($cart);
+        $lifecycle = app(OrderLifecycle::class);
+        $lifecycle->applyPendingCancellation($order);
+        $lifecycle->applyPaymentPaid($order->payments()->sole());
+
+        $service = app(SupplierFulfillmentService::class);
+        $service->provideManualCredentials(SupplierFulfillment::sole()->id, ['manual-supplier-account']);
+        $item = $order->orderItems()->where('product_id', $unlimited->id)->sole();
+        $review = $order->manualFulfillmentReviews()->sole();
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+        $this->assertSame(ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING, $review->reason);
+        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertFalse(app(CredentialDeliveryEligibility::class)->allows($order->fresh()));
+
+        app(ManualFulfillmentResolutionService::class)->provideLocalCredentials(
+            $review, User::factory()->create(['role' => UserRole::Owner]), [$item->id => ['manual-local-account']],
+        );
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertTrue(app(CredentialDeliveryEligibility::class)->allows($order->fresh()));
+        Http::assertNothingSent();
+    }
+
     public function test_stale_non_idempotent_claim_is_held_without_a_second_post(): void
     {
         [, $supplier, $sku, $cart] = $this->fixture(provider: 'warzone');

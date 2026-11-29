@@ -105,7 +105,7 @@ final class SupplierFulfillmentService
         }
         if ($fromUnlimited) {
             // Move the deferred units to the supplier without changing owned stock or sale proof.
-            $item->update(['local_quantity' => 0, 'deferred_local_quantity' => 0, 'supplier_quantity' => $externalQuantity]);
+            $item->update(['local_quantity' => $item->localStockQuantity(), 'deferred_local_quantity' => 0, 'supplier_quantity' => $externalQuantity]);
         }
         $first = $snapshot[0];
         $fulfillment = SupplierFulfillment::create(['order_id' => $item->order_id, 'order_item_id' => $item->id, 'quantity' => $externalQuantity, 'state' => 'reserved', 'maximum_cost_idr' => $this->pricing->maximumCostIdr($policy, $externalRetail, $externalQuantity), 'sources_snapshot' => $snapshot]);
@@ -145,7 +145,7 @@ final class SupplierFulfillmentService
             foreach ($items as $item) {
                 $product = $item->product;
                 if ($product !== null && ! $product->trashed()) {
-                    $fulfillment = $this->reserveEligible($item, $product, $item->quantity, $item->subtotal, fromUnlimited: true, refreshAvailability: false);
+                    $fulfillment = $this->reserveEligible($item, $product, $item->deferred_local_quantity, $item->subtotal, fromUnlimited: true, refreshAvailability: false);
                     if ($fulfillment !== null) {
                         $supplierIds[$fulfillment->reserved_supplier_id] = true;
                     }
@@ -168,9 +168,10 @@ final class SupplierFulfillmentService
     public function unassignedUnlimitedItems(Order $order): Collection
     {
         return $order->orderItems()->where('manual_unlimited', true)->where('supplier_quantity', 0)
-            ->whereColumn('deferred_local_quantity', 'quantity')->where('quantity', '>', 0)
-            ->whereDoesntHave('stockItems')->whereDoesntHave('supplierFulfillment')
-            ->with('product')->orderBy('product_id')->orderBy('id')->get();
+            ->where('deferred_local_quantity', '>', 0)->whereDoesntHave('supplierFulfillment')
+            ->with('product')->withCount('stockItems')->orderBy('product_id')->orderBy('id')->get()
+            // Only the original local allocation may exist; do not buy units already supplied manually.
+            ->filter(fn (OrderItem $item): bool => $item->stock_items_count === $item->localStockQuantity());
     }
 
     public function retryUnlimitedReview(ManualFulfillmentReview $review, int $itemId, User $owner): string
@@ -217,7 +218,7 @@ final class SupplierFulfillmentService
             }
             $product = $item->product;
             $fulfillment = $product !== null && ! $product->trashed()
-                ? $this->reserveEligible($item, $product, $item->quantity, $item->subtotal, fromUnlimited: true, refreshedSupplierId: $refreshedSupplierId)
+                ? $this->reserveEligible($item, $product, $item->deferred_local_quantity, $item->subtotal, fromUnlimited: true, refreshedSupplierId: $refreshedSupplierId)
                 : null;
             if ($fulfillment === null) {
                 return 'unavailable';
@@ -925,12 +926,6 @@ final class SupplierFulfillmentService
             ->where('state', ManualFulfillmentReview::STATE_PENDING)->exists()) {
             return;
         }
-        foreach ($order->orderItems()->with('product')->get() as $item) {
-            if (($item->unique_credential_email || $item->product?->unique_credential_email || $item->deferred_local_quantity > 0)
-                && $item->stockItems()->whereNull('supplier_purchase_id')->whereNull('retired_at')->count() < $item->localQuantity()) {
-                return;
-            }
-        }
         if ($order->orderItems()->where('manual_unlimited', true)->exists() && $this->hasMissingLocalCredentials($order)) {
             $payment = $order->payments()->whereNull('manual_alternative_at')->where('status', PaymentStatus::Paid)->first();
             if ($payment !== null) {
@@ -939,7 +934,8 @@ final class SupplierFulfillmentService
                     'reason' => ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING,
                     'state' => ManualFulfillmentReview::STATE_PENDING,
                 ]);
-                if ($review->state === ManualFulfillmentReview::STATE_PENDING && $review->reason === 'supplier_fulfillment') {
+                if ($review->state === ManualFulfillmentReview::STATE_PENDING
+                    && in_array($review->reason, ['supplier_fulfillment', ManualFulfillmentReview::REASON_LATE_PAYMENT], true)) {
                     $review->update(['reason' => ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING]);
                 }
                 $effect = app(TelegramOutboundEffectService::class)->recordAdminOrderReviewNotification($review);
@@ -949,6 +945,12 @@ final class SupplierFulfillmentService
             }
 
             return;
+        }
+        foreach ($order->orderItems()->with('product')->get() as $item) {
+            if (($item->unique_credential_email || $item->product?->unique_credential_email || $item->deferred_local_quantity > 0)
+                && $item->stockItems()->whereNull('supplier_purchase_id')->whereNull('retired_at')->count() < $item->localQuantity()) {
+                return;
+            }
         }
         ManualFulfillmentReview::query()->where('order_id', $order->id)->whereIn('reason', ['supplier_fulfillment', ManualFulfillmentReview::REASON_LATE_PAYMENT])->where('state', ManualFulfillmentReview::STATE_PENDING)->update(['state' => ManualFulfillmentReview::STATE_FULFILLED, 'resolved_at' => now()]);
         $order->update(['order_status' => OrderStatus::Completed]);
@@ -1532,9 +1534,13 @@ final class SupplierFulfillmentService
                 $ledger = app(InventoryLedger::class);
                 [$items, $movements, $products] = $ledger->orderInventoryState($order);
                 if (! $ledger->hasSaleProof($items, $movements)) {
+                    $allocator = app(ProductCredentialAllocator::class);
+                    foreach ($items->where('manual_unlimited', true) as $item) {
+                        $allocator->reallocateLateUnlimitedStock($item, $products->get($item->product_id));
+                    }
                     $ledger->recordLatePaymentSales($order, $items, $products, $movements);
-                    foreach ($items as $item) {
-                        app(ProductCredentialAllocator::class)->allocate($item, $products->get($item->product_id), $item->localQuantity());
+                    foreach ($items->where('manual_unlimited', false) as $item) {
+                        $allocator->allocate($item, $products->get($item->product_id), $item->localQuantity());
                     }
                 }
                 $order->update(['order_status' => OrderStatus::Processing]);

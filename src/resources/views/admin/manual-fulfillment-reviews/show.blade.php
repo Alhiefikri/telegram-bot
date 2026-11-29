@@ -75,7 +75,7 @@
                         <form method="POST" action="{{ route('admin.manual-fulfillment-reviews.retry-supplier', $review) }}" class="mt-3">
                             @csrf
                             <input type="hidden" name="item_id" value="{{ $item->id }}">
-                            <x-admin-dashboard.button type="submit" variant="primary">Coba beli dari supplier · {{ $item->product_name }}</x-admin-dashboard.button>
+                            <x-admin-dashboard.button type="submit" variant="primary">Coba beli dari supplier · {{ $item->product_name }} · {{ $item->deferred_local_quantity }} unit</x-admin-dashboard.button>
                         </form>
                     @endforeach
                 </section>

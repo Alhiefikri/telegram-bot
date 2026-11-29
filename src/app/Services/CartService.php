@@ -49,13 +49,20 @@ class CartService
         }, 5);
     }
 
-    public function addItem(Cart $cart, Product $product, int $quantity): CartItem
+    public function addItem(Cart $cart, Product $product, int $quantity, ?int $maximum = null): CartItem
     {
         if ($quantity <= 0) {
             throw new InvalidCartState('Quantity must be positive.');
         }
 
-        return $this->mutateItem($cart, $product, fn (?CartItem $item) => ($item?->quantity ?? 0) + $quantity);
+        return $this->mutateItem($cart, $product, function (?CartItem $item) use ($quantity, $maximum): int {
+            $total = ($item?->quantity ?? 0) + $quantity;
+            if ($maximum !== null && $total > $maximum) {
+                throw new InvalidCartState('Cart product quantity exceeds the limit.');
+            }
+
+            return $total;
+        });
     }
 
     public function setItemQuantity(Cart $cart, Product $product, int $quantity): ?CartItem
