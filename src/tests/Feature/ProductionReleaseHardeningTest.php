@@ -351,7 +351,7 @@ class ProductionReleaseHardeningTest extends TestCase
 
         $this->artisan('ops:check-telegram-webhook --max-pending=0')
             ->expectsOutputToContain('Telegram webhook telegram_ok=true')
-            ->expectsOutputToContain('Telegram webhook webhook_matches_app_url=true')
+            ->expectsOutputToContain('Telegram webhook webhook_matches_expected_target=true')
             ->expectsOutputToContain('Telegram webhook pending_update_count_samples=1')
             ->doesntExpectOutputToContain('bot-token')
             ->doesntExpectOutputToContain('webhook-secret')

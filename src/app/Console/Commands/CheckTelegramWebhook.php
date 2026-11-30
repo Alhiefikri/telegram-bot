@@ -3,8 +3,10 @@
 namespace App\Console\Commands;
 
 use App\Services\Telegram\TelegramBotApiRequestFactory;
+use App\Services\Telegram\TelegramWebhookTarget;
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Throwable;
 
 class CheckTelegramWebhook extends Command
@@ -17,7 +19,7 @@ class CheckTelegramWebhook extends Command
 
     protected $description = 'Verify Telegram webhook registration without printing secrets or private URLs.';
 
-    public function handle(TelegramBotApiRequestFactory $requests): int
+    public function handle(TelegramBotApiRequestFactory $requests, TelegramWebhookTarget $webhookTarget): int
     {
         $maxPending = filter_var($this->option('max-pending'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
         $observationSeconds = filter_var($this->option('observation-seconds'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
@@ -25,8 +27,13 @@ class CheckTelegramWebhook extends Command
         $tolerateErrorsSince = $this->option('tolerate-errors-since');
         $token = trim((string) config('services.telegram.token'));
         $secret = trim((string) config('services.telegram.webhook_secret'));
-        $appUrl = rtrim(trim((string) config('app.url')), '/');
-        $target = $appUrl.'/api/webhook/telegram';
+        try {
+            $target = $webhookTarget->url();
+        } catch (InvalidArgumentException $exception) {
+            $this->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
         $healthy = true;
 
         if ($maxPending === false || $observationSeconds === false || $sampleInterval === false) {
@@ -117,7 +124,7 @@ class CheckTelegramWebhook extends Command
             'target_https' => true,
             'webhook_secret_configured' => true,
             'webhook_url_configured' => $webhookConfigured,
-            'webhook_matches_app_url' => $webhookMatchesAppUrl,
+            'webhook_matches_expected_target' => $webhookMatchesAppUrl,
             'last_error_present' => $lastErrorPresent,
         ];
 
