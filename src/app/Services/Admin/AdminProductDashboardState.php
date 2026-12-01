@@ -145,6 +145,7 @@ class AdminProductDashboardState
                 'productId' => old('product_id', $editingProduct['id'] ?? null),
                 'productName' => old('name', $editingProduct['name'] ?? ''),
                 'productIcon' => old('icon', $editingProduct['icon'] ?? ''),
+                'productTelegramPlanButtonLabel' => old('telegram_plan_button_label', $editingProduct['edit_payload']['telegram_plan_button_label'] ?? ''),
                 'productPrice' => old('price_amount', $editingProduct['price_amount'] ?? ''),
                 'productUsdtPrice' => $productUsdtPrice,
                 'productResellerPrice' => $productResellerPrice,

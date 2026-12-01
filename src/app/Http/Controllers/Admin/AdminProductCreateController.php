@@ -47,6 +47,7 @@ class AdminProductCreateController extends Controller
                     'category_id' => $categoryId,
                     'name' => $validated['name'],
                     'icon' => $validated['icon'] ?? null,
+                    'telegram_plan_button_label' => $validated['telegram_plan_button_label'] ?? null,
                     'description' => $validated['description'],
                     'description_ms' => $validated['description_ms'] ?? null,
                     'description_en' => $validated['description_en'] ?? null,
@@ -76,6 +77,7 @@ class AdminProductCreateController extends Controller
 
                 $newValues = $product->only(['category_id', 'name', 'icon', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank', 'stock', 'reserved_stock']);
                 $newValues['quantity_price_tiers'] = $tierChange['after'];
+                $newValues['telegram_plan_button_label'] = $product->telegram_plan_button_label;
 
                 $auditLogger->log(
                     'product.created',

@@ -99,6 +99,7 @@ class AdminDashboardProductFormsTest extends TestCase
             ->post(route('admin.products.store'), [
                 'name' => 'Canva Pro 1 Bulan',
                 'icon' => '🖌️',
+                'telegram_plan_button_label' => '  1 Bulan  ',
                 'price_amount' => '75000',
                 'category_id' => (string) $category->id,
                 'description' => 'Akses Canva Pro siap pakai.',
@@ -114,6 +115,7 @@ class AdminDashboardProductFormsTest extends TestCase
             'category_id' => $category->id,
             'name' => 'Canva Pro 1 Bulan',
             'icon' => '🖌️',
+            'telegram_plan_button_label' => '1 Bulan',
             'price_amount' => 75000,
             'currency' => 'IDR',
             'stock' => 0,

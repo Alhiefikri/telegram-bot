@@ -48,6 +48,7 @@ class ProductFamilyDiscoveryTest extends TelegramBotTestSupport
             'product_family_id' => $family->id,
             'family_sort_order' => 2,
             'family_option_label' => 'Individual 1 Profile',
+            'telegram_plan_button_label' => '2B',
             'price_amount' => 25000,
             'stock' => 3,
             'reserved_stock' => 0,
@@ -91,6 +92,7 @@ class ProductFamilyDiscoveryTest extends TelegramBotTestSupport
         $this->assertArrayNotHasKey('disabled', $soldOutButton);
         $this->assertStringStartsWith('family:select:v', $soldOutButton['callback_data']);
         $availableButton = $options['reply_markup']['inline_keyboard'][0][1];
+        $this->assertSame('🛍️ 2B', $availableButton['text']);
         $this->assertSame('primary', $availableButton['style']);
         $this->assertArrayNotHasKey('disabled', $availableButton);
         $this->assertStringStartsWith('family:select:v', $availableButton['callback_data']);
@@ -1134,6 +1136,46 @@ class ProductFamilyDiscoveryTest extends TelegramBotTestSupport
         $this->assertCount(1, $keyboard[1]);
         $this->assertSame('3', $keyboard[1][0]['text']);
         $this->assertStringStartsWith('family:list:1', $keyboard[2][0]['callback_data']);
+    }
+
+    public function test_long_plan_button_gets_its_own_row_and_keeps_its_icon_without_premium_emoji(): void
+    {
+        $this->fakeTelegramHttp();
+        $customer = Customer::factory()->create(['telegram_id' => 41110, 'locale' => 'id']);
+        $family = ProductFamily::factory()->create([
+            'name' => 'ChatGPT',
+            'icon' => '🤖',
+            'custom_emoji_id' => '5368324170671202286',
+        ]);
+        foreach (['2B', 'Plus 12 bulan', null] as $index => $label) {
+            Product::factory()->create([
+                'product_family_id' => $family->id,
+                'family_sort_order' => $index + 1,
+                'family_option_label' => 'Nama lengkap '.($index + 1),
+                'telegram_plan_button_label' => $label,
+                'stock' => $index === 1 ? 0 : 2,
+                'reserved_stock' => 0,
+            ]);
+        }
+
+        $this->openFamilyFromDeepLink($customer, 41111, $family);
+        $options = $this->lastMessageContaining('Nama lengkap 2');
+        $keyboard = $options['reply_markup']['inline_keyboard'];
+        $this->assertCount(1, $keyboard[0]);
+        $this->assertSame('2B', $keyboard[0][0]['text']);
+        $this->assertCount(1, $keyboard[1]);
+        $this->assertSame('Plus 12 bulan', $keyboard[1][0]['text']);
+        $this->assertSame('5368324170671202286', $keyboard[1][0]['icon_custom_emoji_id']);
+        $this->assertArrayNotHasKey('_icon_fallback', $keyboard[1][0]);
+        $this->assertSame('danger', $keyboard[1][0]['style']);
+        $this->assertSame('3', $keyboard[2][0]['text']);
+
+        app(CustomEmojiCapability::class)->markUnavailable('Custom emoji unavailable');
+        $this->openFamilyFromDeepLink($customer, 41112, $family);
+        $fallback = $this->lastMessageContaining('Nama lengkap 2')['reply_markup']['inline_keyboard'][1][0];
+        $this->assertSame('🤖 Plus 12 bulan', $fallback['text']);
+        $this->assertArrayNotHasKey('icon_custom_emoji_id', $fallback);
+        $this->assertSame($keyboard[1][0]['callback_data'], $fallback['callback_data']);
     }
 
     public function test_demo_catalog_seed_is_repeatable_and_matches_the_family_examples(): void

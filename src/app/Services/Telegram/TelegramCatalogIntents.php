@@ -200,23 +200,42 @@ class TelegramCatalogIntents
             $lines[] = $this->escapeText($this->maintenanceNotice($customer, $maintenance));
         }
         $stateToken = $this->catalogQueries->familyState($customer)['token'] ?? null;
-        $optionButtons = $pageMembers
-            ->map(function (CatalogProductReadModel $member, int $index) use ($customer, $family, $page, $returnPage): array {
-                $label = [
-                    ...$this->catalogIcon($member)->buttonFields(),
-                    'text' => $this->locale->translate($customer, 'catalog.family.option_button', [
-                        'number' => (string) ($index + 1),
-                    ]).($member->manualUnlimited ? ' · ∞' : ''),
-                ];
+        $keyboard = [];
+        $compactRow = [];
+        foreach ($pageMembers as $index => $member) {
+            $icon = $this->catalogIcon($member);
+            $customLabel = $member->telegramPlanButtonLabel;
+            $label = ($customLabel ?? $this->locale->translate($customer, 'catalog.family.option_button', [
+                'number' => (string) ($index + 1),
+            ])).($member->manualUnlimited ? ' · ∞' : '');
+            $button = [
+                ...$icon->buttonFields(),
+                'text' => $customLabel === null ? $label : $icon->buttonText($label),
+                'style' => $member->isAvailable ? 'primary' : 'danger',
+                'callback_data' => $this->familySelectCallback($family->id, $member->id, $page, $returnPage),
+            ];
+            if ($customLabel !== null && $icon->hasCustomEmoji()) {
+                $button['_icon_fallback'] = $icon->glyph;
+            }
 
-                return [
-                    ...$label,
-                    'style' => $member->isAvailable ? 'primary' : 'danger',
-                    'callback_data' => $this->familySelectCallback($family->id, $member->id, $page, $returnPage),
-                ];
-            })
-            ->all();
-        $keyboard = array_chunk($optionButtons, 2);
+            // Estimate width with the Unicode fallback included; Telegram clients control the actual layout.
+            if ($customLabel !== null && mb_strwidth($icon->glyph.' '.$label, 'UTF-8') > 12) {
+                if ($compactRow !== []) {
+                    $keyboard[] = $compactRow;
+                    $compactRow = [];
+                }
+                $keyboard[] = [$button];
+            } else {
+                $compactRow[] = $button;
+                if (count($compactRow) === 2) {
+                    $keyboard[] = $compactRow;
+                    $compactRow = [];
+                }
+            }
+        }
+        if ($compactRow !== []) {
+            $keyboard[] = $compactRow;
+        }
         $pageButtons = [];
         if ($page > 1) {
             $pageButtons[] = [

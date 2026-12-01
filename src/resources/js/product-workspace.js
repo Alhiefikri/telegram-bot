@@ -16,7 +16,12 @@ const detailFields = [
   "unique_credential_email",
   "manual_unlimited",
 ];
-const appearanceFields = ["icon", "is_active", "featured_rank"];
+const appearanceFields = [
+  "icon",
+  "telegram_plan_button_label",
+  "is_active",
+  "featured_rank",
+];
 const policyFields = [
   "mode",
   "profit_idr",

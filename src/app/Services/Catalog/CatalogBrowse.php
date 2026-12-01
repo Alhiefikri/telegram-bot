@@ -45,6 +45,7 @@ final class CatalogBrowse
         'product_family_id',
         'family_sort_order',
         'family_option_label',
+        'telegram_plan_button_label',
         'name',
         'icon',
         'custom_emoji_id',
@@ -474,6 +475,7 @@ final class CatalogBrowse
             icon: $icon->icon,
             customEmojiId: $icon->customEmojiId,
             manualUnlimited: (bool) $product->manual_unlimited,
+            telegramPlanButtonLabel: $product->telegram_plan_button_label,
         );
     }
 
@@ -708,6 +710,7 @@ final class CatalogBrowse
             customEmojiId: $product->customEmojiId,
             matchesSearch: $matches,
             manualUnlimited: $product->manualUnlimited,
+            telegramPlanButtonLabel: $product->telegramPlanButtonLabel,
         );
     }
 

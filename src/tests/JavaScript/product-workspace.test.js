@@ -645,22 +645,28 @@ test("supplier filter keeps latest results and options when an older request fin
   state.catalogSupplier = "42";
   state.catalogQuery = "muse";
   const filteredSearch = state.searchCatalog();
-  second.resolve(response({
-    suppliers: [{ id: 42, name: "Supplier B", is_active: true }],
-    items: [{ id: 8 }],
-    pagination: { current_page: 1, last_page: 1, total: 1 },
-  }));
+  second.resolve(
+    response({
+      suppliers: [{ id: 42, name: "Supplier B", is_active: true }],
+      items: [{ id: 8 }],
+      pagination: { current_page: 1, last_page: 1, total: 1 },
+    })
+  );
   await filteredSearch;
-  first.resolve(response({
-    suppliers: [{ id: 1, name: "Old", is_active: true }],
-    items: [{ id: 1 }],
-    pagination: { current_page: 1, last_page: 3, total: 60 },
-  }));
+  first.resolve(
+    response({
+      suppliers: [{ id: 1, name: "Old", is_active: true }],
+      items: [{ id: 1 }],
+      pagination: { current_page: 1, last_page: 3, total: 60 },
+    })
+  );
   await oldSearch;
   assert.match(urls[1], /q=muse/);
   assert.match(urls[1], /supplier_id=42/);
   assert.deepEqual(state.catalog, [{ id: 8 }]);
-  assert.deepEqual(state.catalogSuppliers, [{ id: 42, name: "Supplier B", is_active: true }]);
+  assert.deepEqual(state.catalogSuppliers, [
+    { id: 42, name: "Supplier B", is_active: true },
+  ]);
   assert.equal(state.catalogTotal, 1);
 });
 test("catalog network failure exposes retry state without retaining misleading prior results", async () => {
@@ -945,8 +951,13 @@ test("appearance multipart failure keeps all three chosen images and original co
   };
   state.files = { ...files };
   state.draft.appearance.is_active = false;
+  state.draft.appearance.telegram_plan_button_label = "Plus 12 bulan";
   assert.equal(await state.save("appearance"), false);
   assert.equal(posted.body.values.get("is_active"), "0");
+  assert.equal(
+    posted.body.values.get("telegram_plan_button_label"),
+    "Plus 12 bulan"
+  );
   assert.equal(posted.body.values.get("workspace_version"), "appearance-1");
   assert.equal(posted.headers["Content-Type"], undefined);
   for (const [key, file] of Object.entries(files)) {
@@ -954,6 +965,10 @@ test("appearance multipart failure keeps all three chosen images and original co
     assert.equal(state.files[key], file);
   }
   assert.equal(state.draft.appearance.is_active, false);
+  assert.equal(
+    state.draft.appearance.telegram_plan_button_label,
+    "Plus 12 bulan"
+  );
   assert.equal(state.dirty("appearance"), true);
 });
 test("keyboard locale tabs cycle and Home/End choose first and final locale", () => {

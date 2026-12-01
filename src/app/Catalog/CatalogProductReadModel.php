@@ -38,6 +38,7 @@ final readonly class CatalogProductReadModel
         public ?string $telegramImagePath = null,
         public bool $matchesSearch = false,
         public bool $manualUnlimited = false,
+        public ?string $telegramPlanButtonLabel = null,
     ) {}
 
     /** @return array<string, mixed> */

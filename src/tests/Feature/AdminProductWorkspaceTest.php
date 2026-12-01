@@ -142,6 +142,25 @@ final class AdminProductWorkspaceTest extends TestCase
         $this->assertSame(1, $product->quantityPriceTiers()->count());
     }
 
+    public function test_plan_button_label_can_be_saved_reloaded_and_cleared_in_appearance(): void
+    {
+        $this->manager();
+        $product = $this->tieredProduct();
+        $this->get(route('admin.products.workspace', $product))->assertOk()->assertSee('Label tombol Plan Telegram');
+
+        $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => 'Plus 12 bulan'])
+            ->assertOk()->assertJsonPath('workspace.product.telegram_plan_button_label', 'Plus 12 bulan');
+        foreach ([str_repeat('W', 21), "Plus\n12 bulan"] as $invalid) {
+            $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => $invalid])
+                ->assertUnprocessable()->assertJsonValidationErrors('telegram_plan_button_label');
+        }
+        $this->saveSection($product, 'appearance', ['icon' => '✨'])
+            ->assertOk()->assertJsonPath('workspace.product.telegram_plan_button_label', 'Plus 12 bulan');
+        $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => '  '])
+            ->assertOk()->assertJsonPath('workspace.product.telegram_plan_button_label', null);
+        $this->assertNull($product->fresh()->telegram_plan_button_label);
+    }
+
     public function test_manual_price_save_preserves_detail_appearance_and_omitted_tiers(): void
     {
         $this->manager();

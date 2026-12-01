@@ -65,6 +65,25 @@
                                                         @enderror
                                                     </div>
                         
+                            <div>
+                                <x-admin-dashboard.field-label for="product-telegram-plan-button-label">Label tombol Plan Telegram (opsional)</x-admin-dashboard.field-label>
+                                <x-admin-dashboard.input
+                                    id="product-telegram-plan-button-label"
+                                    name="telegram_plan_button_label"
+                                    maxlength="20"
+                                    placeholder="Plus 12 bulan"
+                                    class="mt-1.5"
+                                    x-model="productTelegramPlanButtonLabel"
+                                />
+                                <p class="mt-1 text-xs leading-5 text-admin-muted">Maks. 20 karakter, misalnya 2B atau Plus 3 bulan. Hanya untuk tombol pilihan dalam family. Kosongkan untuk memakai nomor.</p>
+                                @error('telegram_plan_button_label', 'productCreate')
+                                    <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>
+                                @enderror
+                                @error('telegram_plan_button_label', 'productUpdate')
+                                    <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>
+                                @enderror
+                            </div>
+
                             <div class="grid gap-3 sm:grid-cols-2">
                                                         <div>
                                                             <x-admin-dashboard.field-label for="product-price">Harga Asli (IDR)</x-admin-dashboard.field-label>

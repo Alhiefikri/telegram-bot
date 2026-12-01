@@ -56,6 +56,7 @@ class AdminProductUpdateController extends Controller
                     abort_unless(hash_equals($workspace->version($locked, $section), $validated['workspace_version']), 409, 'Bagian ini telah berubah. Muat ulang sebelum menyimpan.');
                 }
                 $auditFields = ['category_id', 'name', 'icon', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank', 'stock', 'reserved_stock'];
+                $auditFields[] = 'telegram_plan_button_label';
                 $oldValues = $locked->only($auditFields);
                 $wasManualUnlimited = $locked->manual_unlimited;
                 $wasAvailable = $locked->isPublicVisible() && $locked->availableStock() > 0;
@@ -74,6 +75,7 @@ class AdminProductUpdateController extends Controller
                         'category_id' => $validated['category_id'] ?? null,
                         'name' => $validated['name'],
                         'icon' => $request->exists('icon') ? ($validated['icon'] ?? null) : $locked->icon,
+                        'telegram_plan_button_label' => $request->exists('telegram_plan_button_label') ? ($validated['telegram_plan_button_label'] ?? null) : $locked->telegram_plan_button_label,
                         'description' => $validated['description'],
                         'description_ms' => $validated['description_ms'] ?? null,
                         'description_en' => $validated['description_en'] ?? null,

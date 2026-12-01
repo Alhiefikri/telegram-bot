@@ -37,6 +37,7 @@ const emptyProductForm = () => ({
   productId: null,
   productName: "",
   productIcon: "",
+  productTelegramPlanButtonLabel: "",
   productPrice: "",
   productUsdtPrice: "",
   productResellerPrice: "",
@@ -1070,6 +1071,8 @@ export default function adminDashboard(initialState = {}) {
         productId: product.id,
         productName: product.name,
         productIcon: product.icon ?? "",
+        productTelegramPlanButtonLabel:
+          product.telegram_plan_button_label ?? "",
         productPrice: product.priceAmount,
         productUsdtPrice: product.usdtPriceAmount ?? "",
         productResellerPrice: product.resellerPriceAmount ?? "",
@@ -1321,7 +1324,8 @@ export default function adminDashboard(initialState = {}) {
       );
     },
     async loadManageStockPaidPage(url) {
-      if (!url || this.manageStockPaidLoading || this.manageStockLoading) return;
+      if (!url || this.manageStockPaidLoading || this.manageStockLoading)
+        return;
       const requestId = ++this.manageStockPaidRequestId;
       this.manageStockPaidLoading = true;
       this.manageStockPaidError = "";
@@ -1331,7 +1335,11 @@ export default function adminDashboard(initialState = {}) {
           headers: { Accept: "application/json" },
         });
         const body = await response.json().catch(() => ({}));
-        if (!response.ok || !Array.isArray(body.stockItems) || !body.paidPagination) {
+        if (
+          !response.ok ||
+          !Array.isArray(body.stockItems) ||
+          !body.paidPagination
+        ) {
           throw new Error(body.message ?? "Riwayat PAID tidak dapat dimuat.");
         }
         if (requestId !== this.manageStockPaidRequestId) return;
@@ -1343,7 +1351,9 @@ export default function adminDashboard(initialState = {}) {
       } catch (error) {
         if (requestId === this.manageStockPaidRequestId) {
           this.manageStockPaidError =
-            error instanceof Error ? error.message : "Riwayat PAID tidak dapat dimuat.";
+            error instanceof Error
+              ? error.message
+              : "Riwayat PAID tidak dapat dimuat.";
         }
       } finally {
         if (requestId === this.manageStockPaidRequestId) {

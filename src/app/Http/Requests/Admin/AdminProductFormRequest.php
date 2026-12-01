@@ -36,7 +36,7 @@ abstract class AdminProductFormRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         $normalized = [];
-        foreach (['icon', 'usage_guide_title', 'usage_guide_url', ...self::LOCALIZED_COPY_FIELDS] as $field) {
+        foreach (['icon', 'telegram_plan_button_label', 'usage_guide_title', 'usage_guide_url', ...self::LOCALIZED_COPY_FIELDS] as $field) {
             if ($this->exists($field)) {
                 $normalized[$field] = $this->nullableTrimmedString($field);
             }
@@ -261,6 +261,7 @@ abstract class AdminProductFormRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:255'],
             'icon' => ['nullable', 'string', 'max:32'],
+            'telegram_plan_button_label' => ['bail', 'nullable', 'string', 'max:20', 'not_regex:/[\p{Cc}\p{Zl}\p{Zp}]/u'],
             'price_amount' => ['required', 'integer', 'min:0', 'max:'.$maximumPrice],
             'usdt_price_amount' => ['nullable', 'integer', 'min:0', 'max:'.$maximumPrice],
             'reseller_price_amount' => ['nullable', 'integer', 'min:1', 'max:'.$maximumPrice],
@@ -375,6 +376,8 @@ abstract class AdminProductFormRequest extends FormRequest
             'quantity_price_tiers.*.usdt_price_amount.gt' => 'Harga USDT tingkat harus lebih besar dari 0.',
             'description.required' => 'Deskripsi singkat wajib diisi.',
             'icon.max' => 'Ikon katalog maksimal 32 karakter.',
+            'telegram_plan_button_label.max' => 'Label tombol Plan maksimal 20 karakter.',
+            'telegram_plan_button_label.not_regex' => 'Label tombol Plan harus satu baris tanpa karakter kontrol.',
             'product_type.max' => 'Tipe produk maksimal 100 karakter.',
             'access_duration.max' => 'Durasi akses maksimal 100 karakter.',
             'region.max' => 'Region atau negara maksimal 120 karakter.',

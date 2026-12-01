@@ -14,7 +14,7 @@ final class TelegramCatalogProjectionCache
     private const TTL_MINUTES = 30;
 
     /** Bumped when packed read models or projection semantics change, so old keys are never read. */
-    private const DESIGN_VERSION = 7;
+    private const DESIGN_VERSION = 8;
 
     /**
      * Cache raw arrays, not read models: a cache store unserializes with

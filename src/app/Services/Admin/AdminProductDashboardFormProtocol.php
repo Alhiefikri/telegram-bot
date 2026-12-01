@@ -78,6 +78,7 @@ class AdminProductDashboardFormProtocol
             ->withInput([
                 'name' => $request->input('name'),
                 'icon' => $request->input('icon'),
+                'telegram_plan_button_label' => $request->input('telegram_plan_button_label'),
                 'price_amount' => $request->input('price_amount'),
                 'usdt_price_amount' => $request->input('usdt_price_amount'),
                 'reseller_price_amount' => $request->input('reseller_price_amount'),

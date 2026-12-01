@@ -335,6 +335,7 @@ final class AdminDashboardProductsData
                         'id' => $product->id,
                         'name' => $product->name,
                         'icon' => $product->icon,
+                        'telegram_plan_button_label' => $product->telegram_plan_button_label,
                         'priceAmount' => $product->price_amount,
                         'usdtPriceAmount' => $this->formatUsdtPrice($product->usdt_price_amount),
                         'resellerPriceAmount' => $product->reseller_price_amount,

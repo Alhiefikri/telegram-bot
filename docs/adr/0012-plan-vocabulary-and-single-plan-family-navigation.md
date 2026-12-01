@@ -26,6 +26,12 @@ Customer-facing Product Family discovery names one **Product option** a
   whose availability ordering is unchanged; explicit sort modes are unchanged.
 - The Plan list screen and the Web Storefront family page use the same
   vocabulary (`Pilih Plan`, `Choose a plan for`, `N Plan`).
+- In the Telegram Plan list, an optional per-Product button label (up to 20
+  characters) replaces the button number, not the Plan name in the message.
+  The labeled button uses the effective Product icon with a Unicode fallback.
+  Short buttons can share a row; wider labels get their own row. Clearing the
+  field restores the original numbered button. Product IDs and availability
+  styles stay unchanged.
 
 Domain language is unchanged: `CONTEXT.md` keeps **Product Family** and
 **Product option** as the entities, and `Plan` is only the customer-facing name
