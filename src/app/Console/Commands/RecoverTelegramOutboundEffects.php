@@ -34,6 +34,10 @@ use Throwable;
 
 class RecoverTelegramOutboundEffects extends Command
 {
+    public const PARTIAL_SUCCESS = 2;
+
+    public const NO_PROGRESS = 3;
+
     /**
      * Observed production stock-recovery scans peaked at 4.35s. A 5s guard
      * cancelled them during ordinary database contention, so keep a wider
@@ -47,6 +51,7 @@ class RecoverTelegramOutboundEffects extends Command
 
     public function handle(TelegramOutboundRecoveryStageRunner $stages): int
     {
+        $stages->beginInvocation();
         $chunk = filter_var($this->option('chunk'), FILTER_VALIDATE_INT);
         $maxItems = filter_var($this->option('max-items'), FILTER_VALIDATE_INT);
         $maxSeconds = filter_var($this->option('max-seconds'), FILTER_VALIDATE_INT);
@@ -542,13 +547,23 @@ class RecoverTelegramOutboundEffects extends Command
                 return self::FAILURE;
             }
 
-            $this->info("telegram:recover-outbound completed cleanly: dispatched={$dispatched}");
+            $completeCoverage = $stages->completedHealthyPass();
+            $status = $completeCoverage
+                ? 'completed cleanly'
+                : ($results !== [] ? 'made bounded progress; healthy coverage incomplete' : 'deferred without progress; healthy coverage incomplete');
+            $this->info("telegram:recover-outbound {$status}: dispatched={$dispatched}");
 
             if ($staleLeases > 0) {
                 $this->info("telegram:recover-outbound stale_unknown={$staleLeases}");
             }
 
-            return self::SUCCESS;
+            return $completeCoverage
+                ? self::SUCCESS
+                : ($results !== [] ? self::PARTIAL_SUCCESS : self::NO_PROGRESS);
+        } catch (Throwable $exception) {
+            $stages->invalidateHealthEvidence();
+
+            throw $exception;
         } finally {
             pcntl_alarm(0);
             pcntl_signal(SIGALRM, $previousAlarmHandler);

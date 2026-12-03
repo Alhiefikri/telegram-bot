@@ -16,11 +16,28 @@ final class TelegramOutboundRecoveryStageRunner
 {
     private const CURSOR_KEY = 'telegram:recover-outbound:next-stage';
 
+    private const HEALTH_KEY = 'telegram:recover-outbound:health-coverage';
+
+    private const HEALTH_TTL_SECONDS = 180;
+
+    private bool $completedHealthyPass = false;
+
+    private bool $invocationStarted = false;
+
+    private mixed $previousHealth = null;
+
     private readonly Closure $clock;
 
     public function __construct(?Closure $clock = null)
     {
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1_000_000_000;
+    }
+
+    public function beginInvocation(): void
+    {
+        $this->previousHealth = Cache::get(self::HEALTH_KEY);
+        $this->invocationStarted = true;
+        Cache::put(self::HEALTH_KEY, ['in_progress' => true], self::HEALTH_TTL_SECONDS);
     }
 
     /** @var array<string, class-string<Throwable>> */
@@ -33,10 +50,25 @@ final class TelegramOutboundRecoveryStageRunner
     public function run(array $operations, float $maxSeconds): array
     {
         $this->failures = [];
+        if (! $this->invocationStarted) {
+            $this->beginInvocation();
+        }
+        $health = $this->previousHealth;
+        $this->invocationStarted = false;
+        $this->previousHealth = null;
+        $this->completedHealthyPass = false;
         $names = array_keys($operations);
         if ($names === []) {
+            $this->invalidateHealthEvidence();
+
             return [];
         }
+
+        $covered = is_array($health)
+            && ($health['stages'] ?? null) === $names
+            && ($health['in_progress'] ?? true) === false
+            ? ($health['covered'] ?? [])
+            : [];
 
         $start = array_search(Cache::get(self::CURSOR_KEY), $names, true);
         $start = $start === false ? 0 : $start;
@@ -54,7 +86,7 @@ final class TelegramOutboundRecoveryStageRunner
                     'remaining_stages' => $count - $offset,
                 ]);
 
-                return $results;
+                break;
             }
 
             // Persist before execution so even SIGALRM/process death rotates.
@@ -73,7 +105,21 @@ final class TelegramOutboundRecoveryStageRunner
             }
         }
 
-        Cache::forget(self::CURSOR_KEY);
+        if (count($results) + count($this->failures) === $count) {
+            Cache::forget(self::CURSOR_KEY);
+        }
+
+        if ($this->failed() || $results === []) {
+            $this->invalidateHealthEvidence();
+        } else {
+            $covered = array_values(array_unique(array_merge($covered, array_keys($results))));
+            $this->completedHealthyPass = count($covered) === $count;
+            Cache::put(self::HEALTH_KEY, [
+                'stages' => $names,
+                'covered' => $this->completedHealthyPass ? [] : $covered,
+                'in_progress' => false,
+            ], self::HEALTH_TTL_SECONDS);
+        }
 
         return $results;
     }
@@ -89,5 +135,18 @@ final class TelegramOutboundRecoveryStageRunner
     public function failed(): bool
     {
         return $this->failures !== [];
+    }
+
+    public function completedHealthyPass(): bool
+    {
+        return $this->completedHealthyPass;
+    }
+
+    public function invalidateHealthEvidence(): void
+    {
+        $this->completedHealthyPass = false;
+        $this->invocationStarted = false;
+        $this->previousHealth = null;
+        Cache::forget(self::HEALTH_KEY);
     }
 }

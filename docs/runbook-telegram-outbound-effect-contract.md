@@ -239,11 +239,27 @@ supervised container for production operation so process-age/RSS observation,
 the external deadline, heartbeat, and runtime alerts remain active.
 
 The worker writes `storage/framework/telegram-outbound-recovery-heartbeat`
-only after a successful sweep. The `ops:health --outbound-recovery-heartbeat=180`
-check fails when this heartbeat is missing or stale. Each supervised child logs
-its PID, age, and sampled/peak RSS; the supervisor sends SIGTERM at 50 seconds
-and escalates to SIGKILL within 2 seconds. Do not run a second worker against
-the same storage concurrently.
+after a complete healthy pass or successful bounded progress. The
+`ops:health --outbound-recovery-heartbeat=180` check measures liveness, not
+complete stage coverage or delivery success. Each supervised child logs its
+PID, age, and sampled/peak RSS; the supervisor sends SIGTERM at 50 seconds and
+escalates to SIGKILL within 2 seconds. Do not run a second worker against the
+same storage concurrently.
+
+Unknown lease projection repair reads at most 25 candidates from
+`telegram_outbound_effects_expired_projection_idx`. Its literal closed
+predicate excludes terminal history and unrelated unknown effects, including
+under generic PostgreSQL plans. Due-time and source-projection checks happen
+after this bounded read. Missing, already-synchronized, and future-dated
+sources advance fairly without being mutated; they remain discoverable after
+cursor loss or later projection drift.
+
+Recovery rechecks and locks the live ledger and source rows before repair.
+Stock recipient repairs and one aggregate refresh per changed movement commit
+atomically; repeated synchronized pages do not rewrite recipients or recount
+their movements. The facet cursor is acknowledged only after successful
+processing and any enclosing transaction commit. None of this changes an
+unknown delivery into a retryable one.
 
 The command first asks `TelegramOutboundEffectRecovery` to fence expired
 `sending` leases as `unknown`. It then asks `ReceiptDeliveryPipeline` to
@@ -425,16 +441,38 @@ allowlisted validation reasons, never arbitrary exception text, provider payload
 credential or QR URL. Invalid responses still fail closed: these diagnostics do
 not authorize expiry, payment confirmation or fulfillment.
 
-The recovery container records every interrupted, failed, or timed-out child
-run, but opens `telegram_recovery_runtime_failure` only after two consecutive
-failures; repeated failures dedupe within the open episode and a successful
-sweep resolves it. A single transient database statement timeout therefore
-does not page the operator. Use
-`storage/framework/telegram-outbound-recovery-failures` to inspect the current
-consecutive-failure count.
+The recovery child distinguishes complete healthy stage coverage (exit 0),
+successful bounded progress with coverage still incomplete (exit 2), and no
+admitted progress (exit 3). Stage failures return 1; deadline expiry returns
+124. Coverage accumulates across clean bounded invocations, but failures,
+interruption, stale coverage, or a changed stage set invalidate it. A partial
+invocation is not evidence that all stages recovered.
+
+The container opens `telegram_recovery_runtime_failure` after two unresolved
+failures. Partial progress refreshes liveness without resetting that failure
+count or closing the episode. Two complete healthy coverage passes establish
+stability before resolution; a failure or interruption resets that evidence.
+Runtime resolution messages say the episode closed rather than prefixing the
+old failure summary with “Kondisi pulih”. Inspect
+`storage/framework/telegram-outbound-recovery-failures` for unresolved failures.
+The worker's `--once` command returns success for child exits 0/2; direct
+callers of `telegram:recover-outbound` must handle exit 2 as progress, not as a
+fully healthy pass. The deferred contract-migration script accepts progress
+but still requires its strict ledger-safety check before migrating.
+
+Backlog monitoring uses `telegram_outbound_effects_balance_backlog_idx` for
+the six balance-notification families in pending/failed states. It merges at
+most one oldest candidate per family and retains an exact count, including
+non-retryable failed effects. Age still affects severity and current evidence,
+but an age-only change does not create another alert. Runtime episode closures
+and other alert messages remain immutable delivery snapshots.
+
+Both new PostgreSQL indexes are partial and built concurrently by the
+2026-12-03 migrations. Apply them through the normal release migration path;
+do not run recovery, clear cursors, or resend unknown effects to install them.
 
 The production release gate verifies the recovery container's image and waits
-for its successful-sweep heartbeat before accepting a candidate. Rollback to a
+for its liveness heartbeat before accepting a candidate. Rollback to a
 release without this service retains the older health contract. A Redis-to-
 database rollback stops the recovery producer alongside app and scheduler
 before checking that the Redis queue is empty.

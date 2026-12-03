@@ -2,13 +2,21 @@
 
 namespace Tests\Feature\Telegram;
 
+use App\Console\Commands\RecoverTelegramOutboundEffects;
+use App\Enums\BalanceAlertState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Jobs\SendBalanceOperationsAlert;
+use App\Models\BalanceOperationsAlertEpisode;
 use App\Models\TelegramOutboundEffect;
+use App\Services\Operations\BalanceOperationsAlertService;
+use App\Services\Telegram\TelegramOutboundRecoveryFailureTracker;
 use App\Services\Telegram\TelegramOutboundRecoveryProcessRunner;
+use App\Services\Telegram\TelegramOutboundRecoveryStageRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
+use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -69,13 +77,15 @@ $results = $runner->run([
 
         return 'recovered';
     },
-], 1);
-echo json_encode(['results' => $results, 'failures' => $runner->failures()], JSON_THROW_ON_ERROR);
+], $mode === 'crash' ? 3 : 1);
+echo json_encode(['results' => $results, 'failures' => $runner->failures(), 'complete' => $runner->completedHealthyPass()], JSON_THROW_ON_ERROR);
 PHP;
+        $seed = new Process([PHP_BINARY, '-r', $script, base_path(), $workspace, 'seed'], base_path(), timeout: 10);
         $crashed = new Process([PHP_BINARY, '-r', $script, base_path(), $workspace, 'crash'], base_path(), timeout: 10);
         $resumed = new Process([PHP_BINARY, '-r', $script, base_path(), $workspace, 'resume'], base_path(), timeout: 10);
 
         try {
+            $seed->mustRun();
             $output = '';
             $crashed->start();
             $enteredStage = $crashed->waitUntil(function (string $type, string $data) use (&$output): bool {
@@ -96,6 +106,7 @@ PHP;
             $this->assertSame([
                 'results' => ['next' => 'recovered'],
                 'failures' => [],
+                'complete' => false,
             ], json_decode($resumed->getOutput(), true, flags: JSON_THROW_ON_ERROR));
         } finally {
             foreach ([$crashed, $resumed] as $process) {
@@ -147,7 +158,7 @@ PHP;
 
             $this->assertFileExists($heartbeatPath);
             $this->assertFileDoesNotExist($runningPath);
-            $this->assertFileDoesNotExist($failuresPath);
+            $this->assertSame(0, app(TelegramOutboundRecoveryFailureTracker::class)->failures());
         } finally {
             foreach ($previousDatabaseEnvironment as $name => $previous) {
                 $previous['process'] === false
@@ -219,5 +230,172 @@ PHP;
 
         $this->assertCount(6, array_unique($allIds));
         $this->assertCount(3, array_diff($allIds, $firstPageIds));
+    }
+
+    public function test_failed_partial_failed_does_not_resolve_and_partial_heartbeat_stays_live(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $this->freezeTime();
+            $tracker->recordFailure();
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')
+                ->times(3)->andReturn(1, RecoverTelegramOutboundEffects::PARTIAL_SUCCESS, 1);
+
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertFailed();
+            $this->assertFileDoesNotExist(storage_path('framework/telegram-outbound-recovery-heartbeat'));
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertSuccessful();
+            $this->assertSame(now()->toIso8601String(), File::get(storage_path('framework/telegram-outbound-recovery-heartbeat')));
+            $this->assertSame(2, $tracker->failures());
+            $this->assertSame(BalanceAlertState::Open, BalanceOperationsAlertEpisode::query()->sole()->state);
+            $this->assertSame(0, $this->resolvedAlertEffects());
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertFailed();
+            $this->assertSame(3, $tracker->failures());
+            $this->assertSame(0, $this->resolvedAlertEffects());
+        });
+    }
+
+    public function test_partial_progress_can_finish_two_healthy_coverage_passes_before_resolving(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $tracker->recordFailure();
+            $tracker->recordFailure();
+            $this->openRuntimeEpisode();
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')->times(4)
+                ->andReturn(RecoverTelegramOutboundEffects::PARTIAL_SUCCESS, 0, RecoverTelegramOutboundEffects::PARTIAL_SUCCESS, 0);
+
+            for ($step = 0; $step < 4; $step++) {
+                $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertSuccessful();
+                $this->assertSame($step === 3 ? 0 : 2, $tracker->failures());
+                $this->assertSame(
+                    $step === 3 ? BalanceAlertState::Resolved : BalanceAlertState::Open,
+                    BalanceOperationsAlertEpisode::query()->sole()->state,
+                );
+                $this->assertSame($step === 3 ? 1 : 0, $this->resolvedAlertEffects());
+            }
+        });
+    }
+
+    public function test_interruption_discards_previous_stability_before_a_successful_child(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $tracker->recordFailure();
+            $tracker->recordFailure();
+            $tracker->recordSuccess(completeCoverage: true);
+            $this->openRuntimeEpisode();
+            File::put(storage_path('framework/telegram-outbound-recovery-running'), 'interrupted');
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')->once()->andReturn(0);
+
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertSuccessful();
+            $this->assertSame(3, $tracker->failures());
+            $this->assertFileExists(storage_path('framework/telegram-outbound-recovery-heartbeat'));
+            $this->assertFileDoesNotExist(storage_path('framework/telegram-outbound-recovery-running'));
+            $this->assertSame(BalanceAlertState::Open, BalanceOperationsAlertEpisode::query()->sole()->state);
+            $this->assertSame(0, $this->resolvedAlertEffects());
+        });
+    }
+
+    public function test_no_progress_invalidates_stability_without_updating_heartbeat(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $tracker->recordFailure();
+            $tracker->recordFailure();
+            $tracker->recordSuccess(completeCoverage: true);
+            $this->openRuntimeEpisode();
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')->twice()
+                ->andReturn(RecoverTelegramOutboundEffects::NO_PROGRESS, 0);
+
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertFailed();
+            $this->assertFileDoesNotExist(storage_path('framework/telegram-outbound-recovery-heartbeat'));
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertSuccessful();
+            $this->assertSame(3, $tracker->failures());
+            $this->assertSame(0, $this->resolvedAlertEffects());
+        });
+    }
+
+    public function test_alert_resolution_failure_preserves_unresolved_failures_and_progress_heartbeat(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $tracker->recordFailure();
+            $tracker->recordFailure();
+            $tracker->recordSuccess(completeCoverage: true);
+            $this->openRuntimeEpisode();
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')->once()->andReturn(0);
+            DB::partialMock()->shouldReceive('transaction')->once()
+                ->andThrow(new RuntimeException('alert persistence unavailable'));
+
+            try {
+                $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->run();
+                $this->fail('Alert persistence failure must not be reported as recovery.');
+            } catch (RuntimeException $exception) {
+                $this->assertSame('alert persistence unavailable', $exception->getMessage());
+            }
+            $this->assertSame(2, $tracker->failures());
+            $this->assertFileExists(storage_path('framework/telegram-outbound-recovery-heartbeat'));
+            $this->assertFileExists(storage_path('framework/telegram-outbound-recovery-running'));
+        });
+    }
+
+    public function test_timeout_discards_previously_accumulated_stage_coverage(): void
+    {
+        $this->withIsolatedWorkerState(function (TelegramOutboundRecoveryFailureTracker $tracker): void {
+            $tracker->recordFailure();
+            $time = 0.0;
+            $stages = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+                return $time;
+            });
+            $operations = [
+                'receipts' => function () use (&$time): void {
+                    $time += 2;
+                },
+                'stock' => function () use (&$time): void {
+                    $time += 2;
+                },
+            ];
+            $stages->run($operations, 1);
+            $this->mock(TelegramOutboundRecoveryProcessRunner::class)->shouldReceive('run')->once()->andReturn(124);
+
+            $this->artisan('telegram:recover-outbound-worker', ['--once' => true])->assertFailed();
+            $this->assertFileDoesNotExist(storage_path('framework/telegram-outbound-recovery-heartbeat'));
+            $stages->run($operations, 1);
+            $this->assertFalse($stages->completedHealthyPass());
+            $this->assertSame(2, $tracker->failures());
+        });
+    }
+
+    private function openRuntimeEpisode(): void
+    {
+        app(BalanceOperationsAlertService::class)->reconcileSchedulerRuntime('outbound-recovery', false, 'recovery_timeout');
+    }
+
+    private function resolvedAlertEffects(): int
+    {
+        return TelegramOutboundEffect::query()
+            ->where('effect_type', TelegramOutboundEffectType::BalanceOperationsAlert->value)
+            ->where('outcome_metadata->alert_state', 'resolved')
+            ->count();
+    }
+
+    private function withIsolatedWorkerState(callable $test): void
+    {
+        Queue::fake();
+        config()->set('services.telegram.admin_telegram_chat_id', '900100200');
+        $paths = array_map(
+            fn (string $name): string => storage_path('framework/telegram-outbound-recovery-'.$name),
+            ['heartbeat', 'running', 'failures'],
+        );
+        $previous = [];
+        foreach ($paths as $path) {
+            $previous[$path] = is_file($path) ? File::get($path) : null;
+            File::delete($path);
+        }
+        $tracker = new TelegramOutboundRecoveryFailureTracker;
+        $this->app->instance(TelegramOutboundRecoveryFailureTracker::class, $tracker);
+
+        try {
+            $test($tracker);
+        } finally {
+            foreach ($previous as $path => $contents) {
+                $contents === null ? File::delete($path) : File::put($path, $contents);
+            }
+        }
     }
 }

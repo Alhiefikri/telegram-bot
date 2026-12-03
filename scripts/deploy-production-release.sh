@@ -370,7 +370,7 @@ run_credential_identity_conflict_diagnostic() {
 }
 
 run_deferred_telegram_contract() {
-  local attempt
+  local attempt recovery_status
   local current_commit current_app_container running_image
   local before_report="$RELEASE_ARTIFACT_DIR/telegram-outbound-contract-before.json"
   local after_report="$RELEASE_ARTIFACT_DIR/telegram-outbound-contract-after.json"
@@ -405,10 +405,15 @@ run_deferred_telegram_contract() {
   fi
 
   echo "Recovering eligible Telegram outbound effects before contract migration."
-  if ! compose exec -T app php artisan telegram:recover-outbound --chunk=100 --queue=telegram-outbound </dev/null; then
-    echo "Telegram outbound effect recovery failed." >&2
-    return 1
-  fi
+  recovery_status=0
+  compose exec -T app php artisan telegram:recover-outbound --chunk=100 --queue=telegram-outbound </dev/null || recovery_status=$?
+  case "$recovery_status" in
+    0|2) ;;
+    *)
+      echo "Telegram outbound effect recovery failed (status $recovery_status)." >&2
+      return 1
+      ;;
+  esac
 
   for attempt in $(seq 1 "${TELEGRAM_OUTBOUND_CONTRACT_ATTEMPTS:-36}"); do
     if compose exec -T app php artisan telegram:outbound-contract --json --strict </dev/null > "$after_report"; then

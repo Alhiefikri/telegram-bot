@@ -38,7 +38,7 @@ run_scenario() {
   [ "$scenario" = "initialize-fingerprint-key" ] && initialize_fingerprint_key=true
   [ "$scenario" = "use-persisted-fingerprint-key" ] && use_persisted_fingerprint_key=true
   case "$scenario" in
-    contract-success|contract-failure|backup-failure) operation=contract ;;
+    contract-success|contract-progress|contract-recovery-failure|contract-no-progress|contract-failure|backup-failure) operation=contract ;;
     reconcile-success|reconcile-failure|reconcile-rollback-succeeded|reconcile-rollback-failed|reconcile-migration-failed|reconcile-backfill-failed) operation=reconcile ;;
   esac
   workspace=$(mktemp -d)
@@ -261,6 +261,13 @@ case "$command" in
     if [ "$scenario" = "recovery-failure" ] && printf '%s' "$*" | grep -q 'recover-failed-updates'; then
       exit 1
     fi
+    if printf '%s' "$*" | grep -q 'telegram:recover-outbound '; then
+      case "$scenario" in
+        contract-progress) exit 2 ;;
+        contract-recovery-failure) exit 1 ;;
+        contract-no-progress) exit 3 ;;
+      esac
+    fi
     if printf '%s' "$*" | grep -q 'ops:health'; then
       if [ "$scenario" = "outbound-recovery-health-failure" ] && printf '%s' "$current_image" | grep -q bbbbbbbb && printf '%s' "$*" | grep -q -- '--outbound-recovery-heartbeat'; then exit 1; fi
       if { [ "$scenario" = "application-health-failure" ] || [ "$scenario" = "legacy-bootstrap-health-failure" ] || [ "$scenario" = "reconcile-failure" ] || [ "$scenario" = "redis-backlog-rollback" ]; } && printf '%s' "$current_image" | grep -q bbbbbbbb; then exit 1; fi
@@ -412,9 +419,13 @@ SCRIPT
       grep -q "APP_IMAGE=$previous_image" "$workspace/commands.log" || fail "remote reconciliation failure did not restore previous image"
       grep -q 'remote-state-reconcile' "$workspace/stderr" || fail "remote reconciliation rollback reason was not explicit"
       ;;
-    contract-success)
+    contract-success|contract-progress)
       [ -s "$artifacts/contract-backup-verified.txt" ] || fail "contract success did not record verified backup evidence"
       grep -q 'contract-migration-started' "$artifacts/release-journal.log" || fail "contract journal did not record migration state"
+      grep -q 'telegram:outbound-contract --json --strict' "$workspace/commands.log" || fail "contract migration did not verify ledger safety after recovery"
+      ;;
+    contract-recovery-failure|contract-no-progress)
+      ! grep -q 'contract-migration-started' "$artifacts/release-journal.log" || fail "failed recovery allowed the contract migration"
       ;;
     contract-failure|backup-failure)
       [ "$(cat "$artifacts/release-result.txt")" = "contract-failed-candidate-remains" ] || fail "contract failure result was not durable"
@@ -453,5 +464,8 @@ run_scenario queue-failure 20 deploy-failed-rollback-succeeded "$PREVIOUS_IMAGE"
 run_scenario recovery-failure 20 deploy-failed-rollback-succeeded "$PREVIOUS_IMAGE"
 run_scenario redis-backlog-rollback 21 deploy-failed-rollback-failed "$CANDIDATE_IMAGE"
 run_scenario contract-success 0 deploy-succeeded "$CANDIDATE_IMAGE"
+run_scenario contract-progress 0 deploy-succeeded "$CANDIDATE_IMAGE"
+run_scenario contract-recovery-failure 1 contract-failed-candidate-remains "$CANDIDATE_IMAGE"
+run_scenario contract-no-progress 1 contract-failed-candidate-remains "$CANDIDATE_IMAGE"
 run_scenario contract-failure 1 contract-failed-candidate-remains "$CANDIDATE_IMAGE"
 run_scenario backup-failure 1 contract-failed-candidate-remains "$CANDIDATE_IMAGE"

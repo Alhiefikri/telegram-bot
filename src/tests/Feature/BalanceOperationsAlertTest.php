@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\BalanceAlertSeverity;
 use App\Enums\BalanceAlertState;
 use App\Enums\CustomerUsdtFundingPauseScope;
 use App\Enums\ExternalMoneyReceiptStatus;
@@ -20,6 +21,7 @@ use App\Services\UsdtFunding\CustomerUsdtFundingPolicyManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -126,6 +128,8 @@ final class BalanceOperationsAlertTest extends TestCase
         $this->assertSame(1, $repeat->updated);
         $this->assertSame(0, $repeat->notified);
         $this->assertCount(1, $this->alertEffects());
+        $opening = $this->alertEffects()->sole();
+        $openingMessage = $this->messageOf($opening);
 
         $episode = BalanceOperationsAlertEpisode::query()->sole();
         $this->assertSame(BalanceOperationsAlertService::ALERT_TELEGRAM_RECOVERY_RUNTIME_FAILURE, $episode->alert_key);
@@ -143,6 +147,17 @@ final class BalanceOperationsAlertTest extends TestCase
         );
         $this->assertNotNull($resolution);
         $this->assertStringStartsWith('[SELESAI]', $this->messageOf($resolution));
+        $this->assertStringContainsString('Recovery outbound Telegram', $this->messageOf($resolution));
+        $this->assertStringNotContainsString('gagal', $this->messageOf($resolution));
+        $this->assertStringNotContainsString('Kondisi pulih:', $this->messageOf($resolution));
+        $this->assertSame($openingMessage, $this->messageOf($opening->fresh()));
+        $this->assertStringContainsString('gagal', $episode->fresh()->summary);
+
+        $reopened = $this->service()->reconcileSchedulerRuntime('outbound-recovery', false, 'recovery_exit');
+        $this->assertSame(1, $reopened->opened);
+        $this->assertSame(1, $reopened->notified);
+        $this->assertSame(0, $this->service()->reconcileSchedulerRuntime('outbound-recovery', false, 'recovery_exit')->notified);
+        $this->assertCount(3, $this->alertEffects());
     }
 
     public function test_scheduler_runtime_alert_command_opens_alert_for_scheduler_oom(): void
@@ -157,6 +172,19 @@ final class BalanceOperationsAlertTest extends TestCase
         $this->assertSame(BalanceOperationsAlertService::ALERT_SCHEDULER_RUNTIME_FAILURE, $episode->alert_key);
         $this->assertSame(BalanceAlertState::Open, $episode->state);
         $this->assertSame(1, $this->alertEffects()->count());
+
+        $this->artisan('ops:scheduler-runtime-alert', [
+            'component' => 'scheduler',
+            'state' => 'recovered',
+        ])->assertSuccessful();
+
+        $resolution = $this->alertEffects()->first(
+            fn (TelegramOutboundEffect $effect): bool => ($effect->outcome_metadata['alert_state'] ?? null) === 'resolved',
+        );
+        $this->assertNotNull($resolution);
+        $this->assertSame(BalanceAlertState::Resolved, $episode->fresh()->state);
+        $this->assertStringContainsString('Scheduler', $this->messageOf($resolution));
+        $this->assertStringNotContainsString('gagal', $this->messageOf($resolution));
     }
 
     public function test_changed_fingerprint_materializes_a_second_effect(): void
@@ -202,6 +230,7 @@ final class BalanceOperationsAlertTest extends TestCase
         $this->assertNotNull($resolution, 'A cleared condition must materialize one resolution notice.');
         $this->assertSame('resolved', $resolution->outcome_metadata['alert_state']);
         $this->assertStringStartsWith('[SELESAI]', $this->messageOf($resolution));
+        $this->assertStringContainsString($episode->summary, $this->messageOf($resolution));
     }
 
     public function test_all_clear_database_reports_zeros_and_opens_nothing(): void
@@ -310,6 +339,134 @@ final class BalanceOperationsAlertTest extends TestCase
         // Re-evaluating the same transition still dedupes.
         $this->assertSame(0, $this->service()->evaluate()->notified);
         $this->assertSame(3, $this->alertEffects()->count());
+    }
+
+    public function test_outbound_backlog_counts_all_six_families_and_breaks_oldest_ties_by_id(): void
+    {
+        $this->freezeTime();
+        $families = [
+            TelegramOutboundEffectType::UsdtTopUpReceipt,
+            TelegramOutboundEffectType::UsdtRefundReceipt,
+            TelegramOutboundEffectType::BalanceTopUpReceipt,
+            TelegramOutboundEffectType::BalanceTopUpOwnerAlert,
+            TelegramOutboundEffectType::BalanceTopUpPaidNotification,
+            TelegramOutboundEffectType::OwnerCompensationNotification,
+        ];
+        foreach ($families as $family) {
+            TelegramOutboundEffect::factory()->create([
+                'effect_type' => $family,
+                'created_at' => now()->subMinutes(6),
+            ]);
+            TelegramOutboundEffect::factory()->create([
+                'effect_type' => $family,
+                'state' => 'failed',
+                'last_error_code' => 'telegram_http_403',
+                'created_at' => now()->subMinutes(6),
+            ]);
+        }
+        TelegramOutboundEffect::factory()->create([
+            'id' => '00000000-0000-0000-0000-000000000002',
+            'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt,
+            'created_at' => now()->subMinutes(20),
+        ]);
+        TelegramOutboundEffect::factory()->create([
+            'id' => '00000000-0000-0000-0000-000000000001',
+            'effect_type' => TelegramOutboundEffectType::OwnerCompensationNotification,
+            'state' => 'failed',
+            'created_at' => now()->subMinutes(20),
+        ]);
+        TelegramOutboundEffect::factory()->create([
+            'effect_type' => TelegramOutboundEffectType::StockNotificationRecipient,
+            'created_at' => now()->subDays(2),
+        ]);
+        foreach (['sent', 'sending', 'unknown', 'manual_review'] as $state) {
+            TelegramOutboundEffect::factory()->create([
+                'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt,
+                'state' => $state,
+                'created_at' => now()->subDays(2),
+            ]);
+        }
+
+        $evaluation = $this->service()->evaluate();
+
+        $this->assertSame(1, $evaluation->opened);
+        $episode = BalanceOperationsAlertEpisode::query()->sole();
+        $this->assertSame(BalanceOperationsAlertService::ALERT_OUTBOUND_BACKLOG, $episode->alert_key);
+        $this->assertSame(BalanceAlertSeverity::Critical, $episode->severity);
+        $this->assertSame([
+            'pending_count' => 14,
+            'oldest_age_seconds' => 1200,
+            'oldest_state' => 'failed',
+            'oldest_effect_type' => TelegramOutboundEffectType::OwnerCompensationNotification->value,
+        ], $episode->evidence);
+        $this->assertCount(1, $this->alertEffects());
+    }
+
+    public function test_backlog_age_updates_evidence_without_notifying_until_severity_changes(): void
+    {
+        $this->freezeTime();
+        TelegramOutboundEffect::factory()->create([
+            'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt,
+            'created_at' => now()->subMinutes(6),
+        ]);
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+        $opening = $this->alertEffects()->sole();
+        $openingMessage = $this->messageOf($opening);
+        $episode = BalanceOperationsAlertEpisode::query()->sole();
+        $fingerprint = $episode->fingerprint;
+        $this->assertSame(BalanceAlertSeverity::Warning, $episode->severity);
+
+        $this->travel(5)->minutes();
+        $this->assertSame(0, $this->service()->evaluate()->notified);
+        $episode->refresh();
+        $this->assertSame($fingerprint, $episode->fingerprint);
+        $this->assertSame(660, $episode->evidence['oldest_age_seconds']);
+
+        $this->travel(5)->minutes();
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+        $episode->refresh();
+        $this->assertSame(BalanceAlertSeverity::Critical, $episode->severity);
+        $this->assertNotSame($fingerprint, $episode->fingerprint);
+
+        $this->travel(5)->minutes();
+        $this->assertSame(0, $this->service()->evaluate()->notified);
+        $this->assertCount(2, $this->alertEffects());
+        $this->assertSame(1260, $episode->fresh()->evidence['oldest_age_seconds']);
+        $this->assertSame($openingMessage, $this->messageOf($opening->fresh()));
+    }
+
+    public function test_backlog_changes_notify_and_a_resolved_backlog_can_reopen(): void
+    {
+        $this->freezeTime();
+        $effect = TelegramOutboundEffect::factory()->create([
+            'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt,
+            'created_at' => now()->subMinutes(20),
+        ]);
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+
+        $effect->forceFill(['state' => 'failed'])->save();
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+        $effect->forceFill(['effect_type' => TelegramOutboundEffectType::UsdtRefundReceipt])->save();
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+        $second = TelegramOutboundEffect::factory()->create([
+            'effect_type' => TelegramOutboundEffectType::BalanceTopUpReceipt,
+        ]);
+        $this->assertSame(1, $this->service()->evaluate()->notified);
+        $fingerprint = BalanceOperationsAlertEpisode::query()->sole()->fingerprint;
+
+        DB::table('telegram_outbound_effects')->whereIn('id', [$effect->id, $second->id])->update(['state' => 'sent']);
+        $this->assertSame(1, $this->service()->evaluate()->resolved);
+        $effect->refresh()->forceFill(['state' => 'failed'])->save();
+        $second->refresh()->forceFill(['state' => 'pending'])->save();
+        $reopened = $this->service()->evaluate();
+
+        $this->assertSame(1, $reopened->opened);
+        $this->assertSame(1, $reopened->notified);
+        $episode = BalanceOperationsAlertEpisode::query()->sole();
+        $this->assertSame($fingerprint, $episode->fingerprint);
+        $this->assertSame(2, $episode->open_count);
+        $this->assertSame(0, $this->service()->evaluate()->notified);
+        $this->assertCount(6, $this->alertEffects());
     }
 
     private function service(): BalanceOperationsAlertService

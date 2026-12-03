@@ -7,12 +7,14 @@ use App\Enums\TelegramOutboundEffectType;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramOutboundEffectLedgerProtocol;
+use App\Services\Telegram\TelegramOutboundEffectRecovery;
 use App\Services\Telegram\TelegramOutboundRecoveryPage;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Group;
+use RuntimeException;
 use Tests\TestCase;
 
 class TelegramOutboundRecoveryPageTest extends TestCase
@@ -75,6 +77,49 @@ class TelegramOutboundRecoveryPageTest extends TestCase
         $this->assertSame(TelegramOutboundEffectState::Unknown, TelegramOutboundEffect::findOrFail($this->id(6))->state);
     }
 
+    public function test_process_does_not_advance_the_cursor_when_its_consumer_fails(): void
+    {
+        $this->effect(1, self::TYPES[0]);
+        $next = $this->effect(2, self::TYPES[0]);
+        $cursorKey = 'telegram:recover-outbound:cursor:failed_consumer';
+        Cache::put($cursorKey, $this->id(1));
+        try {
+            app(TelegramOutboundRecoveryPage::class)->process(
+                'failed_consumer', TelegramOutboundEffect::query(), 1,
+                function ($page): void {
+                    DB::transaction(function () use ($page): void {
+                        $page->first()->forceFill(['attempts' => 9])->save();
+                        throw new RuntimeException('projection statement timeout');
+                    });
+                },
+            );
+            $this->fail('Expected the page consumer to fail.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('projection statement timeout', $exception->getMessage());
+        }
+        $this->assertSame($this->id(1), Cache::get($cursorKey));
+        $this->assertSame(0, $next->fresh()->attempts);
+    }
+
+    public function test_process_waits_for_the_enclosing_transaction_and_discards_its_cursor_on_rollback(): void
+    {
+        $effect = $this->effect(1, self::TYPES[0]);
+        $cursorKey = 'telegram:recover-outbound:cursor:rolled_back_consumer';
+        Cache::forget($cursorKey);
+        DB::beginTransaction();
+        try {
+            app(TelegramOutboundRecoveryPage::class)->process(
+                'rolled_back_consumer', TelegramOutboundEffect::query(), 1,
+                fn ($page) => DB::transaction(fn () => $page->first()->forceFill(['attempts' => 9])->save()),
+            );
+            $this->assertNull(Cache::get($cursorKey));
+        } finally {
+            DB::rollBack();
+        }
+        $this->assertNull(Cache::get($cursorKey));
+        $this->assertSame(0, $effect->fresh()->attempts);
+    }
+
     public function test_postgres_page_does_not_read_every_ready_effect_before_applying_its_limit(): void
     {
         if (DB::getDriverName() !== 'pgsql') {
@@ -127,6 +172,45 @@ class TelegramOutboundRecoveryPageTest extends TestCase
         /** @var QueryExecuted $captured */
         $plan = DB::select('EXPLAIN (ANALYZE) '.$captured->sql, $captured->bindings);
         $this->assertStringContainsString('telegram_outbound_effects_local_review_cleanup_idx', implode("\n", array_column($plan, 'QUERY PLAN')));
+    }
+
+    #[Group('postgres-release')]
+    public function test_postgres_expired_projection_pages_use_the_small_partial_index_with_generic_plans(): void
+    {
+        if (DB::getDriverName() !== 'pgsql') {
+            $this->markTestSkipped('Requires actual PostgreSQL execution plans.');
+        }
+        foreach (['sent', 'excluded', 'eligible'] as $fixture) {
+            DB::insert("INSERT INTO telegram_outbound_effects
+                (id, effect_key, effect_type, source_type, source_id, telegram_chat_id, telegram_method, state, attempts, last_error_code)
+                SELECT md5(? || n)::uuid, ? || n, ?, 'fixture', n::text, '1', 'sendMessage', ?, 0, 'lease_expired'
+                FROM generate_series(1, 20000) n", [
+                $fixture, $fixture,
+                $fixture === 'excluded' ? TelegramOutboundEffectType::AdminOrderPaidNotification->value : TelegramOutboundEffectType::StockNotificationRecipient->value,
+                $fixture === 'sent' ? 'sent' : 'unknown',
+            ]);
+        }
+        DB::statement('ANALYZE telegram_outbound_effects');
+        DB::statement('SET LOCAL plan_cache_mode = force_generic_plan');
+        $captured = null;
+        DB::listen(function (QueryExecuted $event) use (&$captured): void {
+            if (str_contains($event->sql, "state = 'unknown' AND last_error_code = 'lease_expired'")
+                && ! str_starts_with($event->sql, 'EXPLAIN')) {
+                $captured = $event;
+            }
+        });
+        app(TelegramOutboundEffectRecovery::class)->recoverExpiredLeases(limit: 25);
+        $this->assertNotNull($captured);
+        /** @var QueryExecuted $captured */
+        $plan = json_decode(DB::selectOne('EXPLAIN (ANALYZE, FORMAT JSON) '.$captured->sql, $captured->bindings)->{'QUERY PLAN'}, true)[0]['Plan'];
+        $this->assertStringContainsString('telegram_outbound_effects_expired_projection_idx', json_encode($plan));
+        $this->assertLessThanOrEqual(25, $this->rowsRead($plan));
+
+        DB::table('telegram_outbound_effects')->where('state', 'unknown')
+            ->where('effect_type', TelegramOutboundEffectType::StockNotificationRecipient->value)->delete();
+        DB::statement('ANALYZE telegram_outbound_effects');
+        $plan = DB::select('EXPLAIN (ANALYZE) '.$captured->sql, $captured->bindings);
+        $this->assertStringContainsString('telegram_outbound_effects_expired_projection_idx', implode("\n", array_column($plan, 'QUERY PLAN')));
     }
 
     private function rowsRead(array $node): int

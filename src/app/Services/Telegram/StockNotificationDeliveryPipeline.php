@@ -410,23 +410,31 @@ class StockNotificationDeliveryPipeline
     }
 
     /**
-     * Synchronize a lease-recovered unknown effect without redispatching it.
+     * Synchronize one recovery page atomically, refreshing each affected
+     * movement once. The coordinator has locked and checked these ledger rows.
+     *
+     * @param  Collection<int, TelegramOutboundEffect>  $effects
      */
-    public function synchronizeRecoveredUnknown(TelegramOutboundEffect $effect): void
+    public function synchronizeRecoveredUnknown(Collection $effects): void
     {
-        if ($effect->source_type !== StockNotificationRecipient::class
-            || $effect->effect_type !== TelegramOutboundEffectType::StockNotificationRecipient->value) {
-            return;
-        }
-
-        DB::transaction(function () use ($effect): void {
-            $this->synchronizeUnknownProjection($effect);
-            $movementId = StockNotificationRecipient::query()
-                ->whereKey($effect->source_id)
-                ->join('stock_notification_events', 'stock_notification_events.id', '=', 'stock_notification_recipients.stock_notification_event_id')
-                ->value('stock_notification_events.inventory_movement_id');
-            if ($movementId !== null) {
-                $this->syncStockNotificationProjection((int) $movementId);
+        DB::transaction(function () use ($effects): void {
+            $movementIds = [];
+            foreach ($effects as $effect) {
+                if ($effect->source_type !== StockNotificationRecipient::class
+                    || $effect->effect_type !== TelegramOutboundEffectType::StockNotificationRecipient->value) {
+                    continue;
+                }
+                $this->synchronizeUnknownProjection($effect);
+                $movementId = StockNotificationRecipient::query()
+                    ->whereKey($effect->source_id)
+                    ->join('stock_notification_events', 'stock_notification_events.id', '=', 'stock_notification_recipients.stock_notification_event_id')
+                    ->value('stock_notification_events.inventory_movement_id');
+                if ($movementId !== null) {
+                    $movementIds[(int) $movementId] = true;
+                }
+            }
+            foreach (array_keys($movementIds) as $movementId) {
+                $this->syncStockNotificationProjection($movementId);
             }
         }, 5);
     }

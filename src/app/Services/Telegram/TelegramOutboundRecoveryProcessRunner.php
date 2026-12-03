@@ -5,7 +5,7 @@ namespace App\Services\Telegram;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\Process\Process;
 
-final class TelegramOutboundRecoveryProcessRunner
+class TelegramOutboundRecoveryProcessRunner
 {
     private const POLL_MICROSECONDS = 250_000;
 

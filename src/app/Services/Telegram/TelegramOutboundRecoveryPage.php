@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 final class TelegramOutboundRecoveryPage
@@ -29,6 +30,26 @@ final class TelegramOutboundRecoveryPage
                 (clone $query)->reorder($keyColumn), $keyColumn, $cursor, $limit,
             ),
             $limit,
+        );
+    }
+
+    /**
+     * Process a bounded page before acknowledging its cursor. The consumer
+     * owns its transaction; an enclosing transaction must commit as well.
+     *
+     * @param  Builder<Model>  $query
+     * @param  callable(Collection<int, Model>): void  $consume
+     */
+    public function process(string $facet, Builder $query, int $limit, callable $consume): void
+    {
+        $keyColumn = $query->getModel()->getQualifiedKeyName();
+        $this->loadPage(
+            $facet,
+            fn (mixed $cursor): Collection => $this->afterCursor(
+                (clone $query)->reorder($keyColumn), $keyColumn, $cursor, $limit,
+            ),
+            $limit,
+            $consume,
         );
     }
 
@@ -69,9 +90,10 @@ final class TelegramOutboundRecoveryPage
 
     /**
      * @param  callable(mixed): Collection<int, Model>  $load
+     * @param  callable(Collection<int, Model>): void|null  $consume
      * @return Collection<int, Model>
      */
-    private function loadPage(string $facet, callable $load, int $limit): Collection
+    private function loadPage(string $facet, callable $load, int $limit, ?callable $consume = null): Collection
     {
         if ($limit < 1 || preg_match('/\A[a-z0-9_-]+\z/', $facet) !== 1) {
             throw new InvalidArgumentException('Recovery page requires a safe facet name and positive limit.');
@@ -82,14 +104,23 @@ final class TelegramOutboundRecoveryPage
 
         $page = $load($cursor);
         if ($page->isEmpty() && $cursor !== null) {
-            Cache::forget($cursorKey);
             $page = $load(null);
         }
 
-        if ($page->count() < $limit) {
-            Cache::forget($cursorKey);
-        } elseif ($page->isNotEmpty()) {
-            Cache::put($cursorKey, (string) $page->last()->getKey(), self::CURSOR_TTL_SECONDS);
+        if ($consume !== null) {
+            $consume($page);
+        }
+        $acknowledge = function () use ($cursorKey, $page, $limit): void {
+            if ($page->count() < $limit) {
+                Cache::forget($cursorKey);
+            } elseif ($page->isNotEmpty()) {
+                Cache::put($cursorKey, (string) $page->last()->getKey(), self::CURSOR_TTL_SECONDS);
+            }
+        };
+        if ($consume === null) {
+            $acknowledge();
+        } else {
+            DB::afterCommit($acknowledge);
         }
 
         return $page;

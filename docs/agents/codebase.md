@@ -2199,10 +2199,14 @@ and runs one child per minute: per-facet pages are capped at 25, PostgreSQL
 statements at 10 seconds, the recovery command at 40 seconds, and the supervisor
 signals the child at 50 seconds before escalating to SIGKILL within 2 seconds.
 Each recovery stage is isolated so one failed stage does not abort the rest of
-the sweep. It logs process age/RSS and updates its own heartbeat only after
-success; two consecutive failed sweeps open the runtime episode, and one
-successful sweep resolves it. Both liveness checks expire after 180 seconds. Do
-not add outbound recovery back to scheduler `runInBackground`.
+the sweep. Child exit 0 proves complete healthy stage coverage accumulated across
+clean bounded invocations; exit 2 means bounded progress, not complete coverage.
+Exit 3 means no admitted progress. Failures/interruption invalidate coverage.
+Progress and complete coverage refresh liveness, but partial progress cannot
+reset unresolved failures or close the runtime episode. Two unresolved failures
+open the episode; two complete healthy coverage passes establish stability before
+resolution. Both liveness checks expire after 180 seconds. Do not add outbound
+recovery back to scheduler `runInBackground`.
 
 `SendDailyAdminStatsNotification` mengirim Rekap Kemarin melalui `TelegramAdminStatsIntents`. Judul diberikan sebagai teks Unicode mentah ke formatter, yang merender icon tepat sekali. Jangan memanggil `renderLegacyIcons()` lagi pada judul yang sudah dirender: fallback glyph dapat cocok dengan source icon yang sama dan menghasilkan wrapper `<tg-emoji>` bersarang. `TelegramBotClient` mengubah wrapper internal yang valid menjadi entity `custom_emoji` untuk pesan plain text, atau Unicode fallback jika Telegram menolak custom emoji; marker `data-omp-icon` tidak boleh tampil kepada admin. Perhitungan statistik dan tombol Mini App Dashboard tetap terpisah dari rendering icon.
 

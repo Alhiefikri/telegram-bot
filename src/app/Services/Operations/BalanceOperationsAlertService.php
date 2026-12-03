@@ -620,12 +620,32 @@ final class BalanceOperationsAlertService
             TelegramOutboundEffectType::OwnerCompensationNotification->value,
         ];
 
+        // Literal fixed predicates let generic prepared plans use the monitoring
+        // partial index; retryability is deliberately not part of this signal.
+        $familyValues = implode(', ', array_map(
+            static fn (string $family): string => DB::getPdo()->quote($family),
+            $families,
+        ));
         $query = DB::table('telegram_outbound_effects')
-            ->whereIn('state', ['pending', 'failed'])
-            ->whereIn('effect_type', $families);
+            ->whereRaw("state IN ('pending', 'failed')")
+            ->whereRaw('effect_type IN ('.$familyValues.')');
 
-        $oldest = (clone $query)->orderBy('created_at')->orderBy('id')
-            ->first(['created_at', 'effect_type', 'state']);
+        $oldestCandidates = null;
+        foreach ($families as $family) {
+            $familyOldest = (clone $query)->where('effect_type', $family)
+                ->orderBy('created_at')->orderBy('id')
+                ->limit(1)->select(['id', 'created_at', 'effect_type', 'state']);
+            $candidate = DB::query()->fromSub($familyOldest, 'family_oldest');
+            if ($oldestCandidates === null) {
+                $oldestCandidates = $candidate;
+            } else {
+                $oldestCandidates->unionAll($candidate);
+            }
+        }
+
+        // Each family contributes at most one indexed row to the global sort.
+        $oldest = DB::query()->fromSub($oldestCandidates, 'outbound_oldest_candidates')
+            ->orderBy('created_at')->orderBy('id')->first();
         $pendingCount = $query->count();
         $age = $oldest === null ? null : $this->ageSeconds($oldest->created_at);
 
@@ -756,8 +776,9 @@ final class BalanceOperationsAlertService
      */
     private function fingerprint(string $key, BalanceAlertSeverity $severity, array $evidence): string
     {
-        // Run provenance remains in episode evidence, not the risk identity.
-        unset($evidence['run_id'], $evidence['checked_at']);
+        // Provenance and elapsed age remain evidence, not the risk identity.
+        // Severity still captures age crossing a warning/critical boundary.
+        unset($evidence['run_id'], $evidence['checked_at'], $evidence['oldest_age_seconds']);
         ksort($evidence);
 
         $parts = ['alert='.$key, 'severity='.$severity->value];
@@ -786,6 +807,10 @@ final class BalanceOperationsAlertService
 
     private function resolvedMessage(BalanceOperationsAlertEpisode $episode): string
     {
-        return '[SELESAI] Kondisi pulih: '.$episode->summary;
+        return match ($episode->alert_key) {
+            self::ALERT_SCHEDULER_RUNTIME_FAILURE => '[SELESAI] Episode gangguan runtime Scheduler ditutup.',
+            self::ALERT_TELEGRAM_RECOVERY_RUNTIME_FAILURE => '[SELESAI] Episode gangguan runtime Recovery outbound Telegram ditutup.',
+            default => '[SELESAI] Kondisi pulih: '.$episode->summary,
+        };
     }
 }

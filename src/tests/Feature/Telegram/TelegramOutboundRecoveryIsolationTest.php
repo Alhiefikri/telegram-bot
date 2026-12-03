@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Telegram;
 
+use App\Console\Commands\RecoverTelegramOutboundEffects;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Jobs\SendBalanceOperationsAlert;
@@ -64,7 +65,8 @@ class TelegramOutboundRecoveryIsolationTest extends TestCase
                 return TelegramBroadcast::query();
             });
 
-        $this->artisan('telegram:recover-outbound', ['--max-seconds' => 5])->assertSuccessful();
+        $this->artisan('telegram:recover-outbound', ['--max-seconds' => 5])
+            ->assertExitCode(RecoverTelegramOutboundEffects::PARTIAL_SUCCESS);
         $this->assertSame(0, $broadcastSweeps);
 
         $this->artisan('telegram:recover-outbound', ['--max-seconds' => 5])->assertSuccessful();
@@ -115,5 +117,18 @@ class TelegramOutboundRecoveryIsolationTest extends TestCase
         Queue::assertNotPushed(SendBalanceOperationsAlert::class);
         $this->assertSame(1, $requests);
         $this->assertSame($before, $protected->map(fn ($effect) => $effect->fresh()->getAttributes())->all());
+    }
+
+    public function test_no_admitted_stage_reports_no_progress_instead_of_health(): void
+    {
+        $readings = [0.0, 1.0];
+        $this->app->instance(TelegramOutboundRecoveryStageRunner::class, new TelegramOutboundRecoveryStageRunner(
+            function () use (&$readings): float {
+                return array_shift($readings);
+            },
+        ));
+
+        $this->artisan('telegram:recover-outbound', ['--max-seconds' => 1])
+            ->assertExitCode(RecoverTelegramOutboundEffects::NO_PROGRESS);
     }
 }

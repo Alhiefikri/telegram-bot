@@ -255,4 +255,117 @@ class TelegramOutboundRecoveryStageRunnerTest extends TestCase
         $this->assertFalse($runner->failed());
         $this->assertSame([], $runner->failures());
     }
+
+    public function test_clean_partial_invocations_accumulate_coverage_across_fresh_runners(): void
+    {
+        $time = 0.0;
+        $operations = $this->slowOperations(['receipts', 'stock', 'broadcasts'], $time);
+
+        foreach ([false, false, true, false, false, true] as $complete) {
+            $runner = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+                return $time;
+            });
+            $this->assertCount(1, $runner->run($operations, 1));
+            $this->assertSame($complete, $runner->completedHealthyPass());
+        }
+    }
+
+    public function test_a_failed_invocation_discards_all_coverage_including_its_successful_stages(): void
+    {
+        $time = 0.0;
+        $operations = $this->slowOperations(['receipts', 'stock', 'broadcasts'], $time);
+        $runner = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $runner->run($operations, 1);
+        $failing = $operations;
+        $failing['stock'] = fn () => throw new RuntimeException('timeout');
+        $runner->run($failing, 1);
+        $this->assertTrue($runner->failed());
+        $this->assertFalse($runner->completedHealthyPass());
+
+        foreach ([false, false, true] as $complete) {
+            $runner->run($operations, 1);
+            $this->assertSame($complete, $runner->completedHealthyPass());
+        }
+    }
+
+    public function test_expired_coverage_cannot_complete_a_healthy_pass(): void
+    {
+        $this->freezeTime();
+        $time = 0.0;
+        $operations = $this->slowOperations(['receipts', 'stock', 'broadcasts'], $time);
+        $runner = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $runner->run($operations, 1);
+        $this->travel(181)->seconds();
+        $runner->run($operations, 1);
+        $runner->run($operations, 1);
+        $this->assertFalse($runner->completedHealthyPass());
+        $runner->run($operations, 1);
+        $this->assertTrue($runner->completedHealthyPass());
+    }
+
+    public function test_stage_set_changes_discard_coverage_from_the_old_contract(): void
+    {
+        $time = 0.0;
+        $runner = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $runner->run($this->slowOperations(['receipts', 'stock'], $time), 1);
+        $operations = $this->slowOperations(['receipts', 'broadcasts'], $time);
+        $runner->run($operations, 1);
+        $this->assertFalse($runner->completedHealthyPass());
+        $runner->run($operations, 1);
+        $this->assertTrue($runner->completedHealthyPass());
+    }
+
+    public function test_no_progress_invalidates_accumulated_coverage(): void
+    {
+        $time = 0.0;
+        $runner = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $operations = $this->slowOperations(['receipts', 'stock'], $time);
+        $runner->run($operations, 1);
+        $runner->run($operations, 0);
+        $runner->run($operations, 1);
+        $this->assertFalse($runner->completedHealthyPass());
+        $runner->run($operations, 1);
+        $this->assertTrue($runner->completedHealthyPass());
+    }
+
+    public function test_interruption_before_stage_admission_discards_earlier_coverage(): void
+    {
+        $time = 0.0;
+        $operations = $this->slowOperations(['receipts', 'stock'], $time);
+        $seed = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $seed->run($operations, 1);
+        $interrupted = new TelegramOutboundRecoveryStageRunner;
+        $interrupted->beginInvocation();
+        unset($interrupted);
+
+        $resumed = new TelegramOutboundRecoveryStageRunner(function () use (&$time): float {
+            return $time;
+        });
+        $resumed->run($operations, 1);
+        $this->assertFalse($resumed->completedHealthyPass());
+        $resumed->run($operations, 1);
+        $this->assertTrue($resumed->completedHealthyPass());
+    }
+
+    private function slowOperations(array $names, float &$time): array
+    {
+        $operations = [];
+        foreach ($names as $name) {
+            $operations[$name] = function () use (&$time): void {
+                $time += 2;
+            };
+        }
+
+        return $operations;
+    }
 }

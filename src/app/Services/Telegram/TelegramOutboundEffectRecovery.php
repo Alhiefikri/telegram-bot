@@ -4,9 +4,17 @@ namespace App\Services\Telegram;
 
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
+use App\Models\Order;
+use App\Models\ProductPriceChangeEvent;
+use App\Models\ProductPriceChangeNotificationRecipient;
+use App\Models\SalesProofPost;
+use App\Models\StockNotificationRecipient;
 use App\Models\TelegramBroadcastRecipient;
 use App\Models\TelegramOutboundEffect;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Coordinates lease recovery with family projection repair and source handoff.
@@ -101,53 +109,128 @@ final class TelegramOutboundEffectRecovery
 
     public function recoverExpiredLeases(?CarbonInterface $before = null, int $limit = 100): int
     {
+        $limit = max(1, min(25, $limit));
         $at = $before ?? now();
         $count = $this->ledger->recoverExpiredLeases($at, $limit);
-        $leaseEffects = TelegramOutboundEffect::query()
-            ->where('state', TelegramOutboundEffectState::Unknown->value)
-            ->where('last_error_code', 'lease_expired')
-            ->where(function ($query) use ($at): void {
-                $query->whereNull('unknown_at')->orWhere('unknown_at', '<=', $at);
-            })
-            ->whereIn('effect_type', [
-                TelegramOutboundEffectType::AdminBroadcastRecipient->value,
-                TelegramOutboundEffectType::SalesProofPost->value,
-                TelegramOutboundEffectType::StockNotificationRecipient->value,
-                TelegramOutboundEffectType::PriceChangeNotificationRecipient->value,
-                TelegramOutboundEffectType::PriceChangeStoreChannel->value,
-            ]);
-        app(TelegramOutboundRecoveryPage::class)
-            ->load('expired_lease_projections', $leaseEffects, $limit)
-            ->each(function (TelegramOutboundEffect $effect): void {
-                if (in_array($effect->effect_type, [
-                    TelegramOutboundEffectType::PriceChangeNotificationRecipient->value,
-                    TelegramOutboundEffectType::PriceChangeStoreChannel->value,
-                ], true)) {
-                    $this->priceNotifications->synchronizeRecoveredUnknown($effect);
-
+        // Keep these closed literals aligned with the partial recovery index.
+        // LIMIT must precede projection and due-time checks: synchronized rows,
+        // missing sources, and future timestamps cannot cause an unbounded scan.
+        $leaseEffects = TelegramOutboundEffect::query()->whereRaw("
+            state = 'unknown' AND last_error_code = 'lease_expired'
+            AND effect_type IN (
+                'admin.broadcast_recipient', 'sales_proof.post', 'stock.notification_recipient',
+                'price_change.notification_recipient', 'price_change.store_channel'
+            )");
+        app(TelegramOutboundRecoveryPage::class)->process(
+            'expired_lease_projections',
+            $leaseEffects,
+            $limit,
+            function (Collection $candidates) use ($at): void {
+                if ($candidates->isEmpty()) {
                     return;
                 }
-
-                if ($effect->effect_type === TelegramOutboundEffectType::AdminBroadcastRecipient->value) {
-                    $broadcastId = TelegramBroadcastRecipient::query()
-                        ->whereKey($effect->source_id)
-                        ->value('broadcast_id');
-                    if ($broadcastId !== null) {
-                        $this->broadcasts->synchronizeRecoveredUnknown($effect);
+                DB::transaction(function () use ($candidates, $at): void {
+                    // A cursor and a previously loaded state are never authority
+                    // to overwrite a concurrent operator's review decision.
+                    $effects = TelegramOutboundEffect::query()
+                        ->whereKey($candidates->modelKeys())
+                        ->where('state', TelegramOutboundEffectState::Unknown->value)
+                        ->where('last_error_code', 'lease_expired')
+                        ->where(function ($query) use ($at): void {
+                            $query->whereNull('unknown_at')->orWhere('unknown_at', '<=', $at);
+                        })
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->get();
+                    $stockEffects = new Collection;
+                    foreach ($effects as $effect) {
+                        if (! $this->unknownProjectionNeedsRepair($effect)) {
+                            continue;
+                        }
+                        if ($effect->effect_type === TelegramOutboundEffectType::StockNotificationRecipient->value) {
+                            $stockEffects->push($effect);
+                        } elseif ($effect->effect_type === TelegramOutboundEffectType::AdminBroadcastRecipient->value) {
+                            $this->broadcasts->synchronizeRecoveredUnknown($effect);
+                        } elseif ($effect->effect_type === TelegramOutboundEffectType::SalesProofPost->value) {
+                            $this->salesProof->synchronizeRecoveredUnknown($effect);
+                        } else {
+                            $this->priceNotifications->synchronizeRecoveredUnknown($effect);
+                        }
                     }
-
-                    return;
-                }
-
-                if ($effect->effect_type === TelegramOutboundEffectType::SalesProofPost->value) {
-                    $this->salesProof->synchronizeRecoveredUnknown($effect);
-
-                    return;
-                }
-
-                $this->stockNotifications->synchronizeRecoveredUnknown($effect);
-            });
+                    if ($stockEffects->isNotEmpty()) {
+                        $this->stockNotifications->synchronizeRecoveredUnknown($stockEffects);
+                    }
+                }, 5);
+            },
+        );
 
         return $count;
+    }
+
+    private function unknownProjectionNeedsRepair(TelegramOutboundEffect $effect): bool
+    {
+        $attempts = (int) $effect->attempts;
+        [$projection, $expected] = match ([$effect->source_type, $effect->effect_type]) {
+            [TelegramBroadcastRecipient::class, TelegramOutboundEffectType::AdminBroadcastRecipient->value] => [
+                TelegramBroadcastRecipient::query()->whereKey($effect->source_id)->lockForUpdate()->first(),
+                ['attempts' => $attempts],
+            ],
+            [Order::class, TelegramOutboundEffectType::SalesProofPost->value] => [
+                SalesProofPost::query()->where('order_id', $effect->source_id)->lockForUpdate()->first(),
+                [
+                    'status' => SalesProofPost::STATUS_UNKNOWN,
+                    'attempts' => $attempts,
+                    'last_error' => mb_substr($effect->last_error ?: 'Sales Proof delivery outcome is unknown and requires review.', 0, 1000),
+                ],
+            ],
+            [StockNotificationRecipient::class, TelegramOutboundEffectType::StockNotificationRecipient->value] => [
+                StockNotificationRecipient::query()->whereKey($effect->source_id)->lockForUpdate()->first(),
+                [
+                    'failed_at' => null,
+                    'terminal_failed_at' => null,
+                    'attempts' => $attempts,
+                    'last_error' => mb_substr($effect->last_error ?: 'Stock notification delivery outcome is unknown and requires review.', 0, 2000),
+                ],
+            ],
+            [ProductPriceChangeNotificationRecipient::class, TelegramOutboundEffectType::PriceChangeNotificationRecipient->value] => [
+                ProductPriceChangeNotificationRecipient::query()->whereKey($effect->source_id)->lockForUpdate()->first(),
+                [
+                    'failed_at' => null,
+                    'attempts' => $attempts,
+                    'last_error' => $this->priceUnknownError($effect),
+                ],
+            ],
+            [ProductPriceChangeEvent::class, TelegramOutboundEffectType::PriceChangeStoreChannel->value] => [
+                ProductPriceChangeEvent::query()->whereKey($effect->source_id)->lockForUpdate()->first(),
+                [
+                    'store_channel_failed_at' => null,
+                    'store_channel_attempts' => $attempts,
+                    'store_channel_last_error' => $this->priceUnknownError($effect),
+                ],
+            ],
+            default => [null, []],
+        };
+        if (! $projection instanceof Model
+            || $projection->getAttribute($projection instanceof ProductPriceChangeEvent ? 'store_channel_sent_at' : 'sent_at') !== null
+            || ($projection instanceof SalesProofPost
+                && in_array($projection->status, [SalesProofPost::STATUS_SENT, SalesProofPost::STATUS_MANUAL_REVIEW], true))) {
+            return false;
+        }
+        foreach ($expected as $attribute => $value) {
+            if ($projection->getAttribute($attribute) !== $value) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function priceUnknownError(TelegramOutboundEffect $effect): string
+    {
+        return mb_substr(
+            $effect->last_error ?: 'Price change notification delivery outcome is unknown and requires review.',
+            0,
+            2000,
+        );
     }
 }
