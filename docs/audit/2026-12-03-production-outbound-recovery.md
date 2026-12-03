@@ -168,3 +168,11 @@ Nama index pada tabel disingkat; keduanya memiliki prefix
 bukan latensi production atau jaminan bebas timeout di host yang tertekan.
 Tidak menjalankan CI/CD, restart production, cleanup disk, atau resend.
 Risiko kapasitas disk/RAM/I/O tetap memerlukan penanganan server terpisah.
+
+## Prasyarat keamanan release
+
+CI untuk commit recovery pertama berhenti pada advisory
+[CVE-2026-142611](https://github.com/advisories/GHSA-cq3g-fj94-c8p3),
+validation bypass pada array key kosong. Lock Laravel dinaikkan dari 13.40.0
+ke versi perbaikan minimum 13.43.0; tidak ada dependency lain yang dinaikkan
+dan audit keamanan tetap aktif.
