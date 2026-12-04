@@ -267,6 +267,27 @@ final class CanbosoQueryBudgetTest extends TestCase
         Http::assertNotSent(fn ($request): bool => $request->method() !== 'GET');
     }
 
+    public function test_valid_usd_snapshot_recovers_capacity_after_canboso_currency_mismatch(): void
+    {
+        $supplier = $this->supplier();
+        [$product] = $this->mapped($supplier, 2, ['price_amount' => 47000]);
+        $product->supplierPricePolicy()->update(['minimum_profit_idr' => 5000]);
+        $sync = app(SupplierCatalogSync::class);
+
+        $this->snapshot(2, balance: '2399999', balanceCurrency: 'VND');
+        $this->assertFalse($sync->sync($supplier));
+        $this->assertSame('currency_mismatch', $supplier->fresh()->last_error);
+        $this->assertFalse($supplier->fresh()->currency_confirmed);
+        $this->assertSame(0, $product->fresh()->supplierAvailableStock());
+
+        $this->snapshot(2, balance: '2.399999');
+        $this->assertTrue($sync->sync($supplier));
+        $this->assertTrue($supplier->fresh()->currency_confirmed);
+        $this->assertSame(1, $product->fresh()->supplierAvailableStock());
+        $this->assertSame(2, $product->fresh()->localAvailableStock());
+        Http::assertNotSent(fn ($request): bool => $request->method() !== 'GET');
+    }
+
     private function availabilityListing(): array
     {
         $stock = [];
@@ -312,7 +333,7 @@ final class CanbosoQueryBudgetTest extends TestCase
         return [$product, $item, $source];
     }
 
-    private function snapshot(int $size): void
+    private function snapshot(int $size, string $balance = '1000.00', string $balanceCurrency = 'USD'): void
     {
         $rows = [];
         for ($index = 1; $index <= $size; $index++) {
@@ -328,7 +349,7 @@ final class CanbosoQueryBudgetTest extends TestCase
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake([
-            'https://canboso.com/api/v2/telegram-buyer/balance*' => Http::response(['success' => true, 'currency' => 'USD', 'balance' => '1000.00']),
+            'https://canboso.com/api/v2/telegram-buyer/balance*' => Http::response(['success' => true, 'currency' => $balanceCurrency, 'balance' => $balance]),
             'https://canboso.com/api/v2/telegram-buyer/products*' => Http::response(['success' => true, 'walletCurrency' => 'USD', 'products' => $rows]),
         ]);
     }

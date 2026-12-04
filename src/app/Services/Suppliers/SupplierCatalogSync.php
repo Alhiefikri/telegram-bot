@@ -2,6 +2,7 @@
 
 namespace App\Services\Suppliers;
 
+use App\Enums\SupplierProvider;
 use App\Models\Product;
 use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
@@ -149,6 +150,8 @@ final class SupplierCatalogSync
                     DB::table('supplier_health_states')->where('supplier_id', $locked->id)->update(['error_recovered_at' => null]);
                 }
                 $locked->forceFill([
+                    // Canboso validates the wallet, catalog, and every SKU currency in its snapshot.
+                    'currency_confirmed' => $locked->provider === SupplierProvider::Canboso->value || $locked->currency_confirmed,
                     'balance_micros' => $balance,
                     'balance_observed_at' => $balanceBlocked ? $locked->balance_observed_at : $now,
                     'synced_at' => $now,
