@@ -382,7 +382,7 @@ fulfillment.
 
 Canboso memakai origin tetap `https://canboso.com/api/v2/telegram-buyer` sesuai [Buyer API](https://canboso.com/api/swagger/). Adapter membaca `/balance` dan `/products` dengan buyer key, lalu membeli melalui `/purchase` dengan `Idempotency-Key` dan reference purchase yang sama. API key tetap terenkripsi di database.
 
-- Koneksi ini memakai wallet **USD**. `walletCurrency` dan currency harga/payment harus cocok; key wallet VND ditolak, bukan dikonversi diam-diam.
+- Koneksi ini memakai wallet **USD**. `currency` dari `/balance`, `walletCurrency` dari `/products`, serta mata uang harga/payment harus cocok; key wallet VND ditolak, bukan dikonversi diam-diam.
 - Hanya produk `account` tanpa `purchaseRequirements` yang eligible untuk fulfillment instan. Slot dan upgrade akun tetap terlihat di katalog privat tetapi tidak dapat menjadi sumber pembelian otomatis.
 - Harga katalog menjadi estimasi konservatif tanpa mengandalkan diskon promosi. Bonus atau jumlah delivery yang berbeda dari quantity pesanan masuk review; adapter tidak membuang atau mengalokasikan bonus secara diam-diam.
 - GET `/orders?orderCode=...` tidak mengembalikan kredensial. Status `completed` di history tidak mengizinkan delivery; operator perlu memulihkan bukti privat melalui monitor existing. Timeout tanpa order ID mengikuti bounded same-reference replay existing, bukan purchase baru.

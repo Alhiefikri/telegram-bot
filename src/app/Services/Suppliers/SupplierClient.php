@@ -1164,10 +1164,12 @@ final class SupplierClient
 
     private function canbosoSnapshot(Supplier $supplier, array $account, array $catalog): SupplierCatalogSnapshot
     {
-        foreach ([$account, $catalog] as $payload) {
-            if (($payload['success'] ?? null) !== true || ($payload['walletCurrency'] ?? null) !== $supplier->currency) {
-                throw new SupplierUnavailable('currency_mismatch');
-            }
+        if (($account['success'] ?? null) !== true || ($catalog['success'] ?? null) !== true) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+        if (($account['currency'] ?? null) !== $supplier->currency
+            || ($catalog['walletCurrency'] ?? null) !== $supplier->currency) {
+            throw new SupplierUnavailable('currency_mismatch');
         }
         $rows = $catalog['products'] ?? null;
         if (! is_array($rows) || ! array_is_list($rows) || count($rows) > self::MAX_PRODUCTS) {

@@ -328,7 +328,7 @@ final class CanbosoQueryBudgetTest extends TestCase
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake([
-            'https://canboso.com/api/v2/telegram-buyer/balance*' => Http::response(['success' => true, 'walletCurrency' => 'USD', 'balance' => '1000.00']),
+            'https://canboso.com/api/v2/telegram-buyer/balance*' => Http::response(['success' => true, 'currency' => 'USD', 'balance' => '1000.00']),
             'https://canboso.com/api/v2/telegram-buyer/products*' => Http::response(['success' => true, 'walletCurrency' => 'USD', 'products' => $rows]),
         ]);
     }

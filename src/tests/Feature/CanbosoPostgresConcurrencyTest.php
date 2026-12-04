@@ -202,7 +202,7 @@ final class CanbosoPostgresConcurrencyTest extends TestCase
                             touch($directory.'/snapshot');
                             $this->awaitBarrier($directory.'/contender-finished');
 
-                            return Http::response(['success' => true, 'walletCurrency' => 'USD', 'balance' => '9.00']);
+                            return Http::response(['success' => true, 'currency' => 'USD', 'balance' => '9.00']);
                         }
 
                         return Http::response($this->catalogPayload(stock: 9));
@@ -264,7 +264,7 @@ final class CanbosoPostgresConcurrencyTest extends TestCase
                             touch($directory.'/snapshot');
                             $this->awaitBarrier($directory.'/rotated');
 
-                            return Http::response(['success' => true, 'walletCurrency' => 'USD', 'balance' => '99.00']);
+                            return Http::response(['success' => true, 'currency' => 'USD', 'balance' => '99.00']);
                         }
 
                         return Http::response($this->catalogPayload(stock: 99, name: 'Stale catalog must not publish'));

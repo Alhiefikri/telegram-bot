@@ -44,7 +44,7 @@ class CanbosoSupplierTest extends TestCase
         Http::fake(function ($request) {
             $this->assertSame('synthetic-buyer-key', $request['key']);
             if (str_contains($request->url(), '/balance?')) {
-                return Http::response('{"success":true,"walletCurrency":"USD","balance":1.23456789}');
+                return Http::response('{"success":true,"currency":"USD","balance":1.23456789}');
             }
             $rows = [];
             foreach (['account', 'slot', 'upgrade_account'] as $type) {
@@ -66,7 +66,10 @@ class CanbosoSupplierTest extends TestCase
 
     public function test_wallet_currency_mismatch_cannot_authorize_checkout(): void
     {
-        Http::fake(fn () => Http::response(['success' => true, 'walletCurrency' => 'VND', 'balance' => 100000, 'products' => []]));
+        Http::fake([
+            '*/balance?*' => Http::response(['success' => true, 'currency' => 'VND', 'balance' => 100000]),
+            '*/products?*' => Http::response(['success' => true, 'walletCurrency' => 'USD', 'products' => []]),
+        ]);
         $this->expectException(SupplierUnavailable::class);
         $this->expectExceptionMessage('currency_mismatch');
         app(SupplierClient::class)->snapshot($this->supplier());

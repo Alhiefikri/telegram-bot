@@ -453,7 +453,7 @@ final class CanbosoSecurityTest extends NonTransactionalDatabaseTestCase
                 $catalog['products'][0]['productId'] = '../sku';
                 break;
         }
-        Http::fake(fn ($request) => Http::response(str_contains($request->url(), '/balance?') ? ['success' => true, 'walletCurrency' => 'USD', 'balance' => '10.00'] : $catalog));
+        Http::fake(fn ($request) => Http::response(str_contains($request->url(), '/balance?') ? ['success' => true, 'currency' => 'USD', 'balance' => '10.00'] : $catalog));
 
         try {
             app(SupplierClient::class)->snapshot($this->supplier());
@@ -481,7 +481,7 @@ final class CanbosoSecurityTest extends NonTransactionalDatabaseTestCase
         $catalog = $this->catalogPayload();
         $catalog['products'][0]['productType'] = $type;
         $catalog['products'][0]['purchaseRequirements'] = $requirements;
-        Http::fake(fn ($request) => Http::response(str_contains($request->url(), '/balance?') ? ['success' => true, 'walletCurrency' => 'USD', 'balance' => '10.00'] : $catalog));
+        Http::fake(fn ($request) => Http::response(str_contains($request->url(), '/balance?') ? ['success' => true, 'currency' => 'USD', 'balance' => '10.00'] : $catalog));
 
         $product = app(SupplierClient::class)->snapshot($this->supplier())->products[0];
         $this->assertFalse($product->orderable);
