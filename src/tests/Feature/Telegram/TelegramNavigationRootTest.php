@@ -49,7 +49,7 @@ final class TelegramNavigationRootTest extends TelegramBotTestSupport
     public function test_stale_foreign_group_and_unsupported_locale_callbacks_fail_closed(): void
     {
         config()->set('services.telegram.welcome_banner_url', 'configured-banner-file-id');
-        $customer = Customer::factory()->create(['telegram_id' => 45102, 'locale' => null]);
+        $customer = Customer::factory()->create(['telegram_id' => 45102, 'locale' => 'id']);
         $this->fakeTelegramHttp();
 
         $this->postTelegramWebhook($this->messageUpdate(45103, '/start', [], 45102))->assertOk();
@@ -88,7 +88,7 @@ final class TelegramNavigationRootTest extends TelegramBotTestSupport
     public function test_repeated_locale_taps_and_not_modified_render_converge_without_replacing_the_root(): void
     {
         config()->set('services.telegram.welcome_banner_url', 'configured-banner-file-id');
-        $customer = Customer::factory()->create(['telegram_id' => 45103, 'locale' => null]);
+        $customer = Customer::factory()->create(['telegram_id' => 45103, 'locale' => 'id']);
         $this->fakeBannerSequence(600, Http::response([
             'ok' => false,
             'description' => 'Bad Request: message is not modified',
@@ -113,7 +113,7 @@ final class TelegramNavigationRootTest extends TelegramBotTestSupport
     public function test_definite_edit_failure_sends_exactly_one_replacement_and_reuses_banner_reference(): void
     {
         config()->set('services.telegram.welcome_banner_url', 'configured-banner-file-id');
-        $customer = Customer::factory()->create(['telegram_id' => 45104, 'locale' => null]);
+        $customer = Customer::factory()->create(['telegram_id' => 45104, 'locale' => 'id']);
         $this->fakeBannerSequence(700, Http::response([
             'ok' => false,
             'description' => 'Bad Request: message to edit not found',
@@ -138,7 +138,7 @@ final class TelegramNavigationRootTest extends TelegramBotTestSupport
     public function test_ambiguous_edit_failure_does_not_blindly_send_a_replacement(): void
     {
         config()->set('services.telegram.welcome_banner_url', 'configured-banner-file-id');
-        $customer = Customer::factory()->create(['telegram_id' => 45105, 'locale' => null]);
+        $customer = Customer::factory()->create(['telegram_id' => 45105, 'locale' => 'id']);
         $this->fakeBannerSequence(800, Http::response([
             'ok' => false,
             'description' => 'temporary Telegram failure',

@@ -117,7 +117,7 @@ class StartMetricsTest extends TelegramBotTestSupport
             'first_name' => 'Group Name',
             'username' => 'group_user',
         ], -100123, 'group'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(905, 'group-locale', 'locale:en', [
+        $this->postTelegramWebhook($this->callbackUpdate(905, 'group-locale', 'locale:id', [
             'id' => 12345,
             'first_name' => 'Group Name',
             'username' => 'group_user',
@@ -126,7 +126,7 @@ class StartMetricsTest extends TelegramBotTestSupport
         $request = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->first()[0];
         $caption = (string) $this->telegramRequestField($request, 'caption');
 
-        $this->assertStringContainsString('Pesanan berhasil: 0', $caption);
+        $this->assertStringContainsString('Successful orders: 0', $caption);
         $this->assertStringNotContainsString('Group Name', $caption);
         $this->assertStringNotContainsString('@group_user', $caption);
     }

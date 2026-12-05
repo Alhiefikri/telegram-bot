@@ -757,9 +757,9 @@ class AdminMenuTest extends TelegramBotTestSupport
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/sendMessage')
             && (string) $request['chat_id'] === '999'
             && ($request['parse_mode'] ?? null) === 'HTML'
-            && str_contains($request['text'], '📦 Stok Produk')
-            && str_contains($request['text'], 'Canva Pro — Rp10.000 · stok 3 · terjual 0')
-            && str_contains($request['text'], 'GPT API — Rp10.000 · stok ∞')
+            && str_contains($request['text'], '📦 Product Stock')
+            && str_contains($request['text'], 'Canva Pro — Rp10.000 · stock 3 · sold 0')
+            && str_contains($request['text'], 'GPT API — Rp10.000 · stock ∞')
             && ! str_contains($request['text'], '2147483645')
             && str_contains($request['text'], 'start=product_'));
     }

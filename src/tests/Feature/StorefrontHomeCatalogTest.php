@@ -201,9 +201,9 @@ class StorefrontHomeCatalogTest extends TestCase
     public function test_home_cache_is_neutral_and_variants_do_not_read_or_poison_it(): void
     {
         Http::preventStrayRequests();
-        $one = ProductFamily::factory()->create(['slug' => 'one']);
+        $one = ProductFamily::factory()->create(['name' => 'Family One', 'slug' => 'one', 'description' => 'First family']);
         $product = $this->plan('Plan One', $one, 3);
-        $this->plan('Plan Two', ProductFamily::factory()->create(['slug' => 'two']), 2);
+        $this->plan('Plan Two', ProductFamily::factory()->create(['name' => 'Family Two', 'slug' => 'two', 'description' => 'Second family']), 2);
         $this->actingAs(Customer::factory()->create(['first_name' => 'Private Buyer Identity']), 'customer');
 
         $default = $this->get('/')->assertOk()->assertSee('Plan One')->assertSee('Plan Two')

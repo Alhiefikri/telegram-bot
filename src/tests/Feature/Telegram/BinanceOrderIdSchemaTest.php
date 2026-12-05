@@ -56,6 +56,9 @@ class BinanceOrderIdSchemaTest extends TestCase
             'amount' => 5_000_000,
         ]);
 
+        $amountIndex = require database_path('migrations/2026_12_05_000001_limit_binance_amount_uniqueness_to_legacy_payments.php');
+        $amountIndex->down();
+
         DB::statement('DROP INDEX IF EXISTS payments_binance_pending_verification_lookup');
         DB::statement('DROP INDEX IF EXISTS payments_binance_order_lookup');
 

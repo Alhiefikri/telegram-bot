@@ -1876,7 +1876,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertSame(PaymentStatus::Pending, $order->fresh()->payment_status);
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/answerCallbackQuery')
             && $r['callback_query_id'] === 'fake-approve'
-            && $r['text'] === 'Akses admin diperlukan.');
+            && $r['text'] === 'Admin access is required.');
         Http::assertNotSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
             && str_contains((string) ($r['text'] ?? ''), 'Pembayaran diterima'));
     }
@@ -1902,7 +1902,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertSame(PaymentStatus::Pending, $order->fresh()->payment_status);
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/answerCallbackQuery')
             && $r['callback_query_id'] === 'fake-group-approve'
-            && $r['text'] === 'Akses admin diperlukan.');
+            && $r['text'] === 'Admin access is required.');
         Http::assertNotSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
             && $r['chat_id'] === 12345
             && str_contains((string) ($r['text'] ?? ''), 'Pembayaran diterima'));
@@ -1966,7 +1966,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertSame(PaymentStatus::Pending, $order->fresh()->payment_status);
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/answerCallbackQuery')
             && $r['callback_query_id'] === 'fake-reject'
-            && $r['text'] === 'Akses admin diperlukan.');
+            && $r['text'] === 'Admin access is required.');
     }
 
     public function test_customer_cannot_submit_payment_proof_for_another_customers_invoice(): void
