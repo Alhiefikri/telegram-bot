@@ -121,6 +121,17 @@ class BinancePaymentRailSelectionTest extends TestCase
             ->assertDontSee('Jalur pembayaran Binance')
             ->assertSee('Total produk')
             ->assertSee('Kirim tepat');
+
+        $this->post(route('storefront.shop.checkout'), [
+            'product_id' => $product->id,
+            'quantity' => 1,
+            'buyer_name' => 'another_bsc_buyer',
+            'checkout_attempt' => '73000000-0000-4000-8000-000000000002',
+            'terms_accepted' => '1',
+            'payment_method' => 'usdt_bep20',
+        ])->assertRedirect();
+
+        $this->assertSame([2_500_000, 2_500_000], Payment::query()->where('method', 'USDT_BEP20')->orderBy('amount')->pluck('amount')->all());
     }
 
     public function test_disabled_bsc_rail_has_no_checkout_side_effects(): void
@@ -340,18 +351,24 @@ class BinancePaymentRailSelectionTest extends TestCase
         $this->assertSame(PaymentBscDetail::VERIFICATION_MODE_TRANSACTION_HASH, $payment->bscDetail->verification_mode);
         $url = app(StorefrontInvoiceUrl::class)->bscTxHash($order);
 
-        $this->post($url, ['bsc_tx_hash' => 'not-a-hash'])
-            ->assertRedirect(app(StorefrontInvoiceUrl::class)->show($order))
-            ->assertSessionHasErrors(['bsc_tx_hash' => 'Masukkan hash transaksi BSC yang diawali 0x dan berisi 64 karakter heksadesimal.']);
+        $hash = '0xb30b29a98dc6b8ce95d80f3fd146898e49233590912a13b904cdd3ece27aed7c';
+        foreach (['not-a-hash', 'https://bscscan.com.example.test/tx/'.$hash] as $invalid) {
+            $this->post($url, ['bsc_tx_hash' => $invalid])
+                ->assertRedirect(app(StorefrontInvoiceUrl::class)->show($order))
+                ->assertSessionHasErrors(['bsc_tx_hash' => 'Masukkan TXID BSC atau link transaksi BscScan yang valid.']);
+        }
+        $this->assertSame(0, $payment->bscDetail->fresh()->tx_attempts);
+        Queue::assertNotPushed(VerifyBscPayment::class);
 
-        $hash = '0x'.str_repeat('a', 64);
-        $this->post($url, ['bsc_tx_hash' => $hash])->assertRedirect();
+        $this->post($url, ['bsc_tx_hash' => 'https://bscscan.com/tx/'.$hash])->assertRedirect()->assertSessionHasNoErrors();
         $detail = $payment->bscDetail->fresh();
         $this->assertSame(1, (int) $detail->tx_attempts);
         $this->assertSame(strtolower($hash), $detail->current_tx_hash);
         Queue::assertPushed(VerifyBscPayment::class, fn (VerifyBscPayment $job): bool => $job->paymentId === $payment->id && $job->submissionVersion === 1);
 
-        $this->post($url, ['bsc_tx_hash' => strtoupper($hash)])->assertRedirect();
+        $this->post($url, ['bsc_tx_hash' => strtoupper($hash)])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($url, ['bsc_tx_hash' => substr($hash, 2)])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($url, ['bsc_tx_hash' => 'https://bscscan.com/tx/'.$hash])->assertTooManyRequests();
         $this->assertSame(1, (int) $payment->bscDetail->fresh()->tx_attempts);
         $this->assertSame(1, (int) $payment->bscDetail->fresh()->tx_submission_version);
         Queue::assertPushed(VerifyBscPayment::class, 1);

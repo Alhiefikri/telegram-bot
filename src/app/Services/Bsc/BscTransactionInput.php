@@ -10,31 +10,34 @@ namespace App\Services\Bsc;
  */
 final class BscTransactionInput
 {
-    private const HASH_PATTERN = '/\A0x[a-fA-F0-9]{64}\z/D';
+    public const MAX_LENGTH = 512;
+
+    private const HASH_PATTERN = '/\A(?:0[xX])?([0-9a-fA-F]{64})\z/';
 
     private const HOSTS = ['bscscan.com', 'www.bscscan.com'];
 
     public static function normalize(string $input): ?string
     {
         $input = trim($input);
-        if ($input === '' || strlen($input) > 512) {
+        if ($input === '' || strlen($input) > self::MAX_LENGTH) {
             return null;
         }
 
-        if (preg_match(self::HASH_PATTERN, $input) === 1) {
-            return strtolower($input);
+        if (preg_match(self::HASH_PATTERN, $input, $matches) === 1) {
+            return '0x'.strtolower($matches[1]);
         }
 
         $candidate = str_contains($input, '://') ? $input : 'https://'.$input;
         $parts = parse_url($candidate);
         if (! is_array($parts)
             || ! in_array(strtolower((string) ($parts['host'] ?? '')), self::HOSTS, true)
-            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https') {
+            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])) {
             return null;
         }
 
         $path = (string) ($parts['path'] ?? '');
-        if (preg_match('#\A/tx/(0x[a-fA-F0-9]{64})\z#D', $path, $matches) !== 1) {
+        if (preg_match('#\A/tx/(0[xX][0-9a-fA-F]{64})\z#', $path, $matches) !== 1) {
             return null;
         }
 

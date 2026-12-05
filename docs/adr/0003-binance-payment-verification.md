@@ -53,3 +53,20 @@ New shared-address amounts stay reserved for the attribution lookback (24 hours
 from creation), or longer while still pending/unresolved. This supersedes
 immediate reuse on checkout closure. Shared-address payments still cannot assign
 a sufficiently late transfer to its original invoice after its amount is reused.
+
+## Exact-price checkout in Order ID mode
+
+New Binance Pay checkouts verified by Order ID use the catalog total, including
+on the Storefront. An older amount-only invoice cannot auto-claim a transfer
+that also matches an Order ID invoice's receiver, amount, and payment window.
+
+When the dashboard selects Order ID, new USDT BEP20 checkouts use the catalog
+total and require the BSC transaction hash (TXID), not a Binance Pay Order ID.
+Storefront BEP20 checkouts already require a TXID and also use the catalog total.
+If a confirmed transfer matches more than one invoice at the same receiver,
+an Owner must resolve the attribution before fulfillment. Changing modes does
+not change amounts or verification instructions on existing invoices.
+
+Checkout accepts a bare TXID, a `0x`-prefixed TX hash, or a BscScan
+transaction link. The server extracts the same canonical hash without
+requesting the URL. Attempts and claims use that hash across formats.

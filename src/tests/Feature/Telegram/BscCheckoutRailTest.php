@@ -34,6 +34,7 @@ use App\Support\PaymentProvider;
 use Brick\Math\BigInteger;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\BscTransferLogRpcStub;
 use Tests\Support\FakeStorefrontCheckoutChallenge;
 use Tests\Support\TelegramBotTestSupport;
@@ -88,8 +89,11 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
         ]);
     }
 
-    public function test_cart_binance_callback_opens_a_bound_selector_and_bsc_creates_a_distinct_effect(): void
+    #[TestWith(['amount_unique'])]
+    #[TestWith(['order_id'])]
+    public function test_cart_binance_callback_opens_a_bound_selector_and_bsc_creates_a_distinct_effect(string $mode): void
     {
+        ManualPaymentSetting::current()->update(['binance_verification_mode' => $mode]);
         Queue::fake([SendBscCheckoutInstructions::class]);
         $this->fakeTelegramHttp();
         $customer = Customer::factory()->create(['telegram_id' => 44501, 'locale' => 'en']);
@@ -144,7 +148,9 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
             && str_contains((string) ($request['text'] ?? ''), 'USDT BEP20 Payment')
             && str_contains((string) ($request['text'] ?? ''), '0x1111111111111111111111111111111111111111')
             && str_contains((string) ($request['text'] ?? ''), 'BNB Smart Chain (BEP20) ONLY')
-            && str_contains((string) ($request['text'] ?? ''), 'system detects the transfer automatically')
+            && str_contains((string) ($request['text'] ?? ''), $mode === 'order_id'
+                ? 'tap Submit TX Hash and send the BSC transaction hash'
+                : 'system detects the transfer automatically')
             && str_contains((string) json_encode($request->data()), 'bsc:submit:'.$order->id)
             && str_contains((string) json_encode($request->data()), 'Check Payment Status'));
     }
@@ -413,13 +419,14 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
         $payment = $order->payments()->with('bscDetail')->sole();
         Customer::factory()->create(['telegram_id' => 44504, 'locale' => 'en']);
         $hash = '0x'.str_repeat('d', 64);
+        $link = 'https://bscscan.com/tx/'.$hash;
 
         $this->postTelegramWebhook($this->callbackUpdate(9018, 'foreign-submit', 'bsc:submit:'.$order->id, ['id' => 44504], 44504, 'private', 9200))->assertOk();
-        $this->postTelegramWebhook($this->messageUpdate(9019, $hash, ['id' => 44504], 44504))->assertOk();
+        $this->postTelegramWebhook($this->messageUpdate(9019, $link, ['id' => 44504], 44504))->assertOk();
         Queue::assertNotPushed(VerifyBscPayment::class);
 
         $this->postTelegramWebhook($this->callbackUpdate(9020, 'bsc-submit', 'bsc:submit:'.$order->id, ['id' => 44503], 44503, 'private', 9200))->assertOk();
-        $this->postTelegramWebhook($this->messageUpdate(9021, $hash, ['id' => 44503], 44503))->assertOk();
+        $this->postTelegramWebhook($this->messageUpdate(9021, $link, ['id' => 44503], 44503))->assertOk();
 
         $this->assertSame(1, (int) $payment->bscDetail->fresh()->tx_attempts);
         $this->assertSame($hash, $payment->bscDetail->fresh()->submitted_tx_hash);

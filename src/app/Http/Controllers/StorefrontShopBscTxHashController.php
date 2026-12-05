@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Services\Bsc\BscPaymentVerification;
+use App\Services\Bsc\BscTransactionInput;
 use App\Services\Bsc\BscVerificationSubmissionOutcome;
 use App\Storefront\StorefrontInvoiceUrl;
 use App\Storefront\StorefrontPaymentTerminalCopy;
@@ -22,7 +23,7 @@ final class StorefrontShopBscTxHashController extends Controller
     ): RedirectResponse {
         $showUrl = $urls->show($order);
         $validator = Validator::make($request->all(), [
-            'bsc_tx_hash' => ['bail', 'required', 'string', 'max:66', 'regex:/\A0[xX][0-9a-fA-F]{64}\z/'],
+            'bsc_tx_hash' => ['bail', 'required', 'string', 'max:'.BscTransactionInput::MAX_LENGTH],
         ], $copy->bscTxHashValidationMessages());
         if ($validator->fails()) {
             return redirect($showUrl)->withErrors($validator);

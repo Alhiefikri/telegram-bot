@@ -53,9 +53,7 @@ final readonly class BinanceCheckoutPaymentPreparation implements CheckoutPaymen
         }
         $expiresAt = now()->addMinutes($setting->binancePaymentTtlMinutes());
 
-        // Keep new website amounts distinct from pending legacy amount-only
-        // invoices to prevent those invoices from claiming the same transfer.
-        $amount = $requiresOrderId || $mode === 'amount_unique'
+        $amount = $mode === 'amount_unique'
             ? $this->uniqueAmount->allocate($usdtAmount)
             : $usdtAmount;
 

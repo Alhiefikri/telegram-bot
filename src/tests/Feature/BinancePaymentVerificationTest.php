@@ -113,6 +113,36 @@ class BinancePaymentVerificationTest extends TestCase
         $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
     }
 
+    public function test_amount_only_invoice_cannot_claim_a_transfer_matching_an_order_id_invoice(): void
+    {
+        Queue::fake();
+        $snapshot = [
+            'provider' => 'manual',
+            'method' => 'BINANCE_PAY_ID',
+            'amount' => 1_700_000,
+            'currency' => 'USDT',
+            'status' => PaymentStatus::Pending,
+            'expired_at' => now()->addHour(),
+            'binance_auto_verification_enabled' => true,
+        ];
+        $legacy = Payment::factory()->create($snapshot + ['binance_verification_mode' => 'amount_unique']);
+        $orderIdPayment = Payment::factory()->create($snapshot + [
+            'binance_verification_mode' => 'order_id',
+            'binance_order_id' => '445011487581044736',
+            'binance_order_id_submission_version' => 1,
+        ]);
+        $history = [[
+            'orderId' => '445011487581044736', 'transactionId' => 'TX-445011487581044736',
+            'amount' => '1.7', 'currency' => 'USDT', 'transactionTime' => now()->getTimestampMs(),
+            'status' => 'SUCCESS', 'receiverInfo' => ['accountId' => '987654321'],
+        ]];
+
+        $verifier = app(BinancePaymentVerification::class);
+        $this->assertSame(BinanceVerificationOutcome::NotFound, $verifier->verify($legacy, $history)->outcome);
+        $this->assertSame(PaymentStatus::Pending, $legacy->fresh()->status);
+        $this->assertSame(BinanceVerificationOutcome::Confirmed, $verifier->verify($orderIdPayment, $history, 1)->outcome);
+    }
+
     public static function binanceCheckoutModes(): array
     {
         return ['order ID' => ['order_id'], 'amount unique' => ['amount_unique']];

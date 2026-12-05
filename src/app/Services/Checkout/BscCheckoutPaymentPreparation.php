@@ -51,7 +51,9 @@ final readonly class BscCheckoutPaymentPreparation implements CheckoutPaymentPre
         if ($usdtAmount === null) {
             throw new InvalidCheckout('A cart item has no USDT price.');
         }
-        $payableAmount = $this->uniquePaymentAmount->allocate($usdtAmount);
+        $requiresHash = $context->lockedSetting?->binance_verification_mode === 'order_id'
+            || ($context->intent instanceof UsdtBep20CheckoutIntent && $context->intent->requiresTransactionHash);
+        $payableAmount = $requiresHash ? $usdtAmount : $this->uniquePaymentAmount->allocate($usdtAmount);
         $expiresAt = now()->addMinutes(
             $context->lockedSetting?->bscPaymentTtlMinutes()
                 ?? ManualPaymentSetting::DEFAULT_BSC_PAYMENT_TTL_MINUTES,
@@ -77,7 +79,7 @@ final readonly class BscCheckoutPaymentPreparation implements CheckoutPaymentPre
             requiresFinalizedBlock: (bool) ($context->lockedSetting?->bsc_require_finalized_block ?? false),
             confirmationGraceMinutes: $context->lockedSetting?->bscConfirmationGraceMinutes()
                 ?? ManualPaymentSetting::DEFAULT_BSC_CONFIRMATION_GRACE_MINUTES,
-            verificationMode: $context->intent instanceof UsdtBep20CheckoutIntent && $context->intent->requiresTransactionHash
+            verificationMode: $requiresHash
                 ? PaymentBscDetail::VERIFICATION_MODE_TRANSACTION_HASH
                 : PaymentBscDetail::VERIFICATION_MODE_AMOUNT_UNIQUE,
         );

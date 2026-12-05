@@ -174,7 +174,7 @@ class BscPaymentVerificationTest extends TestCase
         $this->assertSame(BscVerificationOutcome::ManualReview, $verifier->verify($payment)->outcome);
         $this->assertFalse($verifier->queueForStatusRefresh($payment));
         $scans = $this->rpc->scanCalls;
-        $submission = $verifier->submitTransactionHash($payment->order_id, $hash);
+        $submission = $verifier->submitTransactionHash($payment->order_id, 'https://bscscan.com/tx/'.$hash);
         $this->assertTrue($submission->accepted());
         $this->assertFalse($verifier->submitTransactionHash($payment->order_id, strtoupper($hash))->dispatchRequired);
         (new VerifyBscPayment($payment->id, $submission->version))->handle($verifier);
@@ -306,6 +306,35 @@ class BscPaymentVerificationTest extends TestCase
         $this->assertDatabaseHas('external_money_receipt_parent_claims', ['tx_hash' => $hash, 'target_id' => $first->id]);
     }
 
+    public function test_same_receiver_hash_invoices_wait_for_confirmations_then_require_owner_attribution(): void
+    {
+        Queue::fake();
+        $first = $this->payment();
+        $second = $this->payment('0x3333333333333333333333333333333333333333');
+        $second->bscDetail()->update(['receiver_address' => $first->bscDetail->receiver_address]);
+        $hash = '0x'.str_repeat('f', 64);
+        $verifier = app(BscPaymentVerification::class);
+        $submission = $verifier->submitTransactionHash($first->order_id, $hash);
+        $this->assertTrue($submission->accepted());
+
+        $this->configureReceipt($first, $hash, latestBlock: 101);
+        $this->assertSame(BscVerificationOutcome::Confirming, $verifier->verify($first->fresh(), submissionVersion: $submission->version)->outcome);
+        $this->assertFalse($first->manualFulfillmentReview()->exists());
+
+        $this->configureReceipt($first, $hash);
+        $this->assertSame(BscVerificationOutcome::ManualReview, $verifier->verify($first->fresh(), submissionVersion: $submission->version)->outcome);
+        $this->assertSame(PaymentStatus::Pending, $first->fresh()->status);
+        $this->assertSame(PaymentStatus::Pending, $second->fresh()->status);
+        $review = $first->manualFulfillmentReview()->firstOrFail();
+        $this->assertSame(ManualFulfillmentReview::REASON_BSC_AMBIGUOUS, $review->reason);
+
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, app(ManualFulfillmentResolutionService::class)->resolve(
+            $review, $owner, 'fulfill', 'Confirmed payer attribution',
+        )->state);
+        $this->assertDatabaseHas('external_money_receipt_parent_claims', ['tx_hash' => $hash, 'target_id' => $first->id]);
+    }
+
     public function test_expiry_does_not_release_a_payment_with_an_active_verification_lease(): void
     {
         Queue::fake();
@@ -409,7 +438,7 @@ class BscPaymentVerificationTest extends TestCase
         $second = $this->payment('0x3333333333333333333333333333333333333333');
         $beforeCalls = $this->rpc->calls;
 
-        $result = app(BscPaymentVerification::class)->submitTransactionHash($second->order_id, $hash);
+        $result = app(BscPaymentVerification::class)->submitTransactionHash($second->order_id, 'https://bscscan.com/tx/'.$hash);
 
         $this->assertSame(BscVerificationSubmissionOutcome::TransactionAlreadyUsed, $result->outcome);
         $this->assertSame($beforeCalls, $this->rpc->calls);
@@ -928,6 +957,10 @@ class BscPaymentVerificationTest extends TestCase
         $this->assertSame(0, $this->rpc->calls);
         $this->assertDatabaseMissing('manual_fulfillment_reviews', ['payment_id' => $payment->id]);
         $payment->bscDetail()->update(['verification_mode' => PaymentBscDetail::VERIFICATION_MODE_TRANSACTION_HASH]);
+        $this->assertSame(BscVerificationSubmissionOutcome::TransactionAlreadyUsed, $verifier->submitTransactionHash($payment->order_id, 'https://bscscan.com/tx/'.$hash)->outcome);
+        $this->assertSame(0, $this->rpc->calls);
+        $this->assertSame(0, $payment->bscDetail()->sole()->tx_attempts);
+        $this->assertDatabaseMissing('manual_fulfillment_reviews', ['payment_id' => $payment->id]);
 
         $result = $verifier->verify($payment, $hash);
 

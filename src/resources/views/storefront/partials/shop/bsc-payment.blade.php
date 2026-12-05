@@ -62,9 +62,9 @@
         <form method="POST" action="{{ $bscTxHashUrl }}" class="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface-warm)] p-3 text-sm font-bold leading-6 text-[var(--sf-muted)] sm:p-4">
             @csrf
             <label for="bsc-tx-hash" class="font-black text-[var(--sf-ink)]">{{ __('storefront.invoice.bsc.tx_form.label', [], $storefrontLocale) }}</label>
-            <p class="mt-1 text-sm">{{ __('storefront.invoice.bsc.tx_form.help', [], $storefrontLocale) }}</p>
+            <p id="bsc-tx-help" class="mt-1 text-sm">{{ __('storefront.invoice.bsc.tx_form.help', [], $storefrontLocale) }}</p>
             <div class="mt-3 flex flex-wrap gap-2">
-                <input id="bsc-tx-hash" name="bsc_tx_hash" inputmode="text" autocomplete="off" spellcheck="false" maxlength="66" pattern="0[xX][0-9a-fA-F]{64}" required class="min-h-12 min-w-0 flex-[1_1_14rem] rounded-lg border border-[var(--sf-muted)] bg-[var(--sf-surface)] px-3 font-mono text-base text-[var(--sf-ink)]" placeholder="0x...">
+                <input id="bsc-tx-hash" name="bsc_tx_hash" inputmode="text" autocomplete="off" spellcheck="false" maxlength="{{ \App\Services\Bsc\BscTransactionInput::MAX_LENGTH }}" aria-describedby="bsc-tx-help" required class="min-h-12 min-w-0 flex-[1_1_14rem] rounded-lg border border-[var(--sf-muted)] bg-[var(--sf-surface)] px-3 font-mono text-base text-[var(--sf-ink)]" placeholder="0x...">
                 <button type="submit" class="neo-button inline-flex min-h-12 items-center justify-center bg-[var(--sf-accent)] px-4 text-sm font-black text-white">{{ __('storefront.invoice.bsc.tx_form.button', [], $storefrontLocale) }}</button>
             </div>
             @error('bsc_tx_hash')

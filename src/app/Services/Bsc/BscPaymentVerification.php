@@ -126,7 +126,7 @@ final class BscPaymentVerification
      */
     public function submitTransactionHash(string $orderId, string $candidate): BscVerificationSubmissionResult
     {
-        $normalized = BscTransactionHash::normalize($candidate);
+        $normalized = BscTransactionInput::normalize($candidate);
         if ($normalized === null) {
             return BscVerificationSubmissionResult::of(BscVerificationSubmissionOutcome::Invalid);
         }
@@ -219,7 +219,7 @@ final class BscPaymentVerification
                 );
             }
 
-            if ($amountUnique && $this->transactionClaimedByAnotherTarget($payment, $detail, $normalized)) {
+            if ($this->transactionClaimedByAnotherTarget($payment, $detail, $normalized)) {
                 return BscVerificationSubmissionResult::of(BscVerificationSubmissionOutcome::TransactionAlreadyUsed, $payment->fresh());
             }
 
@@ -1128,8 +1128,15 @@ final class BscPaymentVerification
         }
 
         if ($this->attributionConflict($payment, $detail, $evidence)) {
-            if ($checkoutHint && ! $this->readyForAttributionReview($detail, $evidence)) {
-                $this->updateHintLookup($detail, $submissionVersion, ['last_verified_at' => now()]);
+            $submittedExactHash = $evidence->amountUnits === (string) $detail->expected_token_units
+                && ($checkoutHint || ! $this->isAmountUnique($detail));
+            $verifiedCandidate = $submittedExactHash && $this->readyForAttributionReview($detail, $evidence);
+            if ($submittedExactHash && ! $verifiedCandidate && ($checkoutHint || ! $this->automaticWindowClosed($payment, $detail))) {
+                if ($checkoutHint) {
+                    $this->updateHintLookup($detail, $submissionVersion, ['last_verified_at' => now()]);
+                } else {
+                    $this->persistStatus($payment, $detail, PaymentBscDetail::STATUS_CONFIRMING, $submissionVersion, $evidence->txHash, evidence: $evidence);
+                }
 
                 return BscVerificationResult::of(BscVerificationOutcome::Confirming, $evidence);
             }
@@ -1145,7 +1152,7 @@ final class BscPaymentVerification
                 evidence: null,
                 metadata: [
                     'reason' => 'transfer_matches_another_invoice',
-                    ...($checkoutHint ? ['verified_review_candidate' => $evidence->sanitizedPayload()] : []),
+                    ...($verifiedCandidate ? ['verified_review_candidate' => $evidence->sanitizedPayload()] : []),
                 ],
             );
         }
@@ -1545,7 +1552,10 @@ final class BscPaymentVerification
                         'last_verified_at' => now(),
                         'evidence_payload' => [
                             'reason' => 'transfer_matches_another_invoice',
-                            ...($checkoutHint ? ['verified_review_candidate' => $evidence->sanitizedPayload()] : []),
+                            ...(($checkoutHint || ! $this->isAmountUnique($lockedDetail))
+                                && $evidence->amountUnits === (string) $lockedDetail->expected_token_units
+                                ? ['verified_review_candidate' => $evidence->sanitizedPayload()]
+                                : []),
                         ],
                     ]);
                     $this->ensureManualFulfillmentReview($locked, ManualFulfillmentReview::REASON_BSC_AMBIGUOUS, $evidence->txHash);

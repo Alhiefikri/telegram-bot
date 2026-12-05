@@ -9,7 +9,6 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Services\Bsc\BscPaymentVerification;
-use App\Services\Bsc\BscTransactionHash;
 use App\Services\Bsc\BscVerificationOutcome;
 use App\Services\Bsc\BscVerificationSubmissionOutcome;
 use Throwable;
@@ -95,16 +94,7 @@ final class TelegramBscVerifyIntents
 
             return true;
         }
-        $candidate = BscTransactionHash::normalize($text);
-        if ($candidate === null) {
-            // Invalid format is deliberately not passed to the domain service,
-            // so it consumes neither a valid attempt nor an RPC lookup.
-            $this->bot->sendMessage($chatId, $this->translate($customer, 'payment.bsc.hash_invalid'));
-
-            return true;
-        }
-
-        $result = $this->verification->submitTransactionHash($order->id, $candidate);
+        $result = $this->verification->submitTransactionHash($order->id, $text);
         switch ($result->outcome) {
             case BscVerificationSubmissionOutcome::Accepted:
                 $this->session->forget($customer);

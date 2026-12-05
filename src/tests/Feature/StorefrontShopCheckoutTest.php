@@ -698,7 +698,7 @@ class StorefrontShopCheckoutTest extends TestCase
         ]);
         $product = $this->availableProduct([
             'usdt_price_amount' => 3_000_000,
-            'stock' => 1,
+            'stock' => 2,
         ]);
 
         $response = $this->post(route('storefront.shop.checkout'), ['product_id' => $product->id,
@@ -716,6 +716,17 @@ class StorefrontShopCheckoutTest extends TestCase
             ->assertSee('Order ID atau Transaction ID Binance Pay')
             ->assertDontSee('kirim screenshot pembayaran ke bot Telegram')
             ->assertDontSee('/payment '.$order->invoice_number);
+
+        $this->post(route('storefront.shop.checkout'), [
+            'product_id' => $product->id,
+            'quantity' => 1,
+            'buyer_name' => 'another_binance_buyer',
+            'checkout_attempt' => '73000000-0000-4000-8000-000000000002',
+            'terms_accepted' => '1',
+            'payment_method' => 'binance_pay',
+        ])->assertRedirect();
+
+        $this->assertSame([3_000_000, 3_000_000], Payment::query()->where('method', 'BINANCE_PAY_ID')->orderBy('amount')->pluck('amount')->all());
     }
 
     public function test_shop_checkout_rejects_unrecognized_payment_method_before_creating_rows(): void

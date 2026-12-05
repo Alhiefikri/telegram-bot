@@ -444,7 +444,13 @@ final class BinancePaymentVerification
             ->values();
 
         foreach ($candidates as $transaction) {
-            return $this->confirm($payment, $transaction, orderIdMode: false);
+            if (! $this->hasCompetingOrderIdPayment($payment, $transaction)) {
+                return $this->confirm($payment, $transaction, orderIdMode: false);
+            }
+        }
+
+        if ($candidates->isNotEmpty()) {
+            return BinanceVerificationResult::of(BinanceVerificationOutcome::NotFound);
         }
 
         [$payId, $uid] = $this->receiverFor($payment);
@@ -456,6 +462,25 @@ final class BinancePaymentVerification
         }
 
         return BinanceVerificationResult::of(BinanceVerificationOutcome::NotFound);
+    }
+
+    private function hasCompetingOrderIdPayment(Payment $payment, BinancePayTransaction $transaction): bool
+    {
+        $receivedAt = now()->setTimestamp(intdiv($transaction->transactionTimeMs(), 1000));
+        $latestCreation = now()->setTimestamp(intdiv($transaction->transactionTimeMs() + $this->clockSkewMs(), 1000));
+
+        return Payment::query()
+            ->where('provider', 'manual')
+            ->where('method', 'BINANCE_PAY_ID')
+            ->where('currency', $payment->currency)
+            ->where('amount', $payment->amount)
+            ->where('binance_verification_mode', 'order_id')
+            ->where('binance_auto_verification_enabled', true)
+            ->where('created_at', '<=', $latestCreation)
+            ->where(fn ($query) => $query->where('expired_at', '>=', $receivedAt)->orWhereNull('expired_at'))
+            ->with('order')
+            ->lazy()
+            ->contains(fn (Payment $candidate): bool => $this->transactionMatchesPayment($transaction, $candidate));
     }
 
     private function guard(Payment $payment): ?BinanceVerificationResult

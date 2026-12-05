@@ -146,6 +146,33 @@ class BscPaymentAllocationTest extends TestCase
         );
     }
 
+    public function test_order_id_mode_keeps_catalog_price_after_a_recent_payment_and_for_overlapping_checkouts(): void
+    {
+        $this->activeReceiver('0x2222222222222222222222222222222222222222');
+        $product = Product::factory()->create([
+            'stock' => 3,
+            'reserved_stock' => 0,
+            'usdt_price_amount' => 1_700_000,
+        ]);
+        $checkout = app(OrderCheckoutService::class);
+        $intent = CheckoutPaymentIntents::usdtBep20();
+        $prior = $checkout->checkout($this->cartForProduct($product), $intent)->payments()->sole();
+        app(OrderLifecycle::class)->applyPaymentPaid($prior);
+
+        ManualPaymentSetting::current()->update(['binance_verification_mode' => 'order_id']);
+
+        for ($i = 0; $i < 2; $i++) {
+            $payment = $checkout->checkout($this->cartForProduct($product), $intent)->payments()->sole();
+            $detail = $payment->bscDetail()->sole();
+            $this->assertSame(1_700_000, $payment->amount);
+            $this->assertSame(1_700_000, $detail->payable_amount_micro);
+            $this->assertSame('1700000000000000000', (string) $detail->expected_token_units);
+            $this->assertSame(PaymentBscDetail::VERIFICATION_MODE_TRANSACTION_HASH, $detail->verification_mode);
+        }
+
+        $this->assertSame(PaymentBscDetail::VERIFICATION_MODE_AMOUNT_UNIQUE, $prior->bscDetail()->sole()->verification_mode);
+    }
+
     #[DataProvider('closedOrderTransitions')]
     public function test_a_recent_closed_bsc_order_reserves_its_amount_for_attribution(string $transition): void
     {

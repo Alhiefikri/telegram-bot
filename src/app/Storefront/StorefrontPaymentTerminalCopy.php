@@ -224,13 +224,7 @@ final class StorefrontPaymentTerminalCopy
             'bsc_tx_hash.required' => $this->translate('storefront.invoice.bsc.submission.required'),
             'bsc_tx_hash.string' => $this->translate('storefront.invoice.bsc.submission.string'),
             'bsc_tx_hash.max' => $this->translate('storefront.invoice.bsc.submission.max'),
-            'bsc_tx_hash.regex' => $this->bscTxHashValidationMessage(),
         ];
-    }
-
-    public function bscTxHashValidationMessage(): string
-    {
-        return $this->translate('storefront.invoice.bsc.submission.validation');
     }
 
     public function bscTxHashSubmissionMessage(BscVerificationSubmissionOutcome $outcome, bool $dispatchFailed = false): string

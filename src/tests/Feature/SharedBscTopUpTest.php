@@ -253,6 +253,9 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame(BscUsdtRailRpcFixture::TX, BscTransactionInput::normalize('bscscan.com/tx/'.BscUsdtRailRpcFixture::TX));
         $this->assertNull(BscTransactionInput::normalize('https://example.com/tx/'.BscUsdtRailRpcFixture::TX));
         $this->assertNull(BscTransactionInput::normalize('https://bscscan.com/address/'.BscUsdtRailRpcFixture::TX));
+        $this->assertNull(BscTransactionInput::normalize('https://user@bscscan.com/tx/'.BscUsdtRailRpcFixture::TX));
+        $this->assertNull(BscTransactionInput::normalize('https://bscscan.com:8443/tx/'.BscUsdtRailRpcFixture::TX));
+        $this->assertNull(BscTransactionInput::normalize('http://bscscan.com/tx/'.BscUsdtRailRpcFixture::TX));
         $this->assertNull(BscTransactionInput::normalize('not-a-hash'));
     }
 
