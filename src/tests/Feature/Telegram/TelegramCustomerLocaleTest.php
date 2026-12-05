@@ -16,27 +16,27 @@ use Tests\Support\TelegramBotTestSupport;
 
 class TelegramCustomerLocaleTest extends TelegramBotTestSupport
 {
-    public function test_first_start_opens_indonesian_home_and_language_remains_changeable(): void
+    public function test_first_start_opens_english_home_and_language_remains_changeable(): void
     {
         config()->set('services.telegram.welcome_banner_url', 'banner-file-id');
         $this->fakeTelegramHttp();
 
         ManualPaymentSetting::create(['payment_mode' => 'manual', 'admin_username' => 'store_support', 'is_active' => true]);
-        $this->postTelegramWebhook($this->messageUpdate(41101, '/start', ['id' => 41101, 'first_name' => 'Maya', 'username' => 'maya'], 41101))->assertOk();
+        $this->postTelegramWebhook($this->messageUpdate(41101, '/start', ['id' => 41101, 'first_name' => 'Maya', 'username' => 'maya', 'language_code' => 'id'], 41101))->assertOk();
 
         $homeRequests = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendPhoto')
             && (string) ($request['chat_id'] ?? '') === '41101');
         $this->assertCount(1, $homeRequests);
         $home = $homeRequests->first()[0]->data();
-        $this->assertStringContainsString('selamat datang di LHIE STORE', $home['caption']);
+        $this->assertStringContainsString('Welcome to LHIE STORE', $home['caption']);
         $this->assertStringContainsString('Maya', $home['caption']);
-        $this->assertStringContainsString('🌐 Bahasa', json_encode($home['reply_markup'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString('🌐 Language', json_encode($home['reply_markup'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
         $this->assertStringNotContainsString('Choose your language', $home['caption']);
-        $this->assertDatabaseHas('customers', ['telegram_id' => 41101, 'locale' => 'id']);
+        $this->assertDatabaseHas('customers', ['telegram_id' => 41101, 'locale' => 'en']);
 
         $root = TelegramNavigationRoot::query()->sole();
         $this->assertSame('home', $root->screen->value);
-        $this->assertSame('id', $root->locale);
+        $this->assertSame('en', $root->locale);
 
         $this->postTelegramWebhook($this->callbackUpdate(
             41102,
@@ -50,7 +50,7 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
 
         $picker = Http::recorded(fn ($request) => str_ends_with($request->url(), '/editMessageCaption')
             && (string) ($request['chat_id'] ?? '') === '41101')->last()[0]->data();
-        $this->assertSame('🌐 Pilih bahasa', $picker['caption']);
+        $this->assertSame('🌐 Choose your language', $picker['caption']);
         $languageButtons = array_column(
             array_merge(...$picker['reply_markup']['inline_keyboard']),
             'text',
@@ -151,7 +151,7 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
         $this->assertSame('Awaiting payment', $locale->paymentStatus($customer, PaymentStatus::Pending));
     }
 
-    public function test_null_customer_locale_is_normalized_to_indonesian_when_routed(): void
+    public function test_null_customer_locale_is_set_to_english_when_routed(): void
     {
         $this->fakeTelegramHttp();
         $customer = Customer::factory()->create(['telegram_id' => 41124, 'locale' => null]);
@@ -164,10 +164,10 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->messageUpdate(41124, '/status', ['id' => 41124], 41124))->assertOk();
 
         $copy = $this->visibleCopy($this->customerPayload('/sendMessage', 41124));
-        $this->assertStringContainsString('PESANAN SAYA', $copy);
-        $this->assertStringContainsString('Menunggu pembayaran', $copy);
-        $this->assertStringNotContainsString('MY ORDERS', $copy);
-        $this->assertDatabaseHas('customers', ['telegram_id' => 41124, 'locale' => 'id']);
+        $this->assertStringContainsString('MY ORDERS', $copy);
+        $this->assertStringContainsString('Awaiting payment', $copy);
+        $this->assertStringNotContainsString('PESANAN SAYA', $copy);
+        $this->assertDatabaseHas('customers', ['telegram_id' => 41124, 'locale' => 'en']);
     }
 
     public function test_menu_command_opens_the_localized_canonical_home(): void

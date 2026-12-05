@@ -677,7 +677,7 @@ class ProductFamilyDiscoveryTest extends TelegramBotTestSupport
             && str_contains((string) ($request['text'] ?? ''), 'expired'));
     }
 
-    public function test_first_time_product_and_family_start_targets_open_immediately_in_indonesian(): void
+    public function test_first_time_product_and_family_start_targets_open_immediately_in_english(): void
     {
         $this->fakeTelegramHttp();
         $product = Product::factory()->create(['name' => 'Deep Linked Product', 'stock' => 2, 'reserved_stock' => 0]);
@@ -692,13 +692,13 @@ class ProductFamilyDiscoveryTest extends TelegramBotTestSupport
 
         $this->postTelegramWebhook($this->messageUpdate(41050, '/start product_'.$product->id, [], 41006))->assertOk();
         $deepLink = $this->lastMessageContaining('Deep Linked Product');
-        $this->assertStringContainsString('Detail produk', (string) $deepLink['text']);
-        $this->assertDatabaseHas('customers', ['telegram_id' => 41006, 'locale' => 'id']);
+        $this->assertStringContainsString('Product details', (string) $deepLink['text']);
+        $this->assertDatabaseHas('customers', ['telegram_id' => 41006, 'locale' => 'en']);
 
         $this->postTelegramWebhook($this->messageUpdate(41052, '/start family_'.$family->id, [], 41007))->assertOk();
-        $familyOptions = $this->lastMessageContaining('Pilih Plan Deep Linked Family');
+        $familyOptions = $this->lastMessageContaining('Choose a plan for Deep Linked Family');
         $this->assertStringContainsString('Option A', (string) $familyOptions['text']);
-        $this->assertDatabaseHas('customers', ['telegram_id' => 41007, 'locale' => 'id']);
+        $this->assertDatabaseHas('customers', ['telegram_id' => 41007, 'locale' => 'en']);
     }
 
     public function test_search_pagination_token_is_rejected_after_leaving_search_context(): void

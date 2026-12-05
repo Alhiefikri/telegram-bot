@@ -2,6 +2,8 @@
 
 LHIE STORE adalah aplikasi commerce hybrid: **Store Bot** di Telegram untuk katalog dan checkout, **Web Storefront** untuk browsing/guest checkout, dan dashboard admin untuk operasi katalog, order, pembayaran, stok, broadcast, serta Store Channel.
 
+Store Bot memakai bahasa Inggris untuk pengguna yang belum punya preferensi bahasa. Pengguna bisa menggantinya lewat tombol **Language** atau perintah `/language` (English, Bahasa Indonesia, Bahasa Melayu). Pilihan yang sudah tersimpan tetap berlaku.
+
 ## Mulai membaca repo
 
 Untuk memahami codebase dengan cepat, baca berurutan:

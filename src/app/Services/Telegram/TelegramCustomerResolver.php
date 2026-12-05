@@ -14,7 +14,7 @@ class TelegramCustomerResolver
         );
 
         if ($customer->locale === null) {
-            $customer->update(['locale' => TelegramLocale::DEFAULT_CUSTOMER_LOCALE]);
+            $customer->update(['locale' => TelegramLocale::DEFAULT_LOCALE]);
         }
 
         return $customer;

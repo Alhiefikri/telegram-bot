@@ -25,7 +25,7 @@ use Tests\Support\TelegramBotTestSupport;
 
 class CatalogSearchTest extends TelegramBotTestSupport
 {
-    public function test_first_start_opens_indonesian_home_with_optional_channel_action(): void
+    public function test_first_start_opens_english_home_with_optional_channel_action(): void
     {
         StoreChannelSetting::create([
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
@@ -39,7 +39,7 @@ class CatalogSearchTest extends TelegramBotTestSupport
             'telegram_id' => 12345,
             'first_name' => 'Ali',
             'username' => 'ali',
-            'locale' => 'id',
+            'locale' => 'en',
         ]);
         Http::assertSent(function ($request): bool {
             $replyMarkup = $this->telegramRequestField($request, 'reply_markup');
@@ -50,10 +50,10 @@ class CatalogSearchTest extends TelegramBotTestSupport
             $channelButton = $rows[array_key_last($rows)][0] ?? [];
 
             return str_ends_with($request->url(), '/sendPhoto')
-                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'selamat datang di LHIE STORE')
-                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Promo, update stok, dan bukti transaksi terbaru')
+                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Welcome to LHIE STORE')
+                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Promotions, stock updates, and sales proof')
                 && ($rows[0][0]['callback_data'] ?? null) === 'katalog'
-                && ($channelButton['text'] ?? null) === '📢 Ikuti Channel LhieStore'
+                && ($channelButton['text'] ?? null) === '📢 Follow the LhieStore Channel'
                 && ($channelButton['url'] ?? null) === 'https://t.me/lhie_store';
         });
         Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/getChatMember'));
@@ -906,7 +906,7 @@ class CatalogSearchTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->messageUpdate(129, '/cari NETFLIX'))->assertOk();
 
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
-            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Stok tersedia: 5')
+            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Available stock: 5')
             && str_contains(json_encode($r->data()), 'product:'.$product->id));
     }
 
@@ -932,7 +932,7 @@ class CatalogSearchTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->messageUpdate(131, '/cari netflix'))->assertOk();
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
             && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Netflix Premium')
-            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Stok tersedia: 0')
+            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Available stock: 0')
             && str_contains(json_encode($r->data()), 'product:'.$product->id));
     }
 
@@ -1219,7 +1219,7 @@ class CatalogSearchTest extends TelegramBotTestSupport
 
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
             && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Netflix Premium')
-            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Stok tersedia: 5')
+            && str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'Available stock: 5')
             && str_contains(json_encode($r->data()), 'product:'.$product->id));
     }
 
