@@ -54,13 +54,22 @@ final class BinanceUsdtTopUpSettlement
             if (DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $topUpId)->where('provider_reference', $orderId)->exists()) {
                 return;
             }
-            if (DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $topUpId)->count() >= 100) {
+            $hintCount = DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $topUpId)->count();
+            if ($hintCount >= 100) {
                 throw new InvalidArgumentException('Binance lookup hint budget exhausted.');
             }
             DB::table('customer_usdt_top_up_inbox')->insert([
                 'top_up_id' => $topUpId, 'tx_hash' => null, 'provider_reference' => $orderId,
                 'state' => 'pending', 'attempts' => 0, 'next_check_at' => now(), 'created_at' => now(),
             ]);
+            if ($hintCount === 0) {
+                // An idle sweep can defer an empty invoice. The first proof
+                // must be checkable immediately without disturbing a live lease.
+                DB::table('customer_usdt_top_up_settlement_work')->where('top_up_id', $topUpId)
+                    ->where('next_check_at', '>', now())
+                    ->where(fn ($work) => $work->whereNull('lease_until')->orWhere('lease_until', '<=', now()))
+                    ->update(['next_check_at' => now(), 'updated_at' => now(), 'version' => DB::raw('version + 1')]);
+            }
         }, 5);
     }
 

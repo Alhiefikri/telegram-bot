@@ -47,6 +47,8 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
 
     private bool $replaceNextEdit = false;
 
+    private bool $rejectNextEdit = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -661,6 +663,41 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         return [[false], [true]];
     }
 
+    public function test_check_payment_before_pasting_keeps_binance_order_id_input_available(): void
+    {
+        $this->enableBinance();
+        $root = $this->startRoot();
+        $target = $this->openBinanceTarget($root, '1 USD');
+        $check = 'usdt:check:'.$target->id;
+        $this->assertContains($check, $this->callbacks($this->lastCanonicalEdit(self::CHAT_ID)));
+        $this->tap('check-payment', $check, $root);
+        $this->assertSame(0, DB::table('customer_usdt_top_up_inbox')->count());
+
+        $this->sendText('445011487581044736');
+
+        $this->assertSame($target->id, DB::table('customer_usdt_top_up_inbox')->value('top_up_id'));
+        $this->assertSame('445011487581044736', DB::table('customer_usdt_top_up_inbox')->value('provider_reference'));
+        $this->assertNoMoney();
+    }
+
+    public function test_opening_binance_status_from_history_allows_pasting_without_an_extra_tap(): void
+    {
+        $this->enableBinance();
+        $root = $this->startRoot();
+        $target = $this->openBinanceTarget($root, '1 USD');
+        $this->tap('view-history', 'usdt:history', $root);
+        $this->assertNull(app(TelegramUsdtFundingSession::class)->promptedTopUpId($this->customer));
+        $open = 'usdt:status:'.$target->id;
+        $this->assertContains($open, $this->callbacks($this->lastCanonicalEdit(self::CHAT_ID)));
+        $this->tap('open-binance-status', $open, $root);
+
+        $this->sendText('445011487581044736');
+
+        $this->assertSame($target->id, DB::table('customer_usdt_top_up_inbox')->value('top_up_id'));
+        $this->assertSame('445011487581044736', DB::table('customer_usdt_top_up_inbox')->value('provider_reference'));
+        $this->assertNoMoney();
+    }
+
     public function test_expired_binance_prompt_guides_customer_back_to_the_invoice(): void
     {
         $this->enableBinance();
@@ -677,10 +714,32 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $this->assertNoMoney();
 
         $this->tap('open-binance-target', 'usdt:status:'.$target->id, $root->fresh());
-        $this->tap('reopen-binance-order', 'usdt:order:'.$target->id, $root->fresh());
+        $sendOrder = 'usdt:order:'.$target->id;
+        $this->assertContains($sendOrder, $this->callbacks($this->lastCanonicalEdit(self::CHAT_ID)));
+        $this->tap('reopen-binance-order', $sendOrder, $root->fresh());
         $this->sendText('445011487581044736');
         $this->assertSame($target->id, DB::table('customer_usdt_top_up_inbox')->value('top_up_id'));
         $this->assertSame('445011487581044736', DB::table('customer_usdt_top_up_inbox')->value('provider_reference'));
+        $this->assertNoMoney();
+    }
+
+    public function test_check_payment_does_not_reopen_order_id_input_for_a_released_binance_top_up(): void
+    {
+        $this->enableBinance();
+        $root = $this->startRoot();
+        $target = $this->openBinanceTarget($root, '1 USD');
+        $check = 'usdt:check:'.$target->id;
+        $this->assertContains($check, $this->callbacks($this->lastCanonicalEdit(self::CHAT_ID)));
+        $this->travel(16)->minutes();
+        $this->artisan('usdt-funding:release-expired')->assertSuccessful();
+        $this->assertSame('expired_unpaid', DB::table('customer_usdt_top_up_resolutions')->where('top_up_id', $target->id)->value('kind'));
+
+        $this->tap('check-released-top-up', $check, $root);
+
+        $this->assertNull(app(TelegramUsdtFundingSession::class)->promptedTopUpId($this->customer));
+        $this->assertNotContains('usdt:order:'.$target->id, $this->callbacks($this->lastCanonicalEdit(self::CHAT_ID)));
+        $this->sendText('445011487581044736');
+        $this->assertSame(0, DB::table('customer_usdt_top_up_inbox')->count());
         $this->assertNoMoney();
     }
 
@@ -689,9 +748,18 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $target = $this->openSharedTarget();
         $root = TelegramNavigationRoot::query()->sole();
 
-        $this->tap('hash-prompt', 'usdt:hash:'.$target->id, $root);
-        $copy = $this->editCopy($this->lastCanonicalEdit(self::CHAT_ID));
-        $this->assertStringContainsString('Tempel TXID atau link BscScan di chat ini setelah transfer.', $copy);
+        $hashButton = 'usdt:hash:'.$target->id;
+        $messagesBefore = $this->routineMessageCount(self::CHAT_ID);
+        $this->tap('hash-prompt', $hashButton, $root);
+        $prompt = $this->lastCanonicalEdit(self::CHAT_ID);
+        $copy = $this->editCopy($prompt);
+        $this->assertStringContainsString('Salin TXID dari riwayat pengiriman', $copy);
+        $this->assertStringContainsString('tempel TXID atau link transaksi BscScan di chat ini', $copy);
+        $this->assertStringContainsString($target->reference, $copy);
+        $this->assertSame(['usdt:status:'.$target->id], $this->callbacks($prompt));
+
+        $this->tap('hash-prompt-repeat', $hashButton, $root);
+        $this->assertSame($messagesBefore, $this->routineMessageCount(self::CHAT_ID));
 
         $this->sendText('not-a-hash');
         $this->assertStringContainsString('Format tidak valid', $this->editCopy($this->lastCanonicalEdit(self::CHAT_ID)));
@@ -710,6 +778,49 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $this->assertSame($hash, DB::table('customer_usdt_top_up_inbox')->value('tx_hash'));
         $this->assertSame(1, DB::table('customer_usdt_funding_reservations')->count());
         $this->assertSame([], $this->rpc->calls);
+        $this->assertNoMoney();
+    }
+
+    public function test_hash_prompt_is_sent_once_when_telegram_rejects_repeated_invoice_edits(): void
+    {
+        $target = $this->openSharedTarget();
+        $root = TelegramNavigationRoot::query()->sole();
+        $messagesBefore = $this->routineMessageCount(self::CHAT_ID);
+
+        $this->rejectNextEdit = true;
+        $this->tap('hash-edit-rejected', 'usdt:hash:'.$target->id, $root);
+        $this->assertSame($messagesBefore + 1, $this->routineMessageCount(self::CHAT_ID));
+        $this->assertStringContainsString('tempel TXID atau link transaksi BscScan di chat ini', $this->editCopy($this->lastCanonicalEdit(self::CHAT_ID)));
+
+        $this->rejectNextEdit = true;
+        $this->tap('hash-edit-rejected-again', 'usdt:hash:'.$target->id, $root);
+        $this->assertSame($messagesBefore + 1, $this->routineMessageCount(self::CHAT_ID));
+
+        $hash = '0x'.str_repeat('ab', 32);
+        $this->sendText('https://bscscan.com/tx/'.$hash);
+        $this->assertSame($hash, DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->sole()->tx_hash);
+        $this->assertNoMoney();
+    }
+
+    public function test_hash_button_from_an_old_message_opens_history_without_arming_the_target(): void
+    {
+        $target = $this->openSharedTarget();
+        $root = TelegramNavigationRoot::query()->sole();
+        $this->postTelegramWebhook($this->callbackUpdate(
+            $this->nextUpdateId(),
+            'hash-from-old-message',
+            'usdt:hash:'.$target->id,
+            ['id' => self::CHAT_ID],
+            self::CHAT_ID,
+            'private',
+            $root->message_id - 1,
+        ))->assertOk();
+
+        $history = $this->lastCanonicalEdit(self::CHAT_ID);
+        $this->assertStringContainsString('Tombol ini dari pesan lama', $this->editCopy($history));
+        $this->assertContains('usdt:status:'.$target->id, $this->callbacks($history));
+        $this->sendText('0x'.str_repeat('ab', 32));
+        $this->assertSame(0, DB::table('customer_usdt_top_up_inbox')->count());
         $this->assertNoMoney();
     }
 
@@ -1002,7 +1113,7 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString('Nominal:', $copy);
         $this->assertStringContainsString('Kirim hanya USDT BEP20 ke alamat ini.', $copy);
         $this->assertStringContainsString("Alamat penerima\n0x", $copy);
-        $this->assertStringContainsString('Tempel TXID atau link BscScan di chat ini setelah transfer.', $copy);
+        $this->assertStringContainsString('Setelah transfer, tekan Kirim TXID / link BscScan', $copy);
         $this->assertStringContainsString('Status: Menunggu pembayaran', $copy);
         $this->assertStringContainsString('🧾 Invoice: usdt:'.$target->id, $copy);
         $this->assertStringNotContainsString('Rp', $copy);
@@ -1315,6 +1426,11 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
                     $this->replaceNextEdit = false;
 
                     return Http::response(['ok' => false, 'error_code' => 400, 'description' => 'Bad Request: message to edit not found'], 400);
+                }
+                if ($this->rejectNextEdit && $this->isEditRequest($request)) {
+                    $this->rejectNextEdit = false;
+
+                    return Http::response(['ok' => false, 'error_code' => 400, 'description' => "Bad Request: can't parse entities"], 400);
                 }
 
                 return Http::response(['ok' => true]);

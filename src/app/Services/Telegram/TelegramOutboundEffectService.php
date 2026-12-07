@@ -669,17 +669,43 @@ class TelegramOutboundEffectService
             ] : []),
             ...($late ? [$translations->translateLocale($locale, 'balance.usdt.receipt.late')] : []),
         ]);
-        $key = 'usdt-top-up:'.$target->id.':receipt:v1';
+        $receipt = $this->persistUsdtTopUpReceipt($target, 'customer', $chatId, $locale, $message);
+
+        if ($status->isSettled() && ($adminChatId = $this->adminTargetChatId()) !== null) {
+            $username = ltrim(trim((string) $customer->username), '@');
+            $buyer = $username === '' ? (Str::squish((string) $customer->first_name) ?: 'Customer') : '@'.$username;
+            $credit = UsdtMicroAmount::formatUnits($entry->amount_micro);
+            $this->persistUsdtTopUpReceipt($target, 'admin', $adminChatId, 'id', implode("\n", [
+                '🔔 Top-up USDT berhasil',
+                '━━━━━━━━━━━━━━',
+                'Invoice: '.$target->reference,
+                'Pembeli: '.$buyer.' ('.$chatId.')',
+                'Metode: '.($isBinance ? 'Binance Pay' : 'USDT BEP20'),
+                ...($status->receivedMicro !== null ? [
+                    'Diterima: '.UsdtMicroAmount::formatUnits($status->receivedMicro).' USDT',
+                ] : []),
+                'Saldo dikreditkan: '.$credit.($isBinance ? ' USD' : ' USDT'),
+                'Waktu kredit: '.$entry->created_at->copy()->timezone((string) config('app.timezone'))->format('d M Y, H:i T'),
+            ]));
+        }
+
+        return $receipt;
+    }
+
+    private function persistUsdtTopUpReceipt(CustomerUsdtTopUp $target, string $recipient, string $chatId, string $locale, string $message): TelegramOutboundEffect
+    {
+        $admin = $recipient === 'admin';
+        $key = 'usdt-top-up:'.$target->id.($admin ? ':admin-paid:v1' : ':receipt:v1');
 
         return TelegramOutboundEffect::firstOrCreate(['effect_key' => $key], [
             'effect_group_key' => $key, 'sequence' => 1,
             'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt->value,
             'source_type' => CustomerUsdtTopUp::class, 'source_id' => $target->id,
-            'target_type' => 'customer', 'telegram_chat_id' => $chatId,
+            'target_type' => $recipient, 'telegram_chat_id' => $chatId,
             'queue' => TelegramOutboundEffect::CHECKOUT_QUEUE, 'telegram_method' => 'sendMessage',
-            'locale' => $locale, 'template_version' => 'usdt-top-up-receipt-v1',
+            'locale' => $locale, 'template_version' => $admin ? 'usdt-top-up-admin-paid-v1' : 'usdt-top-up-receipt-v1',
             'state' => TelegramOutboundEffectState::Pending->value, 'attempts' => 0, 'next_attempt_at' => now(),
-            'outcome_metadata' => ['delivery_context' => 'usdt_top_up_receipt', 'message' => $message],
+            'outcome_metadata' => ['delivery_context' => $admin ? 'usdt_top_up_paid_notification' : 'usdt_top_up_receipt', 'message' => $message],
         ]);
     }
 

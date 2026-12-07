@@ -541,8 +541,10 @@ final class UsdtTopUpReview
                     'new_values' => ['request_id' => $preview->id, 'decision' => $preview->decision, 'rail' => 'binance_pay',
                         'amount_micro' => (string) $amount->units(), 'provider_currency' => $transaction->currency(),
                         'entry_id' => $entry?->id, 'receipt_id' => $receiptId]]);
-                $this->effects->recordBalanceAdjustmentNotice('usdt-review:'.$preview->id, 'owner',
-                    'Resolusi Binance USDT '.$target->id.': '.$preview->decision.'. Nominal provider '.$amount->decimal().' '.$transaction->currency().'.');
+                if ($entry === null) {
+                    $this->effects->recordBalanceAdjustmentNotice('usdt-review:'.$preview->id, 'owner',
+                        'Resolusi Binance USDT '.$target->id.': '.$preview->decision.'. Nominal provider '.$amount->decimal().' '.$transaction->currency().'.');
+                }
 
                 return DB::table('customer_usdt_top_up_resolutions')->where('top_up_id', $target->id)->firstOrFail();
             }, 5);

@@ -90,6 +90,31 @@ final class TelegramUsdtBalanceIntents
         );
     }
 
+    public function hashPromptSurface(Customer $customer, CustomerUsdtTopUp $target, ?string $noticeKey = null): TelegramNavigationSurface
+    {
+        $lines = [
+            $this->locale->translate($customer, 'balance.usdt.status.hash'),
+            $this->locale->translate($customer, 'balance.usdt.status.invoice', ['reference' => $target->reference]),
+            '',
+        ];
+        if ($noticeKey !== null) {
+            $lines[] = $this->locale->translate($customer, $noticeKey);
+            $lines[] = '';
+        }
+        $lines[] = $this->locale->translate($customer, 'balance.usdt.notice.hash_prompt');
+
+        return new TelegramNavigationSurface(
+            TelegramNavigationScreen::UsdtPayment,
+            $this->locale->code($customer),
+            $this->captions->html(implode("\n", $lines)),
+            ['inline_keyboard' => [[[
+                'text' => $this->locale->translate($customer, 'menu.back'),
+                'callback_data' => 'usdt:status:'.$target->id,
+                'style' => 'primary',
+            ]]]],
+        );
+    }
+
     public function binanceVerificationSurface(
         Customer $customer,
         UsdtTopUpStatus $status,
@@ -302,12 +327,12 @@ final class TelegramUsdtBalanceIntents
                     'callback_data' => 'usdt:check:'.$target->id,
                 ],
             ];
-            if (! $isBinance) {
-                $keyboard[] = [[
-                    'text' => $this->locale->translate($customer, 'balance.usdt.status.hash'),
-                    'callback_data' => 'usdt:hash:'.$target->id,
-                ]];
-            }
+            $keyboard[] = [[
+                'text' => $this->locale->translate($customer, $isBinance
+                    ? 'balance.usdt.status.order_id'
+                    : 'balance.usdt.status.hash'),
+                'callback_data' => ($isBinance ? 'usdt:order:' : 'usdt:hash:').$target->id,
+            ]];
             // A Customer who picked the wrong amount must be able to start over
             // without waiting for the deadline.
             $keyboard[] = [[

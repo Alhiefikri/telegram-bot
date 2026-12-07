@@ -53,6 +53,7 @@ final class BinanceUsdtTopUpTest extends TestCase
         ]]])]);
         $service = app(BinanceUsdtTopUpSettlement::class);
         $customer = Customer::query()->findOrFail($target->customer_id);
+        $this->assertFalse($service->check($target->id));
         $service->submit($customer, $target->id, '445011487581044736');
         Artisan::call('usdt-funding:recover');
         $this->assertSame('settled', DB::table('customer_usdt_top_up_resolutions')->value('kind'));
@@ -525,7 +526,9 @@ final class BinanceUsdtTopUpTest extends TestCase
         $this->assertSame(2_000_000, (int) DB::table('customer_usdt_balance_entries')->sole()->amount_micro);
         $this->assertSame(1, DB::table('external_money_receipts')->count());
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'usdt_top_up.review_resolved')->count());
-        $this->assertSame(1, DB::table('telegram_outbound_effects')->where('effect_key', 'balance-adjustment:usdt-review:'.$preview->id.':owner:v1')->count());
+        $notice = DB::table('telegram_outbound_effects')->where('target_type', 'admin')->sole();
+        $this->assertSame($target->id, $notice->source_id);
+        $this->assertStringContainsString('Saldo dikreditkan: 2 USD', json_decode($notice->outcome_metadata, true, flags: JSON_THROW_ON_ERROR)['message']);
         $this->assertSame('settled', DB::table('customer_usdt_top_up_settlement_work')->value('state'));
     }
 

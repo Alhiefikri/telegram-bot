@@ -3,6 +3,7 @@
 namespace App\Services\Telegram\Callbacks;
 
 use App\Enums\CustomerUsdtFundingRail;
+use App\Enums\TelegramNavigationRenderOutcome;
 use App\Models\Customer;
 use App\Models\CustomerUsdtTopUp;
 use App\Services\Binance\BinanceOrderId;
@@ -28,6 +29,7 @@ use App\Services\UsdtTopUps\BinanceUsdtTopUpSettlement;
 use App\Services\UsdtTopUps\UsdtTopUpSettlement;
 use App\Services\UsdtTopUps\UsdtTopUpStatusReader;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
@@ -178,6 +180,17 @@ final class TelegramUsdtFundingCallbackHandler implements TelegramCallbackHandle
 
         [$surface, $feedbackKey] = $this->surfaceFor($context);
         $outcome = $this->navigation->presentOnRoot($root, $context->chatId, $surface);
+        if ($feedbackKey === 'balance.usdt.notice.hash_prompt') {
+            if ($outcome === TelegramNavigationRenderOutcome::Ambiguous) {
+                RateLimiter::attempt('telegram:usdt-hash-prompt:'.$context->customer->id.':'.$context->data, 1,
+                    fn () => $this->bot->sendMessage($context->chatId, $surface->caption, [], $surface->options), 10);
+            }
+            $this->bot->answerCallbackQuery($context->callbackQueryId, $outcome === TelegramNavigationRenderOutcome::Ambiguous
+                ? null : $this->navigation->feedback($context->customer, $outcome));
+
+            return true;
+        }
+
         $feedback = $feedbackKey === null ? null : $this->locale->translate($context->customer, $feedbackKey);
         $this->bot->answerCallbackQuery($context->callbackQueryId, $feedback
             ?? $this->navigation->feedback($context->customer, $outcome));
@@ -348,7 +361,11 @@ final class TelegramUsdtFundingCallbackHandler implements TelegramCallbackHandle
         // hint budget nor an RPC lookup.
         $hash = BscTransactionInput::normalize($text);
         if ($hash === null) {
-            $this->presentStatus($customer, $chatId, $target, 'balance.usdt.notice.hash_invalid');
+            $this->navigation->presentOrSend(
+                $customer,
+                $chatId,
+                $this->usdt->hashPromptSurface($customer, $target, 'balance.usdt.notice.hash_invalid'),
+            );
 
             return true;
         }
@@ -523,21 +540,28 @@ final class TelegramUsdtFundingCallbackHandler implements TelegramCallbackHandle
                     // while the surface below renders the honest durable state.
                 }
             }
+            $status = $this->statuses->for($target);
             if (in_array($prefix, [self::HASH_PREFIX, self::ORDER_PREFIX], true)) {
-                if ($this->statuses->for($target)->acceptsCustomerLookup()) {
+                if ($status->acceptsCustomerLookup()) {
                     if ($prefix === self::ORDER_PREFIX) {
                         $this->hashSession->promptBinanceOrderId($customer, (string) $target->id);
                     } else {
                         $this->hashSession->promptHash($customer, (string) $target->id);
+
+                        return [$this->usdt->hashPromptSurface($customer, $target), $notice];
                     }
                 } else {
                     $this->hashSession->forget($customer);
                     $notice = 'balance.usdt.notice.hash_closed';
                 }
+            } elseif ($railValue === CustomerUsdtFundingRail::BinancePay->value && $status->acceptsCustomerLookup()) {
+                // The callback router cleared the old prompt. The Binance
+                // invoice shown by Open status or Check payment invites a paste.
+                $this->hashSession->promptBinanceOrderId($customer, (string) $target->id);
             }
 
             return [
-                $this->usdt->statusSurface($customer, $target, $this->statuses->for($target), $notice),
+                $this->usdt->statusSurface($customer, $target, $status, $notice),
                 $notice,
             ];
         }
@@ -547,6 +571,21 @@ final class TelegramUsdtFundingCallbackHandler implements TelegramCallbackHandle
 
     private function presentStale(TelegramCallbackContext $context): void
     {
+        if ($this->uuidFor($context->data, self::HASH_PREFIX) !== null) {
+            $this->navigation->presentOrEstablish(
+                $context->customer,
+                $context->chatId,
+                $this->usdt->historySurface(
+                    $context->customer,
+                    $this->usdt->firstPage($context->customer),
+                    'balance.usdt.notice.hash_stale',
+                ),
+            );
+            $this->bot->answerCallbackQuery($context->callbackQueryId);
+
+            return;
+        }
+
         $currentRoot = $this->roots->currentForChat($context->customer, $context->chatId);
         $outcome = $currentRoot === null
             ? null

@@ -43,6 +43,8 @@ use InvalidArgumentException;
  */
 final class CustomerUsdtFundingReservationService
 {
+    public const PENDING_LOOKUP_GRACE_MINUTES = 15;
+
     private const FINGERPRINT_VERSION = 1;
 
     private const IDENTIFIER_PATTERN = '/\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}\z/D';
@@ -516,6 +518,11 @@ final class CustomerUsdtFundingReservationService
                     // a concurrent money effect always wins over a cancel.
                     throw new CustomerUsdtFundingReservationConflict('Target sedang diproses; tidak dapat ditutup sekarang.');
                 }
+            }
+            if ($requireExpired
+                && $reservation->expires_at->gt(now()->subMinutes(self::PENDING_LOOKUP_GRACE_MINUTES))
+                && DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->where('state', 'pending')->exists()) {
+                throw new CustomerUsdtFundingReservationConflict('Bukti pembayaran masih diperiksa.');
             }
 
             DB::table('customer_usdt_top_up_resolutions')->insert([

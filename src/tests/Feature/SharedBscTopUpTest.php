@@ -8,6 +8,7 @@ use App\Enums\TelegramNavigationMediaKind;
 use App\Enums\TelegramNavigationScreen;
 use App\Enums\UserRole;
 use App\Exceptions\BalanceAdjustmentRejected;
+use App\Jobs\SendUsdtTopUpReceipt;
 use App\Models\BscPaymentReceiver;
 use App\Models\Customer;
 use App\Models\CustomerUsdtFundingIntent;
@@ -17,6 +18,7 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Payment;
 use App\Models\PaymentBscDetail;
 use App\Models\TelegramNavigationRoot;
+use App\Models\TelegramOutboundEffect;
 use App\Models\UsdtTopUpReviewRequest;
 use App\Models\User;
 use App\Services\Bsc\BscTransactionInput;
@@ -27,6 +29,7 @@ use App\Services\MoneyReceipts\MoneyReceiptIdentity;
 use App\Services\MoneyReceipts\MoneyReceiptParentClaim;
 use App\Services\MoneyReceipts\MoneyReceiptTarget;
 use App\Services\MoneyReceipts\VerifiedMoneyReceipt;
+use App\Services\Telegram\UsdtTopUpOutbound;
 use App\Services\UsdtBalance\UsdtMicroAmount;
 use App\Services\UsdtFunding\SharedTopUpReceiverRegistry;
 use App\Services\UsdtFunding\UsdtFundingIntentResult;
@@ -36,6 +39,7 @@ use App\Services\UsdtTopUps\UsdtTopUpReview;
 use App\Services\UsdtTopUps\UsdtTopUpSettlement;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -103,8 +107,23 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame(0, DB::table('customer_usdt_balance_entries')->count());
     }
 
+    public function test_exact_amount_from_a_different_token_contract_cannot_fund_a_shared_wallet(): void
+    {
+        $target = $this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent)->topUp;
+        $this->rpc->receipt['logs'][0]['address'] = '0x'.str_repeat('1', 40);
+        $settlement = app(UsdtTopUpSettlement::class);
+        $settlement->submit($this->customer, $target->id, BscUsdtRailRpcFixture::TX);
+        $settlement->check($target->id);
+
+        $this->assertDatabaseCount('external_money_receipts', 0);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
+        $this->assertDatabaseMissing('telegram_outbound_effects', ['source_id' => $target->id, 'target_type' => 'admin']);
+    }
+
     public function test_bscscan_link_settles_exactly_once(): void
     {
+        config(['services.telegram.token' => 'test-token']);
+        $this->customer->update(['username' => 'bep20buyer']);
         $preview = $this->preview($this->customer);
         $target = $this->confirm($this->customer, $this->root, $preview->intent)->topUp;
         $settlement = app(UsdtTopUpSettlement::class);
@@ -121,6 +140,23 @@ final class SharedBscTopUpTest extends TestCase
         $settlement->submit($this->customer, $target->id, BscUsdtRailRpcFixture::TX);
         $settlement->check($target->id);
         $this->assertSame(1, DB::table('customer_usdt_balance_entries')->count());
+
+        $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
+        $this->assertSame(2, app(UsdtTopUpOutbound::class)->recover());
+        Queue::assertPushed(SendUsdtTopUpReceipt::class, fn (SendUsdtTopUpReceipt $job) => $job->effectId === $notice->id);
+
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 710]])]);
+        $job = new SendUsdtTopUpReceipt($notice->id);
+        $job->handle(app(UsdtTopUpOutbound::class));
+        $job->handle(app(UsdtTopUpOutbound::class));
+        $sends = Http::recorded(fn (Request $request) => str_ends_with($request->url(), '/sendMessage'));
+        $this->assertCount(1, $sends);
+        $message = $sends->first()[0];
+        $this->assertSame('998877', (string) $message['chat_id']);
+        $this->assertStringContainsString('Pembeli: @bep20buyer (961001)', $message['text']);
+        $this->assertStringContainsString('Metode: USDT BEP20', $message['text']);
+        $this->assertStringContainsString('Saldo dikreditkan: 1 USDT', $message['text']);
+        $this->assertStringContainsString($target->reference, $message['text']);
     }
 
     #[DataProvider('toleranceAmounts')]
@@ -136,6 +172,8 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame(10000, (int) DB::table('customer_usdt_top_up_fee_events')->value('amount_micro'));
         $this->assertSame($raw, DB::table('external_money_receipts')->value('amount_units'));
         $this->assertSame('settled', DB::table('customer_usdt_top_up_resolutions')->value('kind'));
+        $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
+        $this->assertStringContainsString('Saldo dikreditkan: '.UsdtMicroAmount::formatUnits($credit).' USDT', $notice->outcome_metadata['message']);
     }
 
     public static function toleranceAmounts(): array

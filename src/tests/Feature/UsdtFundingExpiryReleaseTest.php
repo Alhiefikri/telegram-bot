@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\Telegram\TelegramUsdtBalanceIntents;
 use App\Services\Telegram\TelegramUsdtFundingActions;
 use App\Services\UsdtFunding\CustomerUsdtFundingReservationService;
+use App\Services\UsdtTopUps\BinanceUsdtTopUpSettlement;
 use App\Services\UsdtTopUps\UsdtTopUpStatus;
 use App\Services\UsdtTopUps\UsdtTopUpStatusReader;
 use Carbon\CarbonImmutable;
@@ -80,6 +81,29 @@ final class UsdtFundingExpiryReleaseTest extends TestCase
         $fresh = $this->openBinanceTarget('0.1');
         $this->assertSame(100_000, (int) $fresh->amount_micro);
         $this->assertSame(0, DB::table('customer_usdt_balance_entries')->count());
+    }
+
+    public function test_unverified_submitted_order_id_delays_release_but_cannot_hold_the_slot_indefinitely(): void
+    {
+        app(BinanceUsdtTopUpSettlement::class)->submit($this->customer, $this->target->id, '445011487581044736');
+        $this->travel(15)->minutes();
+        $this->artisan('usdt-funding:release-expired')->assertSuccessful();
+        $this->assertDatabaseCount('customer_usdt_top_up_resolutions', 0);
+
+        $this->travel(14)->minutes();
+        $this->artisan('usdt-funding:release-expired')->assertSuccessful();
+        $this->assertDatabaseCount('customer_usdt_top_up_resolutions', 0);
+        $reopened = app(TelegramUsdtFundingActions::class)->openConfirmedIntent(
+            '951001', '951001', 'private', 100, '3', CustomerUsdtFundingRail::BinancePay,
+        );
+        $this->assertSame('active_target', $reopened->outcome);
+        $this->assertSame($this->target->id, $reopened->topUp?->id);
+
+        $this->travel(1)->minutes();
+        $this->artisan('usdt-funding:release-expired')->assertSuccessful();
+        $this->assertSame('expired_unpaid', DB::table('customer_usdt_top_up_resolutions')->sole()->kind);
+        $this->assertNotSame($this->target->id, $this->openBinanceTarget('3')->id);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
     }
 
     public function test_new_amount_releases_expired_invoice_without_waiting_for_the_scheduler(): void

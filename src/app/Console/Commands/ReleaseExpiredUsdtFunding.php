@@ -14,12 +14,8 @@ use Throwable;
 /**
  * Timed release of confirmed USDT funding targets that never settled.
  *
- * Once the payment deadline passes, a target with no economic resolution and
- * no in-flight settlement lease can be released with an immutable
- * `expired_unpaid` resolution. An optional command grace delays this release.
- * The release moves no money: a transfer that arrives later can
- * never be credited against the released reservation and instead follows the
- * existing manual-review path.
+ * A submitted proof gets a bounded verification window, even when no worker
+ * currently holds a lease. Release itself moves no money.
  */
 final class ReleaseExpiredUsdtFunding extends Command
 {
@@ -51,6 +47,12 @@ final class ReleaseExpiredUsdtFunding extends Command
             ->whereIn('reservations.state', ['reserved', 'expired_unresolved'])
             ->where('reservations.expires_at', '<=', now()->subMinutes($grace))
             ->where(fn ($query) => $query->whereNull('work.lease_until')->orWhere('work.lease_until', '<=', now()))
+            ->where(fn ($query) => $query
+                ->where('reservations.expires_at', '<=', now()->subMinutes(CustomerUsdtFundingReservationService::PENDING_LOOKUP_GRACE_MINUTES))
+                ->orWhereNotExists(fn ($inbox) => $inbox->selectRaw('1')
+                    ->from('customer_usdt_top_up_inbox as inbox')
+                    ->whereColumn('inbox.top_up_id', 'targets.id')
+                    ->where('inbox.state', 'pending')))
             ->whereNotExists(fn ($query) => $query->select(DB::raw(1))
                 ->from('customer_usdt_top_up_resolutions as resolutions')
                 ->whereColumn('resolutions.top_up_id', 'targets.id'))

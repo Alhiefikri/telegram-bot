@@ -120,6 +120,8 @@ final class BinanceFundingPresentationTest extends TestCase
 
     public function test_order_id_paste_renders_checking_placeholder_before_the_settled_status_with_one_credit(): void
     {
+        config(['services.telegram.admin_telegram_chat_id' => '998877']);
+        $this->customer->update(['username' => null, 'first_name' => 'Buyer Test']);
         $target = $this->open('0.3');
         app(TelegramUsdtFundingSession::class)->promptHash($this->customer, $target->id);
         $this->fakeTransactionHistory([$this->transaction($target)]);
@@ -155,13 +157,19 @@ final class BinanceFundingPresentationTest extends TestCase
         $this->assertSame(300_000, (int) DB::table('customer_usdt_balance_accounts')->value('balance_micro'));
         $this->assertSame('settled', DB::table('customer_usdt_top_up_resolutions')->value('kind'));
         $this->assertSame('settled', app(UsdtTopUpStatusReader::class)->for($target)->state);
-        $this->assertSame(1, TelegramOutboundEffect::count());
-        $this->assertSame('usdt.top_up_receipt', TelegramOutboundEffect::sole()->effect_type);
+        $this->assertSame('771050', (string) TelegramOutboundEffect::query()->where('target_type', 'customer')->sole()->telegram_chat_id);
+        $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
+        $this->assertSame('998877', (string) $notice->telegram_chat_id);
+        $this->assertStringContainsString('Pembeli: Buyer Test (771050)', $notice->outcome_metadata['message']);
+        $this->assertStringContainsString('Metode: Binance Pay', $notice->outcome_metadata['message']);
+        $this->assertStringContainsString('Diterima: 0.3 USDT', $notice->outcome_metadata['message']);
+        $this->assertStringContainsString('Saldo dikreditkan: 0.3 USD', $notice->outcome_metadata['message']);
         $this->assertSame(1, CustomerUsdtTopUp::count());
     }
 
     public function test_order_id_paste_without_provider_evidence_records_a_hint_and_credits_nothing(): void
     {
+        config(['services.telegram.admin_telegram_chat_id' => '998877']);
         $target = $this->open('0.3');
         app(TelegramUsdtFundingSession::class)->promptHash($this->customer, $target->id);
         $this->fakeTransactionHistory([]);
