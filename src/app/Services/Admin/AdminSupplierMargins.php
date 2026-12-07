@@ -5,9 +5,11 @@ namespace App\Services\Admin;
 use App\Enums\SupplierProvider;
 use App\Jobs\SendProductPriceChangeNotifications;
 use App\Models\Product;
+use App\Models\ProductFamily;
 use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
+use App\Models\SupplierCurrencyRate;
 use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\Pricing\ProductQuantityPricing;
@@ -44,26 +46,58 @@ final class AdminSupplierMargins
 
     public function page(array $filters): array
     {
-        $products = Product::query()
-            ->select(['id', 'name', 'price_amount', 'usdt_price_amount', 'is_active'])
-            ->whereHas('supplierSources', function (Builder $query) use ($filters): void {
-                if (isset($filters['supplier'])) {
-                    $query->whereHas('catalogItem', fn (Builder $items) => $items->where('supplier_id', $filters['supplier']));
-                }
-            })
-            ->with($this->relations())
+        $products = $this->activeMappedProducts()
+            ->select(['id', 'name', 'product_family_id', 'price_amount', 'usdt_price_amount', 'is_active'])
+            ->when(isset($filters['family']), fn (Builder $query) => $query->where('product_family_id', $filters['family']))
+            ->when(isset($filters['product']), fn (Builder $query) => $query->whereKey($filters['product']))
+            ->with($this->relations(limitSources: false))
+            ->with('family:id,name')
             ->with(['supplierSources.catalogItem:'.self::ITEMS, 'supplierSources.catalogItem.supplier:'.self::SUPPLIERS])
             ->orderBy('id')
             ->cursorPaginate(self::PAGE_SIZE)
             ->appends($filters);
 
         $rows = $products->getCollection()
-            ->map(fn (Product $product) => $this->row($product, $filters['target'], $filters['rounding']))
+            ->map(fn (Product $product) => $this->row($product, $filters['target'], $filters['rounding'], compare: true))
             ->filter(fn (array $row) => ! ($filters['action'] ?? false) || $row['needs_action'])
             ->sortBy(fn (array $row) => [$row['rank'], $row['delta'] ?? 0, $row['id']])
             ->values();
 
+        if ($rows->isNotEmpty()) {
+            $rate = SupplierCurrencyRate::query()->whereKey('USD')->value('exchange_rate_idr');
+            $usdRate = SupplierExchangeRate::isStorable('USD', $rate) ? $rate : null;
+            $rows = $rows->map(function (array $row) use ($usdRate): array {
+                $row['sources'] = $row['sources']
+                    ->sortBy(fn (array $source) => [$source['cost'] === null, $source['cost']])
+                    ->values()
+                    ->map(function (array $source) use ($usdRate): array {
+                        $source['usdt'] = $this->comparisonUsdt($source, $usdRate);
+
+                        return $source;
+                    });
+
+                return $row;
+            });
+        }
+
         return [$products, $rows];
+    }
+
+    public function filterOptions(): array
+    {
+        $mapped = $this->activeMappedProducts();
+
+        return [
+            'productOptions' => (clone $mapped)->orderBy('name')->orderBy('id')->get(['id', 'name']),
+            'familyOptions' => ProductFamily::query()
+                ->whereIn('id', $mapped->select('product_family_id')->whereNotNull('product_family_id'))
+                ->orderBy('name')->orderBy('id')->get(['id', 'name']),
+        ];
+    }
+
+    private function activeMappedProducts(): Builder
+    {
+        return Product::query()->where('is_active', true)->whereHas('supplierSources');
     }
 
     /** $edits contain only the base IDR amount and its observed row fingerprint. */
@@ -107,12 +141,12 @@ final class AdminSupplierMargins
         return $count;
     }
 
-    private function relations(): array
+    private function relations(bool $limitSources = true): array
     {
         return [
             'supplierSources' => fn ($query) => $query
                 ->select(['id', 'product_id', 'supplier_catalog_item_id', 'priority', 'is_active', 'version'])
-                ->orderBy('priority')->orderBy('id')->limit(self::MAX_SOURCES + 1),
+                ->orderBy('priority')->orderBy('id')->when($limitSources, fn ($sources) => $sources->limit(self::MAX_SOURCES + 1)),
             'supplierPricePolicy:id,product_id,mode,markup_basis_points,profit_idr,minimum_profit_idr,rounding_idr,version',
             self::TIERS,
         ];
@@ -177,13 +211,13 @@ final class AdminSupplierMargins
         return $lock ? [$changes, $products, $suppliers, $items, $sources] : $changes;
     }
 
-    private function row(Product $product, int $target, int $rounding): array
+    private function row(Product $product, int $target, int $rounding, bool $compare = false): array
     {
         $price = (int) $product->price_amount;
         $policy = $product->supplierPricePolicy;
         $target = max($target, (int) $policy?->minimum_profit_idr);
         $truncated = $product->supplierSources->count() > self::MAX_SOURCES;
-        $sources = $product->supplierSources->take(self::MAX_SOURCES)
+        $sources = $product->supplierSources
             ->map(fn (ProductSupplierSource $source) => $this->source($source, $price, (int) $policy?->minimum_profit_idr));
         $reference = $sources->firstWhere('eligible', true) ?? $sources->firstWhere('acquirable', true)
             ?? $sources->firstWhere('cost', '!==', null) ?? $sources->firstWhere('stale', true);
@@ -192,7 +226,7 @@ final class AdminSupplierMargins
         $fallback = $sources->skipUntil(fn (array $source) => $source['id'] === ($reference['id'] ?? null))
             ->skip(1)->where('acquirable', true)
             ->max('cost');
-        $editable = ! $truncated && $policy?->mode === 'manual' && $sources->isNotEmpty();
+        $editable = $product->is_active && ! $truncated && $policy?->mode === 'manual' && $sources->isNotEmpty();
         $tiers = $this->tiers($product);
         $suggestion = null;
         $priceLimit = intdiv(PHP_INT_MAX, 100);
@@ -213,16 +247,17 @@ final class AdminSupplierMargins
         $backupRisk = $fallback !== null && $price - $fallback < $target;
 
         return [
-            'id' => $product->id, 'name' => $product->name, 'active' => $product->is_active,
+            'id' => $product->id, 'name' => $product->name,
+            ...$compare ? ['family' => $product->family?->name, 'retail_usdt' => $product->usdt_price_amount, 'sources' => $sources] : [],
             'price' => $price, 'cost' => $cost, 'delta' => $delta, 'target' => $target, 'suggestion' => $suggestion,
             'reference' => $reference, 'stale' => $stale, 'fallback_delta' => $fallback === null ? null : $price - $fallback,
             'editable' => $editable, 'automatic' => $policy !== null && $policy->mode !== 'manual', 'truncated' => $truncated,
             'needs_action' => $delta === null || $delta < $target || $stale || $backupRisk || $truncated || $policy === null || ! ($reference['acquirable'] ?? false),
             'rank' => $delta === null ? 2 : ($delta < 0 ? 0 : ($delta < $target ? 1 : ($backupRisk || $stale || $truncated || $policy === null || ! ($reference['acquirable'] ?? false) ? 2 : 3))),
-            'version' => hash('sha256', serialize([
+            'version' => ! $truncated ? hash('sha256', serialize([
                 $price, $product->usdt_price_amount, $product->is_active, $product->name, $policy?->mode, $policy?->version, $target, $rounding, $tiers,
                 $sources->map(fn (array $row) => [$row['id'], $row['version'], $row['cost'], $row['stale'], $row['acquirable'], $row['eligible']])->all(),
-            ])),
+            ])) : null,
         ];
     }
 
@@ -236,6 +271,7 @@ final class AdminSupplierMargins
             && ($item->currency === null || $item->currency === $supplier->currency);
         $stale = $valid && ! $item->observationExpiresAt($supplier)?->isFuture();
         $cost = null;
+        $micros = null;
         $acquirable = false;
         try {
             if ($valid && ! $stale && $item->orderable && ! $item->requires_input) {
@@ -250,9 +286,27 @@ final class AdminSupplierMargins
         return [
             'id' => $source->id, 'version' => $source->version,
             'name' => $supplier?->name, 'cost' => $cost, 'stale' => $stale, 'acquirable' => $acquirable,
+            'active' => $source->is_active && ($supplier?->is_active ?? false),
+            'currency' => $supplier?->currency, 'micros' => $micros,
             'eligible' => $acquirable && $price - $cost >= $minimum,
             'synced_at' => $item?->synced_at,
         ];
+    }
+
+    private function comparisonUsdt(array $source, ?string $usdRate): ?int
+    {
+        if ($source['cost'] === null) {
+            return null;
+        }
+        if (in_array($source['currency'], ['USD', 'USDT'], true)) {
+            return $source['micros'];
+        }
+
+        try {
+            return $usdRate === null ? null : SupplierMoney::usdMicrosFromIdr($source['cost'], $usdRate);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
     }
 
     private function tiers(Product $product): array

@@ -278,9 +278,50 @@ test("supplier margins can be edited and reviewed inline on mobile", async ({
   await expect(
     page.getByRole("heading", { name: "Margin Supplier" })
   ).toBeVisible();
-  const first = page.getByRole("row").filter({ hasText: "Margin Browser B" });
-  const second = page.getByRole("row").filter({ hasText: "Margin Browser C" });
+  const first = page.getByRole("article", { name: "Margin Browser B" });
+  const second = page.getByRole("article", { name: "Margin Browser C" });
   await expect(page.getByText("Harga otomatis", { exact: true })).toBeVisible();
+  const familyFilter = page.getByLabel("Family", { exact: true });
+  const applyFilter = page.getByRole("button", { name: "Terapkan filter" });
+  await familyFilter.selectOption({ label: "Family Browser" });
+  await applyFilter.click();
+  await expect(first).toBeVisible();
+  await expect(second).toHaveCount(0);
+  const productFilter = page.getByLabel("Produk", { exact: true });
+  await productFilter.selectOption({ label: "Margin Browser B" });
+  await applyFilter.click();
+  await expect(first).toBeVisible();
+  await expect(first.getByText("Rp18.201", { exact: true })).toBeVisible();
+  await expect(first.getByText("1.5 USDT", { exact: true })).toBeVisible();
+  await expect(first.getByRole("listitem")).toHaveText([
+    /Supplier Ekonomis.*Modal terendah.*Rp16\.901.*≈ 1\.056313 USDT/s,
+    /Supplier Margin Browser.*Supplier acuan.*Rp18\.201/s,
+    /Supplier Cadangan.*Rp18\.851/s,
+  ]);
+  await expect(first).toHaveCount(1);
+  await expect(
+    page.getByRole("article", { name: "Margin Browser A" })
+  ).toHaveCount(0);
+  await familyFilter.selectOption("");
+  await productFilter.selectOption("");
+  await applyFilter.click();
+  await expect(second).toBeVisible();
+  const theme = page.locator("[data-theme-toggle]:visible");
+  await theme.focus();
+  await theme.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  for (const width of [320, 768, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await first
+      .getByText("Supplier Ekonomis", { exact: true })
+      .scrollIntoViewIfNeeded();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth
+      )
+    ).toBe(true);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await first.getByRole("button", { name: "Pakai saran" }).click();
   await expect(first.getByRole("textbox")).toHaveValue("20500");
   await expect(

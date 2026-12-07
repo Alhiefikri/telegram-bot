@@ -4,10 +4,12 @@ namespace Tests\Feature;
 
 use App\Enums\UserRole;
 use App\Models\Product;
+use App\Models\ProductFamily;
 use App\Models\ProductPriceChangeEvent;
 use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
+use App\Models\SupplierCurrencyRate;
 use App\Models\SupplierPricePolicy;
 use App\Models\User;
 use App\Services\Admin\AdminSupplierMargins;
@@ -28,7 +30,7 @@ final class AdminSupplierMarginTest extends TestCase
         $product->update(['usdt_price_amount' => 2_000_000, 'reseller_price_amount' => 17_000, 'reseller_usdt_price_amount' => 1_500_000]);
         $product->quantityPriceTiers()->create(['minimum_quantity' => 2, 'price_amount' => 17_500, 'usdt_price_amount' => 1_800_000]);
         $priority = self::source($product, 19_021, 5);
-        $backup = self::source($product, 22_000, 20);
+        self::source($product, 22_000, 20);
         $other = self::mappedProduct('Rugi', 14_000);
         $auto = self::mappedProduct('Mode otomatis', 12_000, 'percent');
 
@@ -41,9 +43,6 @@ final class AdminSupplierMarginTest extends TestCase
         $this->assertSame(21_500, $rows[$product->id]['suggestion']);
         $this->assertFalse($rows[$auto->id]['editable']);
         $this->assertSame($auto->id, $response->viewData('rows')->first()['id']);
-
-        $this->get(route('admin.suppliers.margins.index', ['supplier' => $backup->supplier_id]))
-            ->assertOk()->assertViewHas('rows', fn ($rows) => $rows->pluck('id')->all() === [$product->id]);
 
         $preview = $this->post(route('admin.suppliers.margins.review'), ['edits' => [
             ['id' => $product->id, 'version' => $rows[$product->id]['version'], 'price' => '21500'],
@@ -67,6 +66,46 @@ final class AdminSupplierMarginTest extends TestCase
         $this->assertGreaterThan(0, $product->fresh()->supplierAvailableStock());
         $this->postJson(route('admin.suppliers.margins.save'), ['token' => $token])->assertConflict();
         $this->assertSame(2, ProductPriceChangeEvent::count());
+    }
+
+    public function test_filters_active_products_by_family_and_product_without_hiding_supplier_prices(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $family = ProductFamily::factory()->create(['name' => 'Streaming']);
+        $inactiveFamily = ProductFamily::factory()->create(['name' => 'Family arsip']);
+        $product = self::mappedProduct('Streaming bulanan');
+        $product->update(['product_family_id' => $family->id, 'usdt_price_amount' => 2_100_000]);
+        $sibling = self::mappedProduct('Streaming tahunan');
+        $sibling->update(['product_family_id' => $family->id]);
+        $inactive = self::mappedProduct('Produk arsip');
+        $inactive->update(['product_family_id' => $inactiveFamily->id, 'is_active' => false]);
+        self::mappedProduct('Produk lainnya');
+        $native = self::source($product, 16_000, 20, 'USDT');
+        $stale = self::source($product, 10_000, 30);
+        $stale->supplier->forceFill(['sync_expires_at' => now()->subMinute()])->save();
+        SupplierCurrencyRate::query()->updateOrCreate(['currency' => 'USD'], ['exchange_rate_idr' => '16000', 'version' => 1]);
+
+        $index = route('admin.suppliers.margins.index');
+        $this->get($index.'?family='.$family->id)
+            ->assertOk()
+            ->assertViewHas('rows', fn ($rows) => $rows->pluck('id')->sort()->values()->all() === [$product->id, $sibling->id])
+            ->assertDontSee('Produk arsip')->assertDontSee('Family arsip');
+        $response = $this->get($index.'?family='.$family->id.'&product='.$product->id)
+            ->assertOk()
+            ->assertSeeInOrder([$native->supplier->name, 'Modal terendah', 'Rp16.000', '1 USDT', 'Supplier 18000', 'Supplier acuan', 'Rp18.000', '1.125 USDT', $stale->supplier->name, 'Perlu refresh', 'Belum terverifikasi'])
+            ->assertSee('2.1 USDT')
+            ->assertViewHas('rows', fn ($rows) => $rows->pluck('id')->all() === [$product->id]);
+        $this->get($index.'?product='.$inactive->id)
+            ->assertOk()->assertDontSee('Produk arsip')
+            ->assertSee('Tidak ada produk aktif yang cocok');
+        $this->get($index.'?family='.$inactiveFamily->id.'&product='.$product->id)
+            ->assertOk()->assertSee('Tidak ada produk aktif yang cocok');
+
+        $row = $response->viewData('rows')->sole();
+        $product->update(['is_active' => false]);
+        $this->postJson(route('admin.suppliers.margins.review'), ['edits' => [
+            ['id' => $product->id, 'version' => $row['version'], 'price' => 20_000],
+        ]])->assertConflict();
     }
 
     public function test_stale_source_or_changed_price_rejects_entire_batch_and_stale_rows_have_no_suggestion(): void
@@ -167,16 +206,16 @@ final class AdminSupplierMarginTest extends TestCase
         return $product;
     }
 
-    private static function source(Product $product, int $cost, int $priority = 10): SupplierCatalogItem
+    private static function source(Product $product, int $cost, int $priority = 10, string $currency = 'VND'): SupplierCatalogItem
     {
         $supplier = Supplier::forceCreate([
-            'name' => 'Supplier '.$cost, 'provider' => 'nastele', 'api_key' => 'private-margin-key',
-            'currency' => 'VND', 'currency_confirmed' => true, 'exchange_rate_idr' => '0.5', 'is_active' => true,
+            'name' => 'Supplier '.$cost, 'provider' => $currency === 'USDT' ? 'akunding' : 'nastele', 'api_key' => 'private-margin-key',
+            'currency' => $currency, 'currency_confirmed' => true, 'exchange_rate_idr' => $currency === 'USDT' ? '16000' : '0.5', 'is_active' => true,
             'balance_micros' => 1_000_000_000_000, 'synced_at' => now(), 'sync_expires_at' => now()->addMinutes(8),
         ]);
         $item = SupplierCatalogItem::forceCreate([
             'supplier_id' => $supplier->id, 'external_id' => 'test', 'name' => 'Private SKU',
-            'currency' => 'VND', 'unit_price_micros' => $cost * 2_000_000, 'stock' => 10,
+            'currency' => $currency, 'unit_price_micros' => $currency === 'USDT' ? intdiv($cost * 1_000_000, 16_000) : $cost * 2_000_000, 'stock' => 10,
             'orderable' => true, 'requires_input' => false, 'synced_at' => now(),
         ]);
         ProductSupplierSource::create([

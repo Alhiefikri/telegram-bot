@@ -6,6 +6,7 @@ use App\Models\CartItem;
 use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Product;
+use App\Models\ProductFamily;
 use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
@@ -55,8 +56,13 @@ if (($argv[1] ?? null) === 'margins') {
         'currency' => 'VND', 'currency_confirmed' => true, 'exchange_rate_idr' => '0.650001', 'is_active' => true,
         'balance_micros' => 900_000_000_000, 'synced_at' => now(), 'sync_expires_at' => now()->addMinutes(8),
     ]);
+    $family = ProductFamily::factory()->create(['name' => 'Family Browser']);
+    SupplierCurrencyRate::query()->updateOrCreate(['currency' => 'USD'], ['exchange_rate_idr' => '16000', 'version' => 1]);
     foreach (['A' => ['fixed', 11_000], 'B' => ['manual', 18_500], 'C' => ['manual', 20_000]] as $label => [$mode, $price]) {
-        $product = Product::factory()->create(['name' => 'Margin Browser '.$label, 'price_amount' => $price, 'stock' => 0, 'is_active' => true]);
+        $product = Product::factory()->create([
+            'name' => 'Margin Browser '.$label, 'price_amount' => $price, 'stock' => 0, 'is_active' => true,
+            'product_family_id' => $label === 'C' ? null : $family->id, 'usdt_price_amount' => 1_500_000,
+        ]);
         $item = SupplierCatalogItem::forceCreate([
             'supplier_id' => $supplier->id, 'external_id' => $label, 'name' => 'Private SKU',
             'currency' => 'VND', 'unit_price_micros' => 28_000_000_000, 'stock' => 10,
@@ -64,6 +70,17 @@ if (($argv[1] ?? null) === 'margins') {
         ]);
         ProductSupplierSource::create(['product_id' => $product->id, 'supplier_catalog_item_id' => $item->id, 'priority' => 10, 'is_active' => true]);
         SupplierPricePolicy::create(['product_id' => $product->id, 'mode' => $mode, 'minimum_profit_idr' => 0, 'rounding_idr' => 1]);
+        if ($label === 'B') {
+            foreach (['Supplier Ekonomis' => 26_000_000_000, 'Supplier Cadangan' => 29_000_000_000] as $name => $amount) {
+                $alternate = $supplier->replicate()->forceFill(['name' => $name]);
+                $alternate->save();
+                $alternateItem = $item->replicate()->forceFill(['supplier_id' => $alternate->id, 'unit_price_micros' => $amount]);
+                $alternateItem->save();
+                ProductSupplierSource::create([
+                    'product_id' => $product->id, 'supplier_catalog_item_id' => $alternateItem->id, 'priority' => 20, 'is_active' => true,
+                ]);
+            }
+        }
     }
     exit;
 }

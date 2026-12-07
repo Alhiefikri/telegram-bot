@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Admin\AdminSupplierMargins;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -30,7 +29,7 @@ final class AdminSupplierMarginController extends Controller
             'page' => $page,
             'rows' => $rows,
             'filters' => $filters,
-            'suppliers' => Supplier::query()->whereHas('catalogItems.sources')->orderBy('name')->orderBy('id')->get(['id', 'name']),
+            ...$margins->filterOptions(),
             'query' => $this->pageQuery($request, $filters),
         ]);
     }
@@ -121,7 +120,8 @@ final class AdminSupplierMarginController extends Controller
     private function filters(Request $request): array
     {
         $validator = Validator::make($request->query(), [
-            'supplier' => ['nullable', 'integer', 'min:1'],
+            'family' => ['nullable', 'integer', 'min:1'],
+            'product' => ['nullable', 'integer', 'min:1'],
             'target' => ['nullable', 'integer', 'min:0', 'max:1000000000'],
             'rounding' => ['nullable', 'integer', 'in:1,100,500,1000'],
             'action' => ['nullable', 'boolean'],
@@ -138,7 +138,8 @@ final class AdminSupplierMarginController extends Controller
         return [
             'target' => (int) ($filters['target'] ?? 2000),
             'rounding' => (int) ($filters['rounding'] ?? 500),
-            ...isset($filters['supplier']) ? ['supplier' => (int) $filters['supplier']] : [],
+            ...isset($filters['family']) ? ['family' => (int) $filters['family']] : [],
+            ...isset($filters['product']) ? ['product' => (int) $filters['product']] : [],
             ...! empty($filters['action']) ? ['action' => 1] : [],
         ];
     }
