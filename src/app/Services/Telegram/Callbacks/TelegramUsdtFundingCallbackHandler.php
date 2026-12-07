@@ -4,7 +4,9 @@ namespace App\Services\Telegram\Callbacks;
 
 use App\Enums\CustomerUsdtFundingRail;
 use App\Enums\TelegramNavigationRenderOutcome;
+use App\Enums\TelegramNavigationScreen;
 use App\Models\Customer;
+use App\Models\CustomerUsdtFundingReservation;
 use App\Models\CustomerUsdtTopUp;
 use App\Services\Binance\BinanceOrderId;
 use App\Services\Bsc\BscTransactionInput;
@@ -194,6 +196,35 @@ final class TelegramUsdtFundingCallbackHandler implements TelegramCallbackHandle
         $feedback = $feedbackKey === null ? null : $this->locale->translate($context->customer, $feedbackKey);
         $this->bot->answerCallbackQuery($context->callbackQueryId, $feedback
             ?? $this->navigation->feedback($context->customer, $outcome));
+
+        return true;
+    }
+
+    public function resumeActiveInvoice(Customer $customer, string $chatId): bool
+    {
+        if ($chatId !== (string) $customer->telegram_id) {
+            return false;
+        }
+
+        $root = $this->roots->currentForChat($customer, $chatId);
+        if ($root?->screen !== TelegramNavigationScreen::UsdtPayment) {
+            return false;
+        }
+
+        $target = CustomerUsdtTopUp::query()
+            ->where('customer_id', $customer->id)
+            ->where('expires_at', '>', now())
+            ->whereIn('reservation_id', CustomerUsdtFundingReservation::query()
+                ->select('id')
+                ->where('customer_id', $customer->id)
+                ->whereNull('resolved_at'))
+            ->first();
+        $surface = $target === null ? null : $this->presenter->resumeSurface($customer, $target);
+        if ($surface === null) {
+            return false;
+        }
+
+        $this->navigation->presentOnRoot($root, $chatId, $surface);
 
         return true;
     }

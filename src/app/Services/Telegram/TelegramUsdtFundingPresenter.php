@@ -33,12 +33,20 @@ final class TelegramUsdtFundingPresenter
     public function armLookup(Customer $customer, CustomerUsdtTopUp $target): void
     {
         if ($this->statuses->for($target)->acceptsCustomerLookup()) {
-            if ($this->railOf($target) === CustomerUsdtFundingRail::BinancePay) {
-                $this->session->promptBinanceOrderId($customer, (string) $target->id);
-            } else {
-                $this->session->promptHash($customer, (string) $target->id);
-            }
+            $this->promptLookup($customer, $target);
         }
+    }
+
+    public function resumeSurface(Customer $customer, CustomerUsdtTopUp $target): ?TelegramNavigationSurface
+    {
+        $status = $this->statuses->for($target);
+        if (! $status->acceptsCustomerLookup()) {
+            return null;
+        }
+
+        $this->promptLookup($customer, $target);
+
+        return $this->usdt->statusSurface($customer, $target, $status, 'balance.usdt.notice.active_target');
     }
 
     public function surfaceFor(
@@ -92,6 +100,15 @@ final class TelegramUsdtFundingPresenter
             'stale_terms', 'stale_policy' => 'balance.add.preset_stale',
             default => 'balance.usd.amount.unavailable',
         });
+    }
+
+    private function promptLookup(Customer $customer, CustomerUsdtTopUp $target): void
+    {
+        if ($this->railOf($target) === CustomerUsdtFundingRail::BinancePay) {
+            $this->session->promptBinanceOrderId($customer, (string) $target->id);
+        } else {
+            $this->session->promptHash($customer, (string) $target->id);
+        }
     }
 
     private function railOf(CustomerUsdtTopUp $target): ?CustomerUsdtFundingRail

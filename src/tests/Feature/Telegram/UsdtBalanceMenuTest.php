@@ -1237,7 +1237,7 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
     }
 
     #[DataProvider('startFundingRails')]
-    public function test_start_preserves_and_reopens_target_with_pending_hint_then_explicit_cancel_closes_it(string $rail): void
+    public function test_start_keeps_the_same_active_invoice_and_can_resume_verification_before_explicit_cancel(string $rail): void
     {
         $this->enableBinance();
         $root = $this->startRoot();
@@ -1248,8 +1248,25 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $this->sendText($hint);
         $this->assertSame($target->id, DB::table('customer_usdt_top_up_inbox')->value('top_up_id'));
 
+        $invoiceMessage = $root->fresh()->message_id;
+        $messageCount = $this->routineMessageCount(self::CHAT_ID);
+        app(TelegramUsdtFundingSession::class)->forget($this->customer);
         $this->sendText('/start');
-        $this->assertSame(TelegramNavigationScreen::Home, $root->fresh()->screen);
+        $this->sendText('/start@ShopBot');
+
+        $invoice = $this->lastCanonicalEdit(self::CHAT_ID);
+        $this->assertSame(TelegramNavigationScreen::UsdtPayment, $root->fresh()->screen);
+        $this->assertSame($invoiceMessage, $root->fresh()->message_id);
+        $this->assertSame($invoiceMessage, (int) $invoice['message_id']);
+        $this->assertSame($messageCount, $this->routineMessageCount(self::CHAT_ID));
+        Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/deleteMessage')
+            && (int) $request['message_id'] === $invoiceMessage);
+        $this->assertStringContainsString('Masih ada top-up terbuka.', $this->editCopy($invoice));
+        $this->assertStringContainsString($target->reference, $this->editCopy($invoice));
+        $this->assertContains('usdt:check:'.$target->id, $this->callbacks($invoice));
+        $this->assertContains(($rail === 'binance_pay' ? 'usdt:order:' : 'usdt:hash:').$target->id, $this->callbacks($invoice));
+        $this->assertContains('usdt:close:'.$target->id, $this->callbacks($invoice));
+        $this->assertTrue($target->expires_at->equalTo($target->fresh()->expires_at));
         $this->assertSame('reserved', DB::table('customer_usdt_funding_reservations')->value('state'));
         $this->assertSame(1, DB::table('customer_usdt_funding_reservations')->whereNull('resolved_at')->count());
         $this->assertSame(0, DB::table('customer_usdt_top_up_resolutions')->count());
@@ -1257,20 +1274,34 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         $this->assertSame($target->id, DB::table('customer_usdt_top_up_inbox')->value('top_up_id'));
         $this->assertNoMoney();
 
-        $this->tap('methods-again', 'balance:add', $root);
-        $this->tap('rail-again', 'balance:usd:'.$rail, $root);
-        $this->tap('five-again', $this->presetCallback($this->lastCanonicalEdit(self::CHAT_ID), '5 USD'), $root);
-        $copy = $this->editCopy($this->lastCanonicalEdit(self::CHAT_ID));
-        $this->assertStringContainsString('Kirim tepat: 1 USDT', $copy);
-        $this->assertStringNotContainsString('Kirim tepat: 5 USDT', $copy);
+        $nextHint = $rail === 'binance_pay' ? '445011487581044737' : '0x'.str_repeat('cd', 32);
+        $this->sendText($nextHint);
+        $this->assertSame(2, DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->count());
         $this->assertSame($target->id, CustomerUsdtTopUp::query()->sole()->id);
-        $this->assertSame(1, DB::table('customer_usdt_funding_reservations')->count());
-        $this->assertSame(0, DB::table('customer_usdt_top_up_resolutions')->count());
         $this->assertNoMoney();
 
         $this->tap('cancel-after-start', 'usdt:close:'.$target->id, $root);
         $this->assertSame('cancelled_by_customer', DB::table('customer_usdt_top_up_resolutions')->sole()->kind);
         $this->assertSame('released', DB::table('customer_usdt_funding_reservations')->value('state'));
+        $this->assertNoMoney();
+    }
+
+    public function test_start_at_payment_deadline_returns_home_without_cancelling_or_renewing_top_up(): void
+    {
+        $this->enableBinance();
+        $root = $this->startRoot();
+        $target = $this->openBinanceTarget($root, '1 USD');
+        $this->travelTo($target->expires_at);
+
+        $this->sendText('/start');
+
+        $this->assertSame(TelegramNavigationScreen::Home, $root->fresh()->screen);
+        $this->assertNull(app(TelegramUsdtFundingSession::class)->promptedTopUpId($this->customer));
+        $this->assertSame(0, DB::table('customer_usdt_top_up_resolutions')->count());
+        $this->assertTrue($target->expires_at->equalTo($target->fresh()->expires_at));
+        $this->travel(1)->second();
+        $this->artisan('usdt-funding:release-expired')->assertSuccessful();
+        $this->assertSame('expired_unpaid', DB::table('customer_usdt_top_up_resolutions')->where('top_up_id', $target->id)->sole()->kind);
         $this->assertNoMoney();
     }
 

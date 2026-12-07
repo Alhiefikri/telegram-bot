@@ -56,6 +56,7 @@ class TelegramMessageRouter
 
         $text = TelegramBroadcastCommand::normalize((string) (Arr::get($message, 'text') ?: Arr::get($message, 'caption', '')));
         $text = preg_replace('/^\\/payment(?:@[A-Za-z0-9_]+)?(?:\\s+|$)/u', '/payment ', $text) ?? $text;
+        $text = preg_replace('/\A\/start(?:@[A-Za-z0-9_]+)?(?:\s+|$)/u', '/start ', $text) ?? $text;
         $text = trim($text);
         $isPrivateChat = $this->chatPrivacy->isPrivate($chatType);
         if (preg_match('/\A\/paysupport(?:@[A-Za-z0-9_]+)?(?:\s|$)/D', $text) === 1) {
@@ -102,11 +103,16 @@ class TelegramMessageRouter
             return;
         }
 
+        $isStart = $text === '/start' || str_starts_with($text, '/start ');
+        if ($isStart && $isPrivateChat && $this->usdtFunding->resumeActiveInvoice($customer, $chatId)) {
+            return;
+        }
+
         if ($isPrivateChat && $text !== '' && str_starts_with($text, '/')) {
             $this->usdtFundingSession->forget($customer);
         }
 
-        if ($text === '/start' || str_starts_with($text, '/start ')) {
+        if ($isStart) {
             $this->session->forgetWithLock($customer);
             $this->catalogQueries->forget($customer);
             $this->startIntents->forget($customer);
