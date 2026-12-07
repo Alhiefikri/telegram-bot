@@ -211,8 +211,22 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertSame('🧾 Buka detail invoice', $fallback['reply_markup']['inline_keyboard'][0][0]['text']);
     }
 
-    public function test_unlimited_reseller_order_exposes_the_invoice_credentials_only_to_its_api_owner(): void
+    public static function resellerOwnerNoticePaths(): array
     {
+        return [
+            'paid card' => [false, false],
+            'standalone review card' => [true, false],
+            'edit unavailable' => [true, true],
+            'acknowledgement recovered after fulfillment' => [false, false, true],
+        ];
+    }
+
+    #[DataProvider('resellerOwnerNoticePaths')]
+    public function test_unlimited_reseller_order_updates_the_owner_notice_and_exposes_credentials_only_to_its_api_owner(
+        bool $standalone,
+        bool $editUnavailable,
+        bool $lateAcknowledgement = false,
+    ): void {
         config(['app.url' => 'https://shop.example.com']);
         [$order, , $principal] = $this->purchase('api', unlimited: true);
         $review = ManualFulfillmentReview::query()->where('order_id', $order->id)->sole();
@@ -222,8 +236,26 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertFalse($orders->detail($principal, $order->id)['data']['delivery']['available']);
         $this->assertSame('not_ready', $orders->delivery($principal, $order->id)['data']['state']);
 
-        Http::fake(fn () => Http::response(['ok' => true, 'result' => ['message_id' => 123]]));
-        app(TelegramAdminPaidOrderNotifier::class)->sendEffect($order, '999123', reviewNotice: true);
+        Http::fake(function ($request) use ($editUnavailable) {
+            if ($editUnavailable && str_ends_with($request->url(), '/editMessageText')) {
+                return Http::response(['ok' => false, 'error_code' => 400, 'description' => 'Bad Request: message to edit not found'], 400);
+            }
+
+            return Http::response(['ok' => true, 'result' => [
+                'message_id' => $editUnavailable && str_contains((string) ($request['text'] ?? ''), 'Hasil order') ? 124 : 123,
+            ]]);
+        });
+        $paid = TelegramOutboundEffect::where('source_id', $order->id)
+            ->where('effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)->sole();
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        if ($standalone) {
+            $paid->delete();
+            $original = TelegramOutboundEffect::where('source_id', $review->id)
+                ->where('effect_type', TelegramOutboundEffectType::AdminOrderReviewNotification->value)->sole();
+        } else {
+            $original = $paid;
+        }
+        $pipeline->deliver($original);
         $notice = Http::recorded()->sole()[0];
         $this->assertStringContainsString('Pesanan reseller perlu diisi', $notice['text']);
         $this->assertStringContainsString('reseller dapat mengambilnya lewat API', $notice['text']);
@@ -234,11 +266,42 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
             'style' => 'primary',
         ], $notice['reply_markup']['inline_keyboard'][0][0]);
 
+        if ($lateAcknowledgement) {
+            $original->update(['state' => TelegramOutboundEffectState::Sending, 'telegram_message_id' => null]);
+        }
+
         $secret = 'fixture-redeem-code';
         $this->actingAs(User::factory()->create(['role' => UserRole::Owner]))
             ->post(route('admin.manual-fulfillment-reviews.credentials', $review), [
                 'items' => [$order->orderItems()->sole()->id => ['format' => 'legacy', 'credentials' => $secret]],
             ])->assertSessionHasNoErrors();
+
+        if ($lateAcknowledgement) {
+            $original->update(['state' => TelegramOutboundEffectState::Sent, 'telegram_message_id' => '123']);
+            $this->artisan('telegram:recover-outbound')->assertSuccessful();
+        }
+
+        $result = TelegramOutboundEffect::where('supersedes_effect_id', $original->id)->sole();
+        $pipeline->deliver($result);
+        $pipeline->deliver($result->fresh());
+        $this->assertSame(0, $pipeline->recoverPaidOutcomeUpdates());
+        Http::assertSentCount($editUnavailable ? 4 : 2);
+        $edit = Http::recorded()[1][0];
+        $this->assertStringEndsWith('/editMessageText', $edit->url());
+        $this->assertSame('999123', (string) $edit['chat_id']);
+        $this->assertSame(123, $edit['message_id']);
+        $this->assertStringContainsString('Hasil order', $edit['text']);
+        $this->assertStringContainsString('Status order: completed', $edit['text']);
+        $this->assertStringContainsString('hasil tersedia melalui API', $edit['text']);
+        $this->assertStringContainsString($order->invoice_number, $edit['text']);
+        $this->assertStringNotContainsString('Isi akun pesanan', json_encode($edit->data(), JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString($secret, json_encode($edit->data(), JSON_THROW_ON_ERROR));
+        if ($editUnavailable) {
+            $this->assertStringEndsWith('/sendMessage', Http::recorded()[2][0]->url());
+            $this->assertSame($edit['text'], Http::recorded()[2][0]['text']);
+            $this->assertStringEndsWith('/deleteMessage', Http::recorded()[3][0]->url());
+            $this->assertSame('123', (string) Http::recorded()[3][0]['message_id']);
+        }
 
         $this->assertTrue($orders->detail($principal, $order->id)['data']['delivery']['available']);
         $delivery = $orders->delivery($principal, $order->id)['data'];

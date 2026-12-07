@@ -253,9 +253,12 @@ existing workflows. Tests: `ManualFulfillmentCommandTest` and
 Fulfillment reviews on the paid Payment share the paid admin notice across
 checkout channels. The paid effect records the exact review it covers. If
 review opens after the paid card is acknowledged, edit the acknowledged card;
-if it was never delivered, the review effect can send its own card. After acknowledged
-completion, outbound recovery can delete superseded notices for local and
-unlimited reviews. Telegram may refuse to delete old messages.
+if it was never delivered, the review effect can send its own card. After manual
+completion of a Customer API order, the Owner card changes to the outcome without
+waiting for a channel post or exposing credentials. If Telegram refuses the edit,
+the bot sends the outcome and attempts to delete the old card after acknowledgement.
+Outbound recovery handles missed updates and cleanup; Telegram may refuse to delete
+old messages.
 
 An unlimited order item reserves available local credentials at checkout and
 records only the shortage as deferred. On normal payment confirmation, the

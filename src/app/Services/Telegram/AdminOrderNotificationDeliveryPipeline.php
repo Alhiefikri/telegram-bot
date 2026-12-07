@@ -105,6 +105,7 @@ final class AdminOrderNotificationDeliveryPipeline
                     outcome: $claimed->outcome_metadata['paid_outcome'] ?? null,
                     reviewId: $claimed->outcome_metadata['covered_review_id'] ?? null,
                     fixedReview: true,
+                    replaceMessageId: $this->resellerResultMessageId($claimed),
                 ),
                 TelegramOutboundEffectType::AdminOrderReviewNotification->value => $this->adminPaidOrderNotifier->sendEffect(
                     $order,
@@ -236,7 +237,13 @@ final class AdminOrderNotificationDeliveryPipeline
                 return true;
             }
             $reader = app(AdminPaidOrderOutcome::class);
-            $outcome = $reader->applies($order) ? $reader->read($order) : null;
+            $resellerResult = $locked->outcome_metadata['reseller_fulfillment_result'] ?? false;
+            if ($resellerResult && ! $this->resellerFulfillmentCompleted($order)) {
+                return false;
+            }
+            $outcome = $resellerResult
+                ? ['ready' => true, 'resolved' => true, 'action' => 'Order selesai. Reseller dapat mengambil akun atau kode lewat API.']
+                : ($reader->applies($order) ? $reader->read($order) : null);
             if ($outcome !== null && (! $outcome['ready'] || ($locked->supersedes_effect_id !== null && ! $outcome['resolved']))) {
                 return false;
             }
@@ -246,12 +253,13 @@ final class AdminOrderNotificationDeliveryPipeline
                     'paid_notice_prepared' => true,
                     'covered_review_id' => $review === null ? null : (string) $review->getKey(),
                     ...($outcome === null ? [] : ['paid_outcome' => $outcome]),
-                    'clean_up_local_review' => ($outcome['resolved'] ?? false) && $order->order_status === OrderStatus::Completed
-                        && ManualFulfillmentReview::query()->where('order_id', $order->id)
-                            ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
-                            ->where(fn ($review) => $review->where('reason', ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)
-                                ->orWhereHas('order.orderItems', fn ($item) => $item->where('manual_unlimited', true)))
-                            ->where('state', ManualFulfillmentReview::STATE_FULFILLED)->exists(),
+                    'clean_up_local_review' => $resellerResult
+                        || (($outcome['resolved'] ?? false) && $order->order_status === OrderStatus::Completed
+                            && ManualFulfillmentReview::query()->where('order_id', $order->id)
+                                ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
+                                ->where(fn ($review) => $review->where('reason', ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)
+                                    ->orWhereHas('order.orderItems', fn ($item) => $item->where('manual_unlimited', true)))
+                                ->where('state', ManualFulfillmentReview::STATE_FULFILLED)->exists()),
                 ]);
                 $locked->save();
             }
@@ -380,7 +388,69 @@ final class AdminOrderNotificationDeliveryPipeline
             $count++;
         }
 
+        return $count + $this->recoverResellerFulfillmentResults($chunk, $orderId);
+    }
+
+    private function recoverResellerFulfillmentResults(int $chunk, ?string $orderId): int
+    {
+        $effects = app(TelegramOutboundRecoveryPage::class)->load(
+            'reseller_fulfillment_results',
+            TelegramOutboundEffect::query()
+                ->select('telegram_outbound_effects.*', 'reviews.order_id as reviewed_order_id')
+                ->join('manual_fulfillment_reviews as reviews', function ($join): void {
+                    $join->where(fn ($paid) => $paid->where('effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)
+                        ->whereRaw("telegram_outbound_effects.outcome_metadata->>'covered_review_id' = CAST(reviews.id AS TEXT)"))
+                        ->orWhere(fn ($review) => $review->where('effect_type', TelegramOutboundEffectType::AdminOrderReviewNotification->value)
+                            ->whereRaw('telegram_outbound_effects.source_id = CAST(reviews.id AS TEXT)'));
+                })
+                ->join('orders', 'orders.id', '=', 'reviews.order_id')
+                ->whereNotNull('orders.api_order_claim_id')
+                ->where('orders.order_status', OrderStatus::Completed)
+                ->when($orderId !== null, fn ($query) => $query->where('reviews.order_id', $orderId))
+                ->where('reviews.state', ManualFulfillmentReview::STATE_FULFILLED)
+                ->whereIn('reviews.reason', [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, ...ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS])
+                ->where('telegram_outbound_effects.state', TelegramOutboundEffectState::Sent)
+                ->whereNotNull('telegram_outbound_effects.telegram_message_id')
+                ->whereNotExists(function ($updates): void {
+                    $updates->selectRaw('1')->from('telegram_outbound_effects as updates')
+                        ->whereRaw('updates.source_id = CAST(reviews.order_id AS TEXT)')
+                        ->whereColumn('updates.telegram_chat_id', 'telegram_outbound_effects.telegram_chat_id')
+                        ->where('updates.outcome_metadata->reseller_fulfillment_result', true);
+                }),
+            max(1, $chunk),
+        );
+
+        $count = 0;
+        foreach ($effects as $effect) {
+            $order = Order::find($effect->reviewed_order_id);
+            if ($order === null || ! $this->resellerFulfillmentCompleted($order)) {
+                continue;
+            }
+            $result = app(TelegramOutboundEffectService::class)->recordResellerFulfillmentResult($effect, $order->id);
+            if ($result->wasRecentlyCreated) {
+                app(TelegramOutboundEffectDispatcher::class)->dispatch($result);
+                $count++;
+            }
+        }
+
         return $count;
+    }
+
+    private function resellerFulfillmentCompleted(Order $order): bool
+    {
+        return $order->order_status === OrderStatus::Completed
+            && app(SalesProofEligibility::class)->rejectionReason($order) === null;
+    }
+
+    private function resellerResultMessageId(TelegramOutboundEffect $result): ?int
+    {
+        if (! ($result->outcome_metadata['reseller_fulfillment_result'] ?? false)) {
+            return null;
+        }
+
+        $id = TelegramOutboundEffect::query()->whereKey($result->supersedes_effect_id)->value('telegram_message_id');
+
+        return $this->responseValidator->isValidMessageId((string) $id) ? (int) $id : null;
     }
 
     public function recoverLocalReviewCleanup(int $chunk): int
@@ -410,7 +480,12 @@ final class AdminOrderNotificationDeliveryPipeline
                 ->whereNotNull('telegram_message_id')->where('telegram_message_id', '!=', $result->telegram_message_id)
                 ->where(fn ($query) => $query->whereKey($result->supersedes_effect_id)
                     ->orWhere(fn ($reviews) => $reviews->where('effect_type', TelegramOutboundEffectType::AdminOrderReviewNotification->value)
-                        ->where('source_type', ManualFulfillmentReview::class)->whereIn('source_id', $reviewIds)))
+                        ->where('source_type', ManualFulfillmentReview::class)->whereIn('source_id', $reviewIds))
+                    ->when($result->outcome_metadata['reseller_fulfillment_result'] ?? false,
+                        fn ($query) => $query->orWhere(fn ($paid) => $paid
+                            ->where('effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)
+                            ->where('source_type', Order::class)->where('source_id', $result->source_id)
+                            ->whereIn('outcome_metadata->covered_review_id', $reviewIds))))
                 ->get();
             foreach ($notices->unique('telegram_message_id') as $notice) {
                 if (! $this->responseValidator->isValidMessageId((string) $notice->telegram_message_id)) {

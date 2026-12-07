@@ -1024,16 +1024,30 @@ class TelegramOutboundEffectService
             || ! in_array($notice->state, [TelegramOutboundEffectState::Sent, TelegramOutboundEffectState::Unknown, TelegramOutboundEffectState::ManualReview], true)) {
             throw new InvalidArgumentException('An outcome update requires an unresolved admin Order notice.');
         }
-        $key = $notice->effect_key.':result';
 
+        return $this->recordAdminOrderResult($notice, $notice->source_id, $notice->effect_key.':result');
+    }
+
+    public function recordResellerFulfillmentResult(TelegramOutboundEffect $notice, string $orderId): TelegramOutboundEffect
+    {
+        return $this->recordAdminOrderResult(
+            $notice,
+            $orderId,
+            'order:'.$orderId.':reseller-fulfillment:'.$notice->telegram_chat_id,
+            ['reseller_fulfillment_result' => true],
+        );
+    }
+
+    private function recordAdminOrderResult(TelegramOutboundEffect $notice, string $orderId, string $key, array $metadata = []): TelegramOutboundEffect
+    {
         return TelegramOutboundEffect::query()->firstOrCreate(['effect_key' => $key], [
             'effect_group_key' => $key, 'sequence' => 1, 'supersedes_effect_id' => $notice->id,
-            'effect_type' => self::TYPE_ADMIN_PAID, 'source_type' => Order::class, 'source_id' => $notice->source_id,
+            'effect_type' => self::TYPE_ADMIN_PAID, 'source_type' => Order::class, 'source_id' => $orderId,
             'target_type' => 'admin', 'telegram_chat_id' => $notice->telegram_chat_id,
             'queue' => 'notifications', 'telegram_method' => 'sendMessage', 'locale' => 'id',
-            'template_version' => $notice->template_version,
+            'template_version' => $metadata === [] ? $notice->template_version : self::TEMPLATE_ADMIN_ORDER_PAID,
             'state' => TelegramOutboundEffectState::Pending->value, 'attempts' => 0, 'next_attempt_at' => now(),
-            'outcome_metadata' => ['delivery_context' => 'order_lifecycle'],
+            'outcome_metadata' => ['delivery_context' => 'order_lifecycle', ...$metadata],
         ]);
     }
 
