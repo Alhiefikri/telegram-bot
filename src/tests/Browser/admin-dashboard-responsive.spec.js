@@ -523,6 +523,38 @@ test("finance hub and combined customer balances stay compact", async ({
       path: testInfo.outputPath(`balances-${width}.png`),
     });
   }
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${baseUrl}/admin/store-balance/adjustments`);
+    const monitoring = page.getByRole("region", {
+      name: "Pemantauan Store Balance",
+    });
+    const idr = monitoring
+      .locator("article")
+      .filter({ hasText: "Browser IDR" });
+    const usdt = monitoring
+      .locator("article")
+      .filter({ hasText: "Browser USDT" });
+    await expect(idr).toContainText("Rp 70.000");
+    await expect(idr).toContainText("0 USDT");
+    await expect(usdt).toContainText("Rp 0");
+    await expect(usdt).toContainText("2.5 USDT");
+    const idrLabel = await usdt.getByText("IDR", { exact: true }).boundingBox();
+    const usdtLabel = await usdt
+      .getByText("USDT", { exact: true })
+      .boundingBox();
+    expect(idrLabel.y).toBe(usdtLabel.y);
+    expect(idrLabel.x).toBeLessThan(usdtLabel.x);
+    await expect(monitoring).not.toContainText("Browser Zero");
+    await expectNoDocumentOverflow(page);
+    await monitoring.screenshot({
+      path: testInfo.outputPath(`balance-monitoring-${width}.png`),
+    });
+    await usdt
+      .getByRole("link", { name: /Lihat saldo Browser USDT/ })
+      .press("Enter");
+    await expect(page).toHaveURL(/telegram_id=880002/);
+  }
 });
 
 test("asset isolation: Storefront 404 retains its Storefront entry and theme", async ({

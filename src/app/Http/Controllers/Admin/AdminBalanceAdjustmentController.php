@@ -9,7 +9,6 @@ use App\Exceptions\UsdtBalanceProjectionMismatchException;
 use App\Http\Controllers\Controller;
 use App\Models\BalanceAdjustmentRequest as BalanceAdjustmentPreview;
 use App\Models\Customer;
-use App\Models\CustomerBalanceAccount;
 use App\Models\User;
 use App\Services\Admin\BalanceAdjustmentDashboardReadiness;
 use App\Services\StoreBalance\BalanceAdjustmentService;
@@ -70,28 +69,37 @@ final class AdminBalanceAdjustmentController extends Controller
             : $ledger->snapshot($previewCustomer));
 
         $previewUnavailable = $previewId !== null && $preview === null;
-        $positiveBalances = CustomerBalanceAccount::query()
-            ->select(['id', 'customer_id', 'balance'])
-            ->with('customer:id,telegram_id,username,first_name')
+        $positiveBalances = Customer::query()
+            ->leftJoin('customer_balance_accounts as idr', 'idr.customer_id', '=', 'customers.id')
+            ->leftJoin('customer_usdt_balance_accounts as usdt', 'usdt.customer_id', '=', 'customers.id')
             ->where(function ($query): void {
-                $query->where('balance', '>', 0)->orWhereExists(function ($latest): void {
-                    $latest->selectRaw('1')
-                        ->from('store_balance_entries as latest_entries')
-                        ->whereColumn('latest_entries.customer_balance_account_id', 'customer_balance_accounts.id')
-                        ->whereRaw('latest_entries.id = (SELECT MAX(balance_entries.id) FROM store_balance_entries AS balance_entries WHERE balance_entries.customer_balance_account_id = customer_balance_accounts.id)')
-                        ->where('latest_entries.balance_after', '>', 0);
-                });
+                $query->where('idr.balance', '>', 0)
+                    ->orWhere('usdt.balance_micro', '>', 0)
+                    ->orWhere(function ($latest): void {
+                        $latest->from('store_balance_entries')
+                            ->select('balance_after')
+                            ->whereColumn('customer_balance_account_id', 'idr.id')
+                            ->orderByDesc('id')
+                            ->limit(1);
+                    }, '>', 0)
+                    ->orWhere(function ($latest): void {
+                        $latest->from('customer_usdt_balance_entries')
+                            ->select('balance_after_micro')
+                            ->whereColumn('customer_usdt_balance_account_id', 'usdt.id')
+                            ->orderByDesc('id')
+                            ->limit(1);
+                    }, '>', 0);
             })
-            ->orderByDesc('balance')
-            ->orderBy('customer_id')
-            ->paginate(self::BALANCE_PAGE_SIZE, ['id', 'customer_id', 'balance'], 'balances_page')
-            ->withQueryString();
-        $positiveBalances->setCollection($positiveBalances->getCollection()->map(
-            fn (CustomerBalanceAccount $account): array => [
-                'customer' => $account->customer,
-                'snapshot' => $ledger->snapshot($account->customer),
-            ],
-        ));
+            ->orderByRaw('COALESCE(idr.balance, 0) DESC')
+            ->orderByRaw('COALESCE(usdt.balance_micro, 0) DESC')
+            ->orderBy('customers.id')
+            ->paginate(self::BALANCE_PAGE_SIZE, ['customers.id', 'customers.telegram_id', 'customers.username', 'customers.first_name'], 'balances_page')
+            ->withQueryString()
+            ->through(fn (Customer $listedCustomer): array => [
+                'customer' => $listedCustomer,
+                'idr' => $customer?->id === $listedCustomer->id ? $customerBalance : $ledger->snapshot($listedCustomer),
+                'usdt' => $customer?->id === $listedCustomer->id ? $customerUsdtBalance : $usdtLedger->snapshot($listedCustomer),
+            ]);
 
         $history = $customer === null
             ? null

@@ -280,38 +280,42 @@
             </x-admin-dashboard.card>
         @endif
 
-        <x-admin-dashboard.card as="section" padding="compact" shadow="sm" aria-label="Customer dengan saldo Rupiah positif">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <p class="text-xs font-medium text-admin-muted">Pemantauan Store Balance</p>
-                    <h2 class="mt-1 text-lg font-semibold text-admin-ink">Customer dengan saldo Rupiah positif</h2>
-                </div>
-                <x-admin-dashboard.badge tone="emerald" dot>IDR</x-admin-dashboard.badge>
-            </div>
-            <p class="mt-2 text-xs font-medium leading-5 text-admin-muted">Daftar menampilkan account yang memiliki saldo tersedia di atas nol. Account bernilai nol tetap tersimpan untuk menjaga riwayat ledger.</p>
+        <x-admin-dashboard.card as="section" padding="compact" shadow="sm" aria-label="Pemantauan Store Balance">
+            <h2 class="text-lg font-semibold text-admin-ink">Pemantauan Store Balance</h2>
+            <p class="mt-2 text-xs font-medium leading-5 text-admin-muted">Customer muncul jika saldo IDR atau USDT di atas nol. Jika saldo tidak cocok dengan ledger, nominal diganti dengan status rekonsiliasi.</p>
             <div class="mt-4 space-y-2">
                 @forelse ($positiveBalances as $balanceItem)
                     @php($accountCustomer = $balanceItem['customer'])
-                    @php($balanceSnapshot = $balanceItem['snapshot'])
-                    @if ($accountCustomer && $accountCustomer->telegram_id !== null)
-                        <a href="{{ route('admin.store-balance.adjustments.index', ['telegram_id' => (string) $accountCustomer->telegram_id]) }}" class="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-lg border border-admin-line bg-admin-surface-muted p-3 transition-colors hover:border-admin-accent focus:outline-none focus:ring-2 focus:ring-admin-focus focus:ring-offset-2 focus:ring-offset-admin-paper" aria-label="Lihat saldo {{ $accountCustomer->first_name ?: 'Customer' }}">
-                            <span class="min-w-0">
-                                <span class="block break-words font-semibold text-admin-ink">{{ $accountCustomer->first_name ?: 'Customer Telegram' }} {{ $accountCustomer->username ? '· @'.$accountCustomer->username : '' }}</span>
-                                <span class="mt-1 block break-all font-mono text-xs font-medium text-admin-muted">{{ (string) $accountCustomer->telegram_id }}</span>
-                            </span>
-                            <span class="text-sm font-semibold text-admin-ink">{{ $balanceSnapshot->isAvailable() ? 'Rp '.number_format($balanceSnapshot->balance(), 0, ',', '.') : 'Perlu rekonsiliasi' }}</span>
-                        </a>
-                    @elseif ($accountCustomer)
-                        <div class="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-lg border border-admin-line bg-admin-surface-muted p-3">
-                            <span class="min-w-0">
-                                <span class="block break-words font-semibold text-admin-ink">{{ $accountCustomer->first_name ?: 'Customer Web Storefront' }}</span>
-                                <span class="mt-1 block text-xs font-medium text-admin-muted">Customer ini belum memiliki Telegram ID.</span>
-                            </span>
-                            <span class="text-sm font-semibold text-admin-ink">{{ $balanceSnapshot->isAvailable() ? 'Rp '.number_format($balanceSnapshot->balance(), 0, ',', '.') : 'Perlu rekonsiliasi' }}</span>
-                        </div>
-                    @endif
+                    @php($idr = $balanceItem['idr'])
+                    @php($usdt = $balanceItem['usdt'])
+                    <article class="grid gap-2 rounded-lg border border-admin-line bg-admin-surface-muted p-3 sm:grid-cols-2 sm:items-center sm:gap-4">
+                        @if ($accountCustomer->telegram_id !== null)
+                            <a href="{{ route('admin.store-balance.adjustments.index', ['telegram_id' => (string) $accountCustomer->telegram_id]) }}" class="flex min-h-11 min-w-0 flex-col justify-center rounded-sm hover:underline focus:outline-none focus:ring-2 focus:ring-admin-focus focus:ring-offset-2 focus:ring-offset-admin-paper" aria-label="Lihat saldo {{ $accountCustomer->first_name ?: 'Customer Telegram' }}, Telegram ID {{ $accountCustomer->telegram_id }}">
+                                <span class="break-words font-semibold text-admin-ink">{{ $accountCustomer->first_name ?: 'Customer Telegram' }} {{ $accountCustomer->username ? '· @'.$accountCustomer->username : '' }}</span>
+                                <span class="mt-1 break-all font-mono text-xs font-medium text-admin-muted">{{ $accountCustomer->telegram_id }}</span>
+                            </a>
+                        @else
+                            <div class="min-w-0">
+                                <p class="break-words font-semibold text-admin-ink">{{ $accountCustomer->first_name ?: 'Customer Web Storefront' }}</p>
+                                <p class="mt-1 text-xs font-medium text-admin-muted">Belum memiliki Telegram ID.</p>
+                            </div>
+                        @endif
+                        <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm tabular-nums">
+                            <div class="min-w-0">
+                                <dt class="text-xs font-medium text-admin-muted">IDR</dt>
+                                <dd class="mt-1 break-words font-semibold text-admin-ink">{{ $idr->isAvailable() ? 'Rp '.number_format($idr->balance(), 0, ',', '.') : 'Perlu rekonsiliasi' }}</dd>
+                            </div>
+                            <div class="min-w-0">
+                                <dt class="text-xs font-medium text-admin-muted">USDT</dt>
+                                <dd class="mt-1 break-words font-semibold text-admin-ink">{{ $usdt->isAvailable() ? \App\Services\UsdtBalance\UsdtMicroAmount::formatUnits($usdt->balanceMicro()).' USDT' : 'Perlu rekonsiliasi' }}</dd>
+                                @if ($usdt->isFrozen())
+                                    <dd class="mt-1 text-xs font-medium text-admin-muted">Dibekukan</dd>
+                                @endif
+                            </div>
+                        </dl>
+                    </article>
                 @empty
-                    <x-admin-dashboard.empty-state title="Belum ada Customer dengan saldo Rupiah positif." />
+                    <x-admin-dashboard.empty-state title="Belum ada Customer dengan saldo IDR atau USDT di atas nol." />
                 @endforelse
             </div>
             @if ($positiveBalances->hasPages())

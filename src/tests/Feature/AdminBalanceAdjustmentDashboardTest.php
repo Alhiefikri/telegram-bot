@@ -47,6 +47,7 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
             ->assertSee('9007199254740993')
             ->assertSee('@current_name')
             ->assertSee('Exact Match')
+            ->assertSee('Belum ada Customer dengan saldo IDR atau USDT di atas nol.')
             ->assertSee('name="_token"', false);
 
         $this->actingAs($owner)
@@ -500,7 +501,7 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
         $this->assertSame(0, (int) CustomerBalanceAccount::query()->where('customer_id', $customer->id)->value('balance'));
     }
 
-    public function test_balance_tracking_only_lists_positive_idr_projections_and_is_paginated(): void
+    public function test_balance_tracking_paginates_customers_with_positive_balances(): void
     {
         Queue::fake();
         config(['services.telegram.admin_telegram_chat_id' => '998877']);
@@ -531,9 +532,53 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
 
         $response = $this->actingAs($owner)->get(route('admin.store-balance.adjustments.index'))->assertOk();
         $this->assertSame(20, substr_count($response->getContent(), 'aria-label="Lihat saldo'));
-        $response->assertSee('Customer dengan saldo Rupiah positif')
+        $response->assertSee('Pemantauan Store Balance')
             ->assertSee('balances_page=2')
             ->assertDontSee((string) $customers[21]->telegram_id);
+
+        $this->actingAs($owner)->get(route('admin.store-balance.adjustments.index', ['balances_page' => 2]))
+            ->assertOk()
+            ->assertSee((string) $customers[20]->telegram_id)
+            ->assertDontSee((string) $customers[21]->telegram_id);
+    }
+
+    public function test_balance_tracking_shows_both_currencies_once_and_flags_frozen_or_unverified_usdt(): void
+    {
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $both = Customer::factory()->create(['first_name' => 'Customer Dua Mata Uang']);
+        $usdtOnly = Customer::factory()->create(['first_name' => 'Customer USDT Saja', 'telegram_id' => null]);
+        $drifted = Customer::factory()->create(['first_name' => 'Customer Saldo Tidak Cocok']);
+
+        app(StoreBalanceLedger::class)->creditTopUp($both, 32100, 'directory-both-idr', 'directory-both-idr');
+        foreach ([[$both, 1250001, 1250001, null], [$usdtOnly, 2, 2, 'funding_review'], [$drifted, 0, 7654321, null]] as [$customer, $balance, $latest, $frozen]) {
+            $accountId = DB::table('customer_usdt_balance_accounts')->insertGetId([
+                'customer_id' => $customer->id,
+                'balance_micro' => $balance,
+                'version' => 1,
+                'frozen_reason' => $frozen,
+            ]);
+            DB::table('customer_usdt_balance_entries')->insert([
+                'customer_usdt_balance_account_id' => $accountId,
+                'account_sequence' => 1,
+                'kind' => 'funding_credit',
+                'amount_micro' => $latest,
+                'balance_after_micro' => $latest,
+                'source_type' => 'directory_test',
+                'source_id' => (string) $customer->id,
+                'idempotency_key' => 'directory-usdt',
+                'request_fingerprint' => hash('sha256', (string) $customer->id),
+                'created_at' => now(),
+            ]);
+        }
+
+        $response = $this->actingAs($owner)->get(route('admin.store-balance.adjustments.index'))
+            ->assertOk()
+            ->assertSeeInOrder(['Customer Dua Mata Uang', 'Rp 32.100', '1.250001 USDT'])
+            ->assertSeeInOrder(['Customer USDT Saja', 'Belum memiliki Telegram ID.', 'Rp 0', '0.000002 USDT', 'Dibekukan'])
+            ->assertSeeInOrder(['Customer Saldo Tidak Cocok', 'Perlu rekonsiliasi'])
+            ->assertDontSee('7.654321 USDT');
+
+        $this->assertSame(1, substr_count($response->getContent(), 'Lihat saldo Customer Dua Mata Uang'));
     }
 
     public function test_projection_drift_hides_amounts_and_holds_an_open_confirmation(): void
