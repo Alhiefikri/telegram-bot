@@ -239,7 +239,7 @@
   "balance.usdt.notice.hash_stale": "This button is from an old message. Choose the BEP20 invoice you paid below, then tap Send TXID / BscScan link.",
   "balance.usdt.notice.hash_session_expired": "The TXID input session is inactive or expired. Select the correct USDT BEP20 top-up below, tap Send TXID / BscScan link, then send the TXID again. The TXID has not been recorded.",
   "balance.usdt.notice.order_session_expired": "The Binance Order ID input session is inactive or expired. Select the correct Binance Pay top-up below, tap Send Binance Order ID, then send the ID again. The ID has not been recorded. If the top-up is not in history, contact Support with your payment proof.",
-  "balance.usdt.notice.order_prompt": "Send the Binance Order ID as a lookup hint. Payment is not credited by the ID alone.",
+  "balance.usdt.notice.order_prompt": "Open Binance → Pay → Transaction history and select this payment. Copy its Order ID (not your Pay ID) and send it in this chat.",
   "balance.usdt.notice.order_invalid": "Invalid Binance Order ID. Send the Order ID exactly as shown in Binance Pay history.",
   "balance.usdt.notice.order_recorded": "Order ID received as a lookup hint. Verification runs automatically; the balance changes only after verified evidence.",
   "balance.usdt.notice.hash_invalid": "Invalid format. Send the 66-character BSC transaction hash or a BscScan transaction link.",

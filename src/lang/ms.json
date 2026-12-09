@@ -239,7 +239,7 @@
   "balance.usdt.notice.hash_stale": "Butang ini daripada mesej lama. Pilih invois BEP20 yang anda bayar di bawah, kemudian tekan Hantar TXID / pautan BscScan.",
   "balance.usdt.notice.hash_session_expired": "Sesi input TXID tidak aktif atau telah tamat. Pilih tambah nilai USDT BEP20 yang betul di bawah, tekan Hantar TXID / pautan BscScan, kemudian hantar TXID semula. TXID belum direkodkan.",
   "balance.usdt.notice.order_session_expired": "Sesi input Binance Order ID tidak aktif atau telah tamat. Pilih tambah nilai Binance Pay yang betul di bawah, tekan Hantar Binance Order ID, kemudian hantar ID semula. ID belum direkodkan. Jika tambah nilai tiada dalam sejarah, hubungi Bantuan dengan bukti bayaran.",
-  "balance.usdt.notice.order_prompt": "Hantar Binance Order ID sebagai petunjuk semakan. ID sahaja tidak mengkreditkan baki.",
+  "balance.usdt.notice.order_prompt": "Buka Binance → Pay → Sejarah transaksi, kemudian pilih bayaran ini. Salin ID Pesanan (bukan Pay ID) dan hantar dalam chat ini.",
   "balance.usdt.notice.order_invalid": "Binance Order ID tidak sah. Hantar Order ID tepat seperti dalam sejarah Binance Pay.",
   "balance.usdt.notice.order_recorded": "Order ID diterima sebagai petunjuk. Semakan berjalan automatik; baki hanya berubah selepas bukti disahkan.",
   "balance.usdt.notice.hash_invalid": "Format tidak sah. Hantar hash transaksi BSC 66 aksara atau pautan transaksi BscScan.",

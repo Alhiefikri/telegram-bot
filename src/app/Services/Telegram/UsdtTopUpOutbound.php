@@ -24,6 +24,7 @@ final class UsdtTopUpOutbound
         private readonly TelegramOutboundResponseValidator $responses,
         private readonly TelegramBalanceReceiptDeliveryPause $deliveryPause,
         private readonly BalanceOperationEventRecorder $metrics,
+        private readonly TelegramUsdtProofPrompt $proofPrompt,
     ) {}
 
     public function recordReceipt(CustomerUsdtTopUp $target, CustomerUsdtBalanceEntry $entry, bool $late): TelegramOutboundEffect
@@ -82,6 +83,12 @@ final class UsdtTopUpOutbound
                 $this->ledger->finalizeFailed((string) $claimed->id, $claimed->claim_token, $error, $this->ledger->retryAfterSeconds($error));
                 $this->metrics->record(BalanceOperationMetric::OutboundDeliveryOutcome, 'failed');
             }
+
+            return;
+        }
+
+        if ($claimed->effect_type === TelegramOutboundEffectType::UsdtTopUpReceipt->value && $claimed->target_type === 'customer') {
+            $this->proofPrompt->clear((string) $claimed->telegram_chat_id, (string) $claimed->source_id);
         }
     }
 }

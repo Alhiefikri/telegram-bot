@@ -11,13 +11,16 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Product;
 use App\Models\ProductStockItem;
 use App\Models\TelegramNavigationRoot;
+use App\Models\TelegramOutboundEffect;
 use App\Models\User;
 use App\Services\Bsc\BscVerificationRpcClientInterface;
 use App\Services\CustomerApi\CustomerApiCredentials;
 use App\Services\Telegram\TelegramUsdtFundingActions;
+use App\Services\Telegram\UsdtTopUpOutbound;
 use App\Services\UsdtFunding\SharedTopUpReceiverRegistry;
 use Illuminate\Cache\RedisStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -54,9 +57,15 @@ final class UsdtTopUpApiWalletTest extends TelegramBotTestSupport
             'services.binance.history_cache_seconds' => 0,
         ]);
         $binanceHistory = [];
-        $this->fakeTelegramHttp(['*sapi/v1/pay/transactions*' => function () use (&$binanceHistory) {
-            return Http::response(['code' => '000000', 'success' => true, 'data' => $binanceHistory]);
-        }]);
+        $nextMessageId = 123456;
+        $this->fakeTelegramHttp([
+            '*sapi/v1/pay/transactions*' => function () use (&$binanceHistory) {
+                return Http::response(['code' => '000000', 'success' => true, 'data' => $binanceHistory]);
+            },
+            'https://api.telegram.org/*/sendMessage' => function () use (&$nextMessageId) {
+                return Http::response(['ok' => true, 'result' => ['message_id' => ++$nextMessageId]]);
+            },
+        ]);
         Queue::fake([SendUsdtTopUpReceipt::class]);
         $rpc = new BscUsdtRailRpcFixture;
         $this->app->instance(BscVerificationRpcClientInterface::class, $rpc);
@@ -87,9 +96,16 @@ final class UsdtTopUpApiWalletTest extends TelegramBotTestSupport
         $rpc->finalized = 99;
         $callback = ($isBinance ? 'usdt:order:' : 'usdt:hash:').$target->id;
         $this->postTelegramWebhook($this->callbackUpdate(1002, 'proof', $callback, ['id' => self::BUYER], self::BUYER, 'private', $root->message_id))->assertOk();
+        $prompt = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage'))->last();
+        $this->assertStringContainsString($isBinance ? 'Salin Order ID' : 'Salin TXID', $prompt[0]['text']);
+        $promptId = (int) $prompt[1]->json('result.message_id');
         $this->postTelegramWebhook($this->messageUpdate(1003, $hint, [], self::BUYER))->assertOk();
         $this->assertDatabaseHas('customer_usdt_top_up_inbox', ['top_up_id' => $target->id, 'state' => 'pending']);
         $this->get('/api/v1/balance', $headers)->assertOk()->assertJsonPath('data.wallets.1.amount', '0');
+        $deletesPrompt = fn (Request $request): bool => str_ends_with($request->url(), '/deleteMessage')
+            && (string) $request['chat_id'] === (string) self::BUYER
+            && (int) $request['message_id'] === $promptId;
+        Http::assertNotSent($deletesPrompt);
 
         $binanceHistory = [[
             'orderId' => self::ORDER_ID, 'transactionId' => 'TX-'.self::ORDER_ID,
@@ -100,6 +116,12 @@ final class UsdtTopUpApiWalletTest extends TelegramBotTestSupport
         $this->travel(61)->seconds();
         $this->artisan('usdt-funding:release-expired')->assertSuccessful();
         $this->artisan('usdt-funding:recover')->assertSuccessful();
+        $receipt = TelegramOutboundEffect::query()->where('source_id', $target->id)->where('target_type', 'customer')->sole();
+        (new SendUsdtTopUpReceipt($receipt->id))->handle(app(UsdtTopUpOutbound::class));
+        Http::assertSent($deletesPrompt);
+        Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === (string) self::BUYER
+            && str_contains((string) $request['text'], 'Saldo setelah'));
         $this->postTelegramWebhook($this->messageUpdate(1004, $hint, [], self::BUYER))->assertOk();
         $this->artisan('usdt-funding:recover')->assertSuccessful();
 

@@ -90,29 +90,12 @@ final class TelegramUsdtBalanceIntents
         );
     }
 
-    public function hashPromptSurface(Customer $customer, CustomerUsdtTopUp $target, ?string $noticeKey = null): TelegramNavigationSurface
+    public function proofPromptText(Customer $customer, CustomerUsdtTopUp $target, bool $isBinance): string
     {
-        $lines = [
-            $this->locale->translate($customer, 'balance.usdt.status.hash'),
-            $this->locale->translate($customer, 'balance.usdt.status.invoice', ['reference' => $target->reference]),
-            '',
-        ];
-        if ($noticeKey !== null) {
-            $lines[] = $this->locale->translate($customer, $noticeKey);
-            $lines[] = '';
-        }
-        $lines[] = $this->locale->translate($customer, 'balance.usdt.notice.hash_prompt');
-
-        return new TelegramNavigationSurface(
-            TelegramNavigationScreen::UsdtPayment,
-            $this->locale->code($customer),
-            $this->captions->html(implode("\n", $lines)),
-            ['inline_keyboard' => [[[
-                'text' => $this->locale->translate($customer, 'menu.back'),
-                'callback_data' => 'usdt:status:'.$target->id,
-                'style' => 'primary',
-            ]]]],
-        );
+        return $this->locale->translate($customer, 'balance.usdt.status.invoice', ['reference' => $target->reference])
+            ."\n\n".$this->locale->translate($customer, $isBinance
+                ? 'balance.usdt.notice.order_prompt'
+                : 'balance.usdt.notice.hash_prompt');
     }
 
     public function binanceVerificationSurface(
