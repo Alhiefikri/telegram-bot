@@ -1169,14 +1169,9 @@ The scheduler launches bounded sync/recovery first each minute in the background
 
 Recovery selects due fulfillment IDs in one bounded query and queues every supported provider without inline HTTP. Customer catalog reads use Product availability projections without querying each supplier.
 
-ProdSeller's list omits stock counts, so sync reads each missing product detail
-in groups of at most five concurrent GET requests within the same 40-second
-snapshot deadline. At most 100 details are allowed; oversized detail work is
-rejected before sending those reads. Every request retains the provider/IP
-budget, fixed origin, redirect prohibition and response-body limits. A failed
-detail rejects the whole snapshot; no partial catalog is applied. Dashboard
-reports safe causes such as API authentication rejection, rate limiting or
-timeout, and disables the sync button while a request is running.
+Sinkron otomatis ProdSeller mengambil detail stok hanya untuk SKU yang sudah dipetakan dan tidak memiliki angka stok pada daftar produk. SKU lain tetap muncul di katalog; jika daftar tidak menyertakan stok, status stoknya belum diketahui dan belum bisa dipesan. Sebelum mengaktifkan pemetaan SKU baru yang stoknya belum diketahui, jalankan **Sinkron katalog dan saldo** untuk koneksi ProdSeller agar detailnya terbaca.
+
+Sinkron manual tetap mengambil seluruh detail yang diperlukan. Maksimal 100 detail, dalam grup hingga lima GET paralel dan satu batas waktu snapshot 40 detik. Aplikasi tidak memulai detail bila sisa kuota lokal tidak cukup untuk semua detail yang diperlukan. Setiap grup tetap memeriksa kuota dan cooldown sebelum dikirim. Jika detail yang dibutuhkan gagal, snapshot tidak diterapkan.
 
 Run commands on the correct application environment using the established deployment process. Do not run `migrate:fresh`, manually rewrite supplier holds, or change paid source snapshots on production. Review `last_error` safe codes and timestamps in private Admin; the Supplier dashboard distinguishes **Saldo terakhir diamati** from catalog-sync time, shows held funds, and flags stale/unknown wallet observations. Do not paste raw provider payloads into logs, issues or customer messages.
 

@@ -650,7 +650,7 @@ final class SupplierAvailabilityTest extends TestCase
         $this->assertSame(1, InventoryMovement::query()->count());
     }
 
-    public function test_prodseller_scheduler_keeps_positive_stock_visible_and_never_sells_expired_stock(): void
+    public function test_prodseller_scheduler_only_reads_mapped_details_and_does_not_sell_expired_stock(): void
     {
         [$product, $supplier, $item] = $this->mapped();
         $list = array_map(fn (int $id): array => ['id' => 'sku-'.$id, 'name' => 'Fixture', 'price' => '1', 'inStock' => true], range(1, 60));
@@ -662,24 +662,58 @@ final class SupplierAvailabilityTest extends TestCase
 
         $this->artisan('suppliers:sync')->assertSuccessful();
         $this->assertSame(10, $product->fresh()->availableStock());
-        Http::assertSentCount(62);
-        for ($minute = 1; $minute <= 5; $minute++) {
-            $this->travel(1)->minute();
-            $this->artisan('suppliers:sync')->assertSuccessful();
-            $this->assertSame(10, $product->fresh()->availableStock());
-        }
-        Http::assertSentCount(62);
+        Http::assertSentCount(3);
+        $unmapped = $supplier->catalogItems()->where('external_id', 'sku-2')->firstOrFail();
+        $this->assertNull($unmapped->stock);
+        $this->assertFalse($unmapped->orderable);
+        $this->travel(1)->minute();
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        Http::assertSentCount(6);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/products/sku-2'));
         $this->assertSame(20, $item->fresh()->stock);
         $this->assertSame(10_000_000, $supplier->fresh()->balance_micros);
         $this->assertSame(1_000_000, app(SupplierPricing::class)->acquirableCostMicros($supplier->fresh(), $item->fresh(), 1));
-        $this->travel(1)->minute();
-        $this->artisan('suppliers:sync')->assertSuccessful();
-        Http::assertSentCount(124);
-        $this->assertSame(10, $product->fresh()->availableStock());
+        $this->artisan('suppliers:sync', ['--supplier' => $supplier->id])->assertSuccessful();
+        $this->assertSame(20, $unmapped->fresh()->stock);
+        $this->assertTrue($unmapped->fresh()->orderable);
+        Http::assertSentCount(68);
 
         $this->travelTo($supplier->fresh()->sync_expires_at);
         $this->assertSame(0, $product->fresh()->availableStock());
         $this->assertNull(app(SupplierPricing::class)->acquirableCostMicros($supplier->fresh(), $item->fresh(), 1));
+    }
+
+    public function test_prodseller_discards_a_scheduled_snapshot_if_its_mapped_skus_change_during_http(): void
+    {
+        [$product, $supplier] = $this->mapped();
+        $second = $supplier->catalogItems()->create([
+            'external_id' => 'sku-2', 'name' => 'Newly mapped', 'stock' => 9, 'orderable' => true,
+        ]);
+        $attach = true;
+        Http::fake(function ($request) use ($product, $second, &$attach) {
+            if ($attach && str_ends_with($request->url(), '/balance')) {
+                $attach = false;
+                $product->supplierSources()->create(['supplier_catalog_item_id' => $second->id, 'priority' => 2, 'is_active' => true]);
+            }
+
+            return Http::response(match (basename($request->url())) {
+                'balance' => ['balance' => '10'],
+                'products' => ['products' => [
+                    ['id' => 'sku-1', 'name' => 'First', 'price' => '1'],
+                    ['id' => 'sku-2', 'name' => 'Second', 'price' => '1'],
+                ]],
+                default => array_replace($this->row(20), ['id' => basename($request->url())]),
+            });
+        });
+
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        $this->assertNull($supplier->fresh()->synced_at);
+        $this->assertSame(9, $second->fresh()->stock);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/products/sku-2'));
+
+        $this->artisan('suppliers:sync')->assertSuccessful();
+        $this->assertNotNull($supplier->fresh()->synced_at);
+        $this->assertSame(20, $second->fresh()->stock);
     }
 
     public function test_prodseller_does_not_throttle_large_catalogs_that_include_stock_inline(): void

@@ -522,6 +522,39 @@ class SupplierClientTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_prodseller_does_not_start_details_if_the_snapshot_cannot_fit_the_read_budget(): void
+    {
+        $this->freezeTime();
+        $limiter = app(RateLimiter::class);
+        $limiter->increment('supplier:budget:prodseller:reads', 900, 237);
+        $this->fake(fn ($request) => Http::response(match (basename($request->url())) {
+            'balance' => ['balance' => '10'],
+            'products' => ['products' => [
+                ['id' => 'sku-1', 'name' => 'First', 'price' => '1'],
+                ['id' => 'sku-2', 'name' => 'Second', 'price' => '1'],
+            ]],
+            default => ['id' => basename($request->url()), 'stock' => 3],
+        }));
+        $supplier = $this->supplier('prodseller');
+        $client = app(SupplierClient::class);
+
+        try {
+            $client->snapshot($supplier);
+            $this->fail('The snapshot needs two detail reads, but only one is available.');
+        } catch (SupplierUnavailable $exception) {
+            $this->assertSame('rate_limited', $exception->errorCode);
+        }
+        Http::assertSentCount(2);
+
+        $this->travel(900)->seconds();
+        $limiter->increment('supplier:budget:prodseller:reads', 900, 236);
+        $this->assertSame([3, 3], array_column($client->snapshot($supplier)->products, 'stock'));
+        Http::assertSentCount(6);
+        $this->expectException(SupplierUnavailable::class);
+        $this->expectExceptionMessage('rate_limited');
+        $client->snapshot($supplier);
+    }
+
     public function test_upstream_rate_limit_defers_all_accounts_until_retry_after_without_more_http(): void
     {
         $this->freezeTime();

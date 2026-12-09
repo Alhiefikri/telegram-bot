@@ -46,7 +46,11 @@ final class SyncSuppliers extends Command
                 break;
             }
             $processed++;
-            $applied += $sync->sync($connection) ? 1 : 0;
+            $applied += $sync->sync(
+                $connection,
+                expectedVersion: $supplierId === null ? $connection->version : null,
+                mappedDetailsOnly: $supplierId === null,
+            ) ? 1 : 0;
         }
         $this->info('Supplier snapshots applied: '.$applied.'; unavailable or superseded: '.($processed - $applied).'.');
 

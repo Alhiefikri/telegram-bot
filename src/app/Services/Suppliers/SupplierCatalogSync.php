@@ -22,7 +22,7 @@ final class SupplierCatalogSync
 
     public function __construct(private readonly SupplierClient $client, private readonly SupplierAvailability $availability) {}
 
-    public function sync(Supplier $supplier, bool $force = false, ?int $expectedVersion = null, ?int $deadline = null): bool
+    public function sync(Supplier $supplier, bool $force = false, ?int $expectedVersion = null, ?int $deadline = null, bool $mappedDetailsOnly = false): bool
     {
         $connection = Supplier::query()->find($supplier->id);
         if ($connection === null || ! $connection->is_active
@@ -41,8 +41,11 @@ final class SupplierCatalogSync
             ->update(['sync_token' => $token, 'sync_attempted_at' => now(), 'sync_lease_expires_at' => now()->addMinute()]) !== 1) {
             return false;
         }
+        $detailSkuIds = $mappedDetailsOnly && $connection->provider === SupplierProvider::ProdSeller->value
+            ? $this->mappedSkuIds($connection->id)
+            : null;
         try {
-            $snapshot = $deadline === null ? $this->client->snapshot($connection) : $this->client->snapshot($connection, $deadline);
+            $snapshot = $this->client->snapshot($connection, $deadline, $detailSkuIds);
             if ($snapshot->currency !== $connection->currency) {
                 $this->fail($connection->id, $version, $token, 'currency_mismatch');
                 $this->releaseLease($connection->id, $token);
@@ -57,7 +60,7 @@ final class SupplierCatalogSync
         }
         $productIds = $this->affectedProducts($connection->id);
         try {
-            $applied = DB::transaction(function () use ($connection, $token, $version, $snapshot, $productIds): bool {
+            $applied = DB::transaction(function () use ($connection, $token, $version, $snapshot, $productIds, $detailSkuIds): bool {
                 $products = Product::withTrashed()->whereIn('id', $productIds)->orderBy('id')->lockForUpdate()->get();
                 $sources = ProductSupplierSource::query()->whereIn('product_id', $productIds)->orderBy('priority')->orderBy('id')->get();
                 $mappedItems = $sources->pluck('supplier_catalog_item_id')->unique();
@@ -65,7 +68,8 @@ final class SupplierCatalogSync
                 $suppliers = Supplier::query()->whereIn('id', $supplierIds)->orderBy('id')->lockForUpdate()->get();
                 $locked = $suppliers->firstWhere('id', $connection->id);
                 if ($locked === null || ! $locked->is_active || $locked->version !== $version || $locked->sync_token !== $token
-                    || $this->affectedProducts($connection->id) !== $productIds) {
+                    || $this->affectedProducts($connection->id) !== $productIds
+                    || ($detailSkuIds !== null && $detailSkuIds !== $this->mappedSkuIds($connection->id))) {
                     return false;
                 }
                 if ($snapshot->accountMetadata !== []) {
@@ -196,6 +200,12 @@ final class SupplierCatalogSync
     {
         return ProductSupplierSource::query()->whereHas('catalogItem', fn ($query) => $query->where('supplier_id', $supplierId))
             ->orderBy('product_id')->pluck('product_id')->unique()->map(fn ($id): int => (int) $id)->values()->all();
+    }
+
+    private function mappedSkuIds(int $supplierId): array
+    {
+        return SupplierCatalogItem::query()->where('supplier_id', $supplierId)->whereHas('sources')
+            ->orderBy('id')->pluck('external_id')->all();
     }
 
     private function fail(int $supplierId, int $version, string $token, string $code, int $retryAfterSeconds = 0): void

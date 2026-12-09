@@ -33,7 +33,7 @@ final class SupplierClient
 
     public const TOOL_ORAX_ORDER_HISTORY_LIMIT = 100;
 
-    public function snapshot(Supplier $supplier, ?int $deadline = null): SupplierCatalogSnapshot
+    public function snapshot(Supplier $supplier, ?int $deadline = null, ?array $detailSkuIds = null): SupplierCatalogSnapshot
     {
         $provider = $this->ready($supplier);
         $deadline = min($deadline ?? PHP_INT_MAX, hrtime(true) + 40_000_000_000);
@@ -64,6 +64,7 @@ final class SupplierClient
         $ids = [];
         $detailCount = 0;
         $normalized = [];
+        $detailSkus = $detailSkuIds === null ? null : array_fill_keys($detailSkuIds, true);
         foreach ($rows as $row) {
             if (! is_array($row)) {
                 throw new SupplierUnavailable('invalid_payload');
@@ -77,18 +78,24 @@ final class SupplierClient
                 throw new SupplierUnavailable('invalid_payload');
             }
             $ids[$id] = true;
-            if ($provider === SupplierProvider::ProdSeller && ! array_key_exists('stock', $row)) {
-                if (++$detailCount > self::MAX_DETAILS) {
-                    throw new SupplierUnavailable('catalog_limit');
-                }
+            $needsDetail = $provider === SupplierProvider::ProdSeller && ! array_key_exists('stock', $row);
+            if ($needsDetail && $detailSkus !== null && ! isset($detailSkus[$id])) {
+                $row['stock'] = null;
+                $needsDetail = false;
             }
-            $normalized[] = ['id' => $id, 'row' => $row];
+            if ($needsDetail && ++$detailCount > self::MAX_DETAILS) {
+                throw new SupplierUnavailable('catalog_limit');
+            }
+            $normalized[] = ['id' => $id, 'row' => $row, 'needs_detail' => $needsDetail];
+        }
+        if ($detailCount > 0) {
+            $this->budget($supplier, $provider, true, requests: $detailCount, consume: false);
         }
         $products = [];
         foreach (array_chunk($normalized, self::DETAIL_CONCURRENCY) as $chunk) {
             $detailIds = [];
             foreach ($chunk as $entry) {
-                if ($provider === SupplierProvider::ProdSeller && ! array_key_exists('stock', $entry['row'])) {
+                if ($entry['needs_detail']) {
                     $detailIds[] = $entry['id'];
                 }
             }
@@ -482,13 +489,11 @@ final class SupplierClient
             return [];
         }
         $provider = $this->ready($supplier);
-        foreach ($ids as $id) {
-            $this->budget($supplier, $provider, true);
-        }
         $timeout = min(12, ($deadline - hrtime(true)) / 1_000_000_000);
         if ($timeout <= 0) {
             throw new SupplierUnavailable('snapshot_timeout');
         }
+        $this->budget($supplier, $provider, true, requests: count($ids));
         $started = hrtime(true);
         try {
             $responses = Http::pool(function (Pool $pool) use ($supplier, $provider, $ids, $timeout): void {
@@ -751,7 +756,7 @@ final class SupplierClient
         }
     }
 
-    private function budget(Supplier $supplier, SupplierProvider $provider, bool $read): void
+    private function budget(Supplier $supplier, SupplierProvider $provider, bool $read, int $requests = 1, bool $consume = true): void
     {
         [$maximum, $seconds, $readMaximum] = match ($provider) {
             SupplierProvider::Akunding => [45, 60, 35],
@@ -770,7 +775,7 @@ final class SupplierClient
         $global = 'supplier:budget:'.$provider->value;
         $account = $global.':'.hash('sha256', $supplier->api_key);
         try {
-            Cache::lock($global.':lock', 5)->block(2, function () use ($global, $account, $maximum, $seconds, $readMaximum, $read): void {
+            Cache::lock($global.':lock', 5)->block(2, function () use ($global, $account, $maximum, $seconds, $readMaximum, $read, $requests, $consume): void {
                 $remaining = (int) Cache::get($global.':cooldown', 0) - now()->getTimestamp();
                 if ($remaining > 0) {
                     throw new SupplierUnavailable('rate_limited', $remaining);
@@ -781,12 +786,14 @@ final class SupplierClient
                     $buckets[$account.':reads'] = $readMaximum;
                 }
                 foreach ($buckets as $key => $limit) {
-                    if (RateLimiter::tooManyAttempts($key, $limit)) {
+                    if (RateLimiter::tooManyAttempts($key, $limit - $requests + 1)) {
                         throw new SupplierUnavailable('rate_limited', max(1, RateLimiter::availableIn($key)));
                     }
                 }
-                foreach ($buckets as $key => $limit) {
-                    RateLimiter::hit($key, $seconds);
+                if ($consume) {
+                    foreach ($buckets as $key => $limit) {
+                        RateLimiter::increment($key, $seconds, $requests);
+                    }
                 }
             });
         } catch (SupplierUnavailable $exception) {
