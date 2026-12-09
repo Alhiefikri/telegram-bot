@@ -255,8 +255,12 @@ case "$command" in
         printf '%s\n' "$(cat "$MOCK_WORKSPACE/head")" > "$MOCK_WORKSPACE/release-marker"
       fi
     fi
-    if [ "$scenario" = "queue-failure" ] && printf '%s' "$*" | grep -q 'ops:check-queue-depth'; then
-      exit 1
+    if [[ "$*" == *'ops:check-queue-depth --max=50 --max-oldest-age=120'* ]]; then
+      if [ "$scenario" = "queue-failure" ]; then exit 1; fi
+      if [ "$scenario" = "queue-recovery" ] && [ ! -f "$MOCK_WORKSPACE/queue-checked" ]; then
+        touch "$MOCK_WORKSPACE/queue-checked"
+        exit 1
+      fi
     fi
     if [ "$scenario" = "recovery-failure" ] && printf '%s' "$*" | grep -q 'recover-failed-updates'; then
       exit 1
@@ -439,6 +443,7 @@ run_scenario compose-validation-failure 1 unused "$PREVIOUS_IMAGE"
 
 run_scenario redis-dependency-migration 0 deploy-succeeded-compatible-contract-pending "$CANDIDATE_IMAGE"
 run_scenario success 0 deploy-succeeded-compatible-contract-pending "$CANDIDATE_IMAGE"
+run_scenario queue-recovery 0 deploy-succeeded-compatible-contract-pending "$CANDIDATE_IMAGE"
 run_scenario legacy-failures-during-drain 0 deploy-succeeded-compatible-contract-pending "$CANDIDATE_IMAGE"
 run_scenario candidate-job-failure 20 deploy-failed-rollback-succeeded "$PREVIOUS_IMAGE"
 run_scenario producer-stop-failure 20 deploy-failed-rollback-succeeded "$PREVIOUS_IMAGE"

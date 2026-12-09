@@ -547,6 +547,29 @@ wait_for_health() {
   return 0
 }
 
+wait_for_operational_queue() {
+  local attempt
+  for ((attempt = 1; attempt <= 13; attempt++)); do
+    if compose exec -T app php artisan ops:check-queue-depth \
+      --max=50 \
+      --max-oldest-age=120 \
+      --queue=payments \
+      --queue=default \
+      --queue=telegram-outbound \
+      --queue=notifications \
+      --queue=telegram-broadcast \
+      --queue=telegram-stock \
+      --queue=suppliers \
+      --queue=binance-verification </dev/null; then
+      return 0
+    fi
+    [ "$attempt" -lt 13 ] || break
+    sleep "${RELEASE_HEALTH_INTERVAL:-5}"
+  done
+  echo "Release gate failed: an operational queue did not settle after cutover." >&2
+  return 1
+}
+
 verify_release_gates() {
   local candidate_cutover_started_at="${1:?candidate cutover timestamp is required}"
   wait_for_health || return 1
@@ -564,28 +587,15 @@ verify_release_gates() {
     fi
   fi
 
-  if ! compose exec -T app php artisan ops:check-failed-jobs --max=0 --baseline-stdin < "$FAILED_JOBS_BASELINE_FILE"; then
-    echo "Release gate failed: candidate failed jobs exceeded the pre-release baseline." >&2
-    return 1
-  fi
-
-  if ! compose exec -T app php artisan ops:check-queue-depth \
-    --max=50 \
-    --max-oldest-age=120 \
-    --queue=payments \
-    --queue=default \
-    --queue=telegram-outbound \
-    --queue=notifications \
-    --queue=telegram-broadcast \
-    --queue=telegram-stock \
-    --queue=suppliers \
-    --queue=binance-verification </dev/null; then
-    echo "Release gate failed: an operational queue exceeded its threshold." >&2
-    return 1
-  fi
+  wait_for_operational_queue || return 1
 
   if ! compose exec -T app php artisan ops:check-telegram-webhook --max-pending=25 --observation-seconds=30 --sample-interval=5 --tolerate-errors-since="$candidate_cutover_started_at" </dev/null; then
     echo "Release gate failed: Telegram webhook observation failed." >&2
+    return 1
+  fi
+
+  if ! compose exec -T app php artisan ops:check-failed-jobs --max=0 --baseline-stdin < "$FAILED_JOBS_BASELINE_FILE"; then
+    echo "Release gate failed: candidate failed jobs exceeded the pre-release baseline." >&2
     return 1
   fi
 }
