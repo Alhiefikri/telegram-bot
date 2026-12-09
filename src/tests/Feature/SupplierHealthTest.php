@@ -8,6 +8,7 @@ use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Jobs\SendSupplierHealthNotification;
 use App\Models\OrderItem;
+use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierFulfillment;
@@ -440,7 +441,18 @@ final class SupplierHealthTest extends NonTransactionalDatabaseTestCase
     public function test_scheduler_spaces_prodseller_catalog_reads_to_leave_recovery_budget(): void
     {
         $supplier = $this->supplier(['synced_at' => null, 'sync_expires_at' => null]);
-        $products = array_map(fn ($id) => ['id' => 'sku-'.$id, 'name' => 'Fixture', 'price' => '1', 'inStock' => true], range(1, 30));
+        $product = Product::factory()->create();
+        $products = [];
+        foreach (range(1, 31) as $id) {
+            $sku = 'sku-'.$id;
+            $products[] = ['id' => $sku, 'name' => 'Fixture', 'price' => '1', 'inStock' => true];
+            if ($id === 31) {
+                continue;
+            }
+
+            $item = $supplier->catalogItems()->create(['external_id' => $sku, 'name' => 'Fixture']);
+            $product->supplierSources()->create(['supplier_catalog_item_id' => $item->id, 'priority' => $id, 'is_active' => true]);
+        }
         Http::fake(fn ($request) => Http::response(match (basename($request->url())) {
             'balance' => ['balance' => '10'],
             'products' => ['products' => $products],
@@ -454,6 +466,7 @@ final class SupplierHealthTest extends NonTransactionalDatabaseTestCase
         $this->travel(1)->minutes();
         $this->artisan('suppliers:sync')->assertSuccessful();
         Http::assertSentCount(64);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/products/sku-31'));
         $this->assertTrue($supplier->fresh()->sync_expires_at->isFuture());
     }
 
