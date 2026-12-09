@@ -394,30 +394,37 @@ final class AdminOrderNotificationDeliveryPipeline
 
     private function recoverResellerFulfillmentResults(int $chunk, ?string $orderId): int
     {
-        $effects = app(TelegramOutboundRecoveryPage::class)->load(
+        $eligibleNotices = fn (string $reviewKey) => TelegramOutboundEffect::query()
+            ->join('manual_fulfillment_reviews as reviews', DB::raw($reviewKey), '=', 'telegram_outbound_effects.source_id')
+            ->select('telegram_outbound_effects.*', 'reviews.order_id as reviewed_order_id')
+            ->join('orders', 'orders.id', '=', 'reviews.order_id')
+            ->whereNotNull('orders.api_order_claim_id')
+            ->where('orders.order_status', OrderStatus::Completed)
+            ->when($orderId !== null, fn ($query) => $query->where('reviews.order_id', $orderId))
+            ->where('reviews.state', ManualFulfillmentReview::STATE_FULFILLED)
+            ->whereIn('reviews.reason', [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, ...ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS])
+            ->where('telegram_outbound_effects.state', TelegramOutboundEffectState::Sent)
+            ->whereNotNull('telegram_outbound_effects.telegram_message_id')
+            ->whereNotExists(function ($updates): void {
+                $updates->selectRaw('1')->from('telegram_outbound_effects as updates')
+                    ->where('updates.source_type', Order::class)
+                    ->where('updates.effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)
+                    ->whereRaw('updates.source_id = CAST(reviews.order_id AS TEXT)')
+                    ->whereColumn('updates.telegram_chat_id', 'telegram_outbound_effects.telegram_chat_id')
+                    ->where('updates.outcome_metadata->reseller_fulfillment_result', true);
+            });
+
+        $paidNotices = $eligibleNotices('CAST(reviews.order_id AS TEXT)')
+            ->where('telegram_outbound_effects.source_type', Order::class)
+            ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)
+            ->whereRaw("telegram_outbound_effects.outcome_metadata->>'covered_review_id' = CAST(reviews.id AS TEXT)");
+        $reviewNotices = $eligibleNotices('CAST(reviews.id AS TEXT)')
+            ->where('telegram_outbound_effects.source_type', ManualFulfillmentReview::class)
+            ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::AdminOrderReviewNotification->value);
+
+        $effects = app(TelegramOutboundRecoveryPage::class)->loadUnion(
             'reseller_fulfillment_results',
-            TelegramOutboundEffect::query()
-                ->select('telegram_outbound_effects.*', 'reviews.order_id as reviewed_order_id')
-                ->join('manual_fulfillment_reviews as reviews', function ($join): void {
-                    $join->where(fn ($paid) => $paid->where('effect_type', TelegramOutboundEffectType::AdminOrderPaidNotification->value)
-                        ->whereRaw("telegram_outbound_effects.outcome_metadata->>'covered_review_id' = CAST(reviews.id AS TEXT)"))
-                        ->orWhere(fn ($review) => $review->where('effect_type', TelegramOutboundEffectType::AdminOrderReviewNotification->value)
-                            ->whereRaw('telegram_outbound_effects.source_id = CAST(reviews.id AS TEXT)'));
-                })
-                ->join('orders', 'orders.id', '=', 'reviews.order_id')
-                ->whereNotNull('orders.api_order_claim_id')
-                ->where('orders.order_status', OrderStatus::Completed)
-                ->when($orderId !== null, fn ($query) => $query->where('reviews.order_id', $orderId))
-                ->where('reviews.state', ManualFulfillmentReview::STATE_FULFILLED)
-                ->whereIn('reviews.reason', [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, ...ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS])
-                ->where('telegram_outbound_effects.state', TelegramOutboundEffectState::Sent)
-                ->whereNotNull('telegram_outbound_effects.telegram_message_id')
-                ->whereNotExists(function ($updates): void {
-                    $updates->selectRaw('1')->from('telegram_outbound_effects as updates')
-                        ->whereRaw('updates.source_id = CAST(reviews.order_id AS TEXT)')
-                        ->whereColumn('updates.telegram_chat_id', 'telegram_outbound_effects.telegram_chat_id')
-                        ->where('updates.outcome_metadata->reseller_fulfillment_result', true);
-                }),
+            [$paidNotices, $reviewNotices],
             max(1, $chunk),
         );
 
