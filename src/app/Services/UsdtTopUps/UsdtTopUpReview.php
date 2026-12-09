@@ -38,6 +38,7 @@ use App\Services\UsdtFunding\CustomerUsdtFundingReservationService;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -115,16 +116,13 @@ final class UsdtTopUpReview
         if ($target->rail !== 'bsc_shared') {
             throw new DomainException('Shared BSC target required.');
         }
-        $candidates = DB::table('customer_usdt_top_up_inbox as inbox')
-            ->join('customer_usdt_top_up_evidence as evidence', 'evidence.inbox_id', '=', 'inbox.id')
-            ->where('inbox.top_up_id', $topUpId)->where('evidence.top_up_id', $topUpId)
-            ->where('evidence.reason', 'canonical_final_amount_mismatch');
+        $candidates = $this->sharedReviewEvidence($target);
         if ($transactionHash !== null) {
             $candidates->where('inbox.tx_hash', $this->hash($transactionHash));
         }
         $rows = $candidates->orderByDesc('evidence.id')->get(['inbox.tx_hash', 'evidence.chain_evidence']);
         if ($rows->pluck('tx_hash')->unique()->count() !== 1) {
-            throw new DomainException('A single Customer-submitted finalized mismatch is required; select a transaction if ambiguous.');
+            throw new DomainException('One eligible finalized transfer submitted for this top-up is required.');
         }
         $row = $rows->first();
         $payload = json_decode($row->chain_evidence, true, 512, JSON_THROW_ON_ERROR);
@@ -598,21 +596,30 @@ final class UsdtTopUpReview
     private function inspectShared(CustomerUsdtTopUp $target, string $hash, UsdtMicroAmount $amount): BscTransferEvidence
     {
         $this->sharedBinding($target, $hash, false);
-        $inspection = $this->sharedInspector->inspect($hash, $target->payment_snapshot, $amount->units(), allowLate: true);
+        $ownerAttribution = ($target->payment_snapshot['requires_owner_attribution'] ?? false) === true;
+        $expected = $ownerAttribution ? (int) $target->payable_micro : $amount->units();
+        $inspection = $this->sharedInspector->inspect($hash, $target->payment_snapshot, $expected, allowLate: ! $ownerAttribution);
         if (! $inspection->verified() || $inspection->evidence === null) {
             throw new DomainException('USDT review requires one authentic exactly representable finalized transfer: '.$inspection->reason);
         }
-        $stored = DB::table('customer_usdt_top_up_evidence as evidence')
-            ->join('customer_usdt_top_up_inbox as inbox', 'inbox.id', '=', 'evidence.inbox_id')
-            ->where('inbox.top_up_id', $target->id)->where('evidence.top_up_id', $target->id)
-            ->where('inbox.tx_hash', $hash)->where('evidence.reason', 'canonical_final_amount_mismatch')
+        $stored = $this->sharedReviewEvidence($target)->where('inbox.tx_hash', $hash)
             ->orderByDesc('evidence.id')->value('evidence.chain_evidence');
         $payload = $stored === null ? null : json_decode($stored, true, 512, JSON_THROW_ON_ERROR);
-        if (! $this->matchesPreviewEvidence($inspection->evidence, $payload)) {
+        if ($expected !== $amount->units() || ! $this->matchesPreviewEvidence($inspection->evidence, $payload)) {
             throw new DomainException('Customer-submitted transfer evidence changed; review is held.');
         }
 
         return $inspection->evidence;
+    }
+
+    private function sharedReviewEvidence(CustomerUsdtTopUp $target): Builder
+    {
+        return DB::table('customer_usdt_top_up_inbox as inbox')
+            ->join('customer_usdt_top_up_evidence as evidence', 'evidence.inbox_id', '=', 'inbox.id')
+            ->where('inbox.top_up_id', $target->id)->where('evidence.top_up_id', $target->id)
+            ->whereIn('evidence.reason', ($target->payment_snapshot['requires_owner_attribution'] ?? false) === true
+                ? ['shared_owner_attribution_required']
+                : ['canonical_final_amount_mismatch', 'shared_attribution_ambiguous']);
     }
 
     private function sharedBinding(CustomerUsdtTopUp $target, ?string $hash, bool $lock): void
@@ -632,22 +639,15 @@ final class UsdtTopUpReview
         if ($hash === null) {
             return;
         }
-        $evidence = DB::table('customer_usdt_top_up_inbox as inbox')
-            ->join('customer_usdt_top_up_evidence as evidence', 'evidence.inbox_id', '=', 'inbox.id')
-            ->where('inbox.top_up_id', $target->id)->where('evidence.top_up_id', $target->id)
-            ->where('inbox.tx_hash', $hash)->where('evidence.reason', 'canonical_final_amount_mismatch')->exists();
+        $evidence = $this->sharedReviewEvidence($target)->where('inbox.tx_hash', $hash)->exists();
         $ambiguous = DB::table('customer_usdt_top_up_inbox')->where('tx_hash', $hash)
             ->where('top_up_id', '<>', $target->id)->exists();
-        $receipt = DB::table('external_money_receipts')->where('chain_id', $snapshot['chain_id'])
-            ->where('tx_hash', $hash)->where('target_type', MoneyReceiptTarget::customerUsdtTopUp($target->id)->type->value)
-            ->where('target_id', $target->id)->where('beneficiary', 'customer:'.$target->customer_id)
-            ->where('status', 'claimed')->first();
-        $parent = $receipt === null ? null : DB::table('external_money_receipt_parent_claims')
-            ->where('chain_id', $snapshot['chain_id'])->where('tx_hash', $hash)
-            ->where('external_money_receipt_id', $receipt->id)->where('status', 'claimed')
-            ->where('target_id', $target->id)->where('target_type', $receipt->target_type)->first();
-        if (! $evidence || $ambiguous || $parent === null) {
-            throw new DomainException('Customer submission or unambiguous receipt attribution unavailable.');
+        $parent = DB::table('external_money_receipt_parent_claims')
+            ->where('chain_id', $snapshot['chain_id'])->where('tx_hash', $hash)->first();
+        if (! $evidence || $ambiguous || ($parent !== null && (
+            $parent->status !== 'claimed' || $parent->target_id !== $target->id
+            || $parent->target_type !== MoneyReceiptTarget::customerUsdtTopUp($target->id)->type->value))) {
+            throw new DomainException('The transfer is not eligible for review or is associated with another target.');
         }
     }
 
@@ -681,29 +681,8 @@ final class UsdtTopUpReview
     private function attribution(CustomerUsdtTopUp $target, BscTransferEvidence $evidence): void
     {
         if ($target->rail === 'bsc_shared') {
-            $this->sharedBinding($target, $evidence->txHash, false);
-            $at = $evidence->blockTimestamp->copy()->setTimezone(config('app.timezone'));
-            $recent = $at->copy()->subHours(24);
-            $actual = UsdtMicroAmount::fromRawTokenUnits($evidence->amountUnits, (int) $target->payment_snapshot['token_decimals'])->units();
-            $otherTopUp = DB::table('customer_usdt_top_ups as targets')
-                ->leftJoin('customer_usdt_top_up_resolutions as resolutions', 'resolutions.top_up_id', '=', 'targets.id')
-                ->where('targets.rail', 'bsc_shared')->where('targets.id', '<>', $target->id)
-                ->where('targets.payable_micro', $actual)->where('targets.created_at', '<=', $at)
-                ->where(fn ($query) => $query->where('targets.created_at', '>=', $recent)->orWhereNull('resolutions.top_up_id'))
-                ->exists();
-            $otherIntent = DB::table('customer_usdt_funding_intents')
-                ->where('rail', 'bsc_shared')->where('id', '<>', $target->intent_id)
-                ->where('payable_micro', $actual)->where('created_at', '<=', $at)
-                ->where(fn ($query) => $query->where('created_at', '>=', $recent)->orWhere('state', 'pending'))
-                ->exists();
-            $checkout = DB::table('payments')->where('provider', 'manual')->where('method', 'USDT_BEP20')
-                ->where('currency', 'USDT')->where('amount', $actual)->where('created_at', '<=', $at)
-                ->where(fn ($query) => $query->where('created_at', '>=', $recent)->orWhere('status', 'pending'))
-                ->exists();
-            if ($otherTopUp || $otherIntent || $checkout) {
-                throw new DomainException('Transfer amount conflicts with another shared invoice or checkout; attribution is ambiguous.');
-            }
-
+            // The password-confirmed Owner attests attribution; competing invoice
+            // amounts are not ownership evidence. sharedBinding and claim fence receipts.
             return;
         }
         if (CustomerUsdtTopUp::query()->where('receiver_id', $target->receiver_id)->where('intent_id', '>', $target->intent_id)

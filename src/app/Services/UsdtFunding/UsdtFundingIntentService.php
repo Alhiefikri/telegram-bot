@@ -28,7 +28,6 @@ final class UsdtFundingIntentService
         private readonly CustomerUsdtFundingReservationService $reservations,
         private readonly UsdtDepositReceiverRegistry $receivers,
         private readonly SharedTopUpReceiverRegistry $sharedReceivers,
-        private readonly SharedBscTopUpAmountAllocator $sharedAmounts,
     ) {}
 
     public function open(Customer $customer, string $chatId, int $rootId, int $messageId, UsdtMicroAmount $amount, CustomerUsdtFundingRail $rail = CustomerUsdtFundingRail::BscUsdt): UsdtFundingIntentResult
@@ -68,7 +67,8 @@ final class UsdtFundingIntentService
                     ->lockForUpdate()
                     ->first();
                 $existingSnapshot = is_array($existing?->payment_snapshot) ? $existing->payment_snapshot : [];
-                if ($existing !== null && (int) ($existingSnapshot['requested_micro'] ?? -1) === $amount->units()) {
+                if ($existing !== null && ($existingSnapshot['requires_owner_attribution'] ?? false) === true
+                    && (int) ($existingSnapshot['requested_micro'] ?? -1) === $amount->units()) {
                     return new UsdtFundingIntentResult('replayed', $existing);
                 }
             }
@@ -81,14 +81,10 @@ final class UsdtFundingIntentService
                 if ($shared === null) {
                     return new UsdtFundingIntentResult('unavailable');
                 }
-                try {
-                    $amountMicro = $this->sharedAmounts->allocate($amountMicro, $feeMicro);
-                } catch (\RuntimeException) {
-                    return new UsdtFundingIntentResult('unavailable');
-                }
                 $sharedReceiverId = (int) $shared->getKey();
                 $terms = [
                     'requested_micro' => $amount->units(),
+                    'requires_owner_attribution' => true,
                     'shared_receiver_id' => $sharedReceiverId,
                     'receiver_address' => $shared->address_normalized,
                     'chain_id' => (int) $shared->chain_id,
@@ -222,7 +218,7 @@ final class UsdtFundingIntentService
             if ($rail === CustomerUsdtFundingRail::BscShared) {
                 $shared = $this->sharedReceivers->active();
                 $snapshot = is_array($intent->payment_snapshot) ? $intent->payment_snapshot : [];
-                if ($shared === null
+                if ($shared === null || ($snapshot['requires_owner_attribution'] ?? false) !== true
                     || (int) ($snapshot['shared_receiver_id'] ?? 0) !== (int) $shared->getKey()
                     || (string) ($snapshot['receiver_address'] ?? '') !== (string) $shared->address_normalized
                     || (int) ($snapshot['chain_id'] ?? 0) !== (int) $shared->chain_id

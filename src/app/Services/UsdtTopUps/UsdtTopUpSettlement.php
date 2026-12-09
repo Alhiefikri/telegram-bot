@@ -89,6 +89,10 @@ final class UsdtTopUpSettlement
         $ids = DB::table('customer_usdt_top_up_settlement_work as work')
             ->join('customer_usdt_top_ups as targets', 'targets.id', '=', 'work.top_up_id')
             ->whereIn('targets.rail', ['bsc_usdt', 'bsc_shared'])
+            ->where(fn ($query) => $query->where('targets.rail', '<>', 'bsc_shared')->orWhere('work.state', '<>', 'manual_review')
+                ->orWhereExists(fn ($inbox) => $inbox->selectRaw('1')->from('customer_usdt_top_up_inbox as inbox')
+                    ->whereColumn('inbox.top_up_id', 'work.top_up_id')->where('inbox.state', 'pending')
+                    ->where('inbox.next_check_at', '<=', now())))
             ->where('work.next_check_at', '<=', now())
             ->where(fn ($query) => $query->whereNull('work.lease_until')->orWhere('work.lease_until', '<=', now()))
             ->orderBy('work.next_check_at')->orderBy('work.top_up_id')->limit($limit)->pluck('work.top_up_id');
@@ -151,6 +155,9 @@ final class UsdtTopUpSettlement
             }
             $inbox = DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $topUpId)
                 ->where('state', 'pending')->where('next_check_at', '<=', now())->orderBy('next_check_at')->orderBy('id')->first();
+            if ($isShared && $inbox === null && $work->state === 'manual_review') {
+                return null;
+            }
             $token = bin2hex(random_bytes(16));
             $this->updateWork($work, [
                 'observation_cursor' => $cursor, 'lease_token' => $token, 'lease_until' => now()->addMinutes(2),
@@ -169,7 +176,7 @@ final class UsdtTopUpSettlement
                     (string) $claim['inbox']->tx_hash,
                     is_array($claim['target']->payment_snapshot) ? $claim['target']->payment_snapshot : [],
                     (int) $claim['target']->payable_micro,
-                    allowLate: true,
+                    allowLate: ($claim['target']->payment_snapshot['requires_owner_attribution'] ?? false) !== true,
                 )
                 : $this->rail->inspect(Customer::query()->findOrFail($claim['target']->customer_id),
                     $claim['target']->reference, $claim['inbox']->tx_hash, allowLate: true));
@@ -279,7 +286,11 @@ final class UsdtTopUpSettlement
                 $expectedExpires = (int) $invoice->expires_at_epoch;
                 $expectedMinConfirmations = (int) $invoice->minimum_confirmations;
             }
-            if (($inspection->verified() || $inspection->reason === 'canonical_final_amount_mismatch') && $inspection->evidence !== null) {
+            $ownerAttribution = $isShared && ($snapshot['requires_owner_attribution'] ?? false) === true;
+            if ($ownerAttribution && $inspection->verified()) {
+                $inspection = new BscFinalReceiptInspection('review', 'shared_owner_attribution_required', $inspection->evidence);
+            } elseif (! $ownerAttribution && ($inspection->verified() || $inspection->reason === 'canonical_final_amount_mismatch')
+                && $inspection->evidence !== null) {
                 $evidence = $inspection->evidence;
                 if ($isShared && (DB::table('customer_usdt_top_up_inbox')->where('tx_hash', $evidence->txHash)
                     ->where('top_up_id', '<>', $target->id)->exists()
@@ -309,7 +320,8 @@ final class UsdtTopUpSettlement
             ]);
             $inboxState = $inspection->status === 'pending' ? 'pending' : 'review';
             $error = $inspection->reason;
-            if (($inspection->verified() || $inspection->reason === 'canonical_final_amount_mismatch') && $inspection->evidence !== null) {
+            if (! $ownerAttribution && ($inspection->verified() || $inspection->reason === 'canonical_final_amount_mismatch')
+                && $inspection->evidence !== null) {
                 $evidence = $inspection->evidence;
                 $amount = UsdtMicroAmount::fromRawTokenUnits($evidence->amountUnits, $expectedDecimals);
                 if (($inspection->verified() && (abs($amount->units() - (int) $target->payable_micro) > 100_000

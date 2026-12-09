@@ -18,6 +18,7 @@ use App\Services\CustomerApi\CustomerApiCredentials;
 use App\Services\Telegram\TelegramUsdtFundingActions;
 use App\Services\Telegram\UsdtTopUpOutbound;
 use App\Services\UsdtFunding\SharedTopUpReceiverRegistry;
+use App\Services\UsdtTopUps\UsdtTopUpReview;
 use Illuminate\Cache\RedisStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Http\Client\Request;
@@ -70,7 +71,7 @@ final class UsdtTopUpApiWalletTest extends TelegramBotTestSupport
         $rpc = new BscUsdtRailRpcFixture;
         $this->app->instance(BscVerificationRpcClientInterface::class, $rpc);
         $buyer = Customer::factory()->create(['telegram_id' => self::BUYER, 'locale' => 'id']);
-        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $owner = User::factory()->create(['role' => UserRole::Owner, 'password' => 'owner-password']);
         ManualPaymentSetting::create([
             'is_active' => true, 'payment_mode' => 'manual', 'binance_pay_enabled' => true,
             'binance_payment_ttl_minutes' => 15, 'bsc_payment_ttl_minutes' => 15, 'bsc_min_confirmations' => 3,
@@ -116,6 +117,16 @@ final class UsdtTopUpApiWalletTest extends TelegramBotTestSupport
         $this->travel(61)->seconds();
         $this->artisan('usdt-funding:release-expired')->assertSuccessful();
         $this->artisan('usdt-funding:recover')->assertSuccessful();
+        if (! $isBinance) {
+            $this->get('/api/v1/balance', $headers)->assertOk()->assertJsonPath('data.wallets.1.amount', '0');
+            $this->actingAs($owner, 'web');
+            $session = app('session')->driver();
+            $session->start();
+            request()->setLaravelSession($session);
+            $review = app(UsdtTopUpReview::class);
+            $preview = $review->requestShared($owner, $target->id, 'Matched withdrawal history to the authenticated customer.');
+            $review->confirm($owner, $preview->id, $preview->fingerprint, 1, 'owner-password');
+        }
         $receipt = TelegramOutboundEffect::query()->where('source_id', $target->id)->where('target_type', 'customer')->sole();
         (new SendUsdtTopUpReceipt($receipt->id))->handle(app(UsdtTopUpOutbound::class));
         Http::assertSent($deletesPrompt);
