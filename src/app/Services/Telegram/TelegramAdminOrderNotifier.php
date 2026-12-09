@@ -39,15 +39,6 @@ class TelegramAdminOrderNotifier
     }
 
     /**
-     * Pending-message deletion is a cleanup projection, not a new outbound
-     * effect. Keep this compatibility entry point ledger-aware.
-     */
-    public function sendPaid(Order $order): void
-    {
-        $this->deletePending($order);
-    }
-
-    /**
      * Ledger-backed compatibility entry point for direct expired notifications.
      */
     public function sendExpired(Order $order): void
@@ -91,7 +82,7 @@ class TelegramAdminOrderNotifier
         );
     }
 
-    public function deletePending(Order $order): void
+    public function deletePending(Order $order, ?string $acknowledgedChatId = null): void
     {
         if (blank(config('services.telegram.token'))) {
             return;
@@ -112,6 +103,12 @@ class TelegramAdminOrderNotifier
             return;
         }
 
+        if ($target->payment_status === PaymentStatus::Paid
+            && in_array($target->order_status, [OrderStatus::Processing, OrderStatus::Completed], true)
+            && $acknowledgedChatId === null) {
+            return;
+        }
+
         $effect = TelegramOutboundEffect::query()
             ->where('source_type', Order::class)
             ->where('source_id', (string) $target->id)
@@ -123,6 +120,9 @@ class TelegramAdminOrderNotifier
         $chatId = $effect?->telegram_chat_id ?: $target->admin_pending_order_notification_chat_id ?: $this->privateAdminChatId();
         $messageId = $effect?->telegram_message_id ?: $target->admin_pending_order_notification_message_id;
         if (! $chatId || ! $messageId || $target->admin_pending_order_notification_deleted_at !== null) {
+            return;
+        }
+        if ($acknowledgedChatId !== null && (string) $chatId !== $acknowledgedChatId) {
             return;
         }
 

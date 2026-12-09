@@ -597,16 +597,6 @@ class OrderCartDomainTest extends TestCase
         $this->assertSame(1, InventoryMovement::where('type', InventoryMovementType::Sale)->count());
     }
 
-    public function test_paid_order_dispatches_admin_pending_notification_delete(): void
-    {
-        Queue::fake();
-        $order = app(OrderCheckoutService::class)->checkout($this->cartWithProduct(stock: 2));
-
-        app(OrderStateMachine::class)->markPaymentPaid($order->payments()->firstOrFail());
-
-        Queue::assertPushedOn('notifications', DeleteAdminPendingOrderNotification::class, fn (DeleteAdminPendingOrderNotification $job): bool => $job->orderId === $order->id);
-    }
-
     public function test_expiry_and_cancel_release_once(): void
     {
         $order = $this->checkoutWithExpiredManual($this->cartWithProduct(stock: 2));

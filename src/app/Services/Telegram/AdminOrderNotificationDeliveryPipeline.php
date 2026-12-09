@@ -88,11 +88,6 @@ final class AdminOrderNotificationDeliveryPipeline
                 return;
             }
 
-            if ($claimed->effect_type === TelegramOutboundEffectType::AdminOrderPaidNotification->value) {
-                // Cleanup is best effort and is not a durable business effect.
-                $this->adminOrderNotifier->deletePending($order);
-            }
-
             $response = match ($claimed->effect_type) {
                 TelegramOutboundEffectType::AdminOrderPendingNotification->value => $this->adminOrderNotifier->sendPendingEffect(
                     $order,
@@ -130,6 +125,12 @@ final class AdminOrderNotificationDeliveryPipeline
             if ($finalized !== null) {
                 $this->observeAdminNotice($claimed, $finalized, $order);
                 $this->synchronizeSentProjection($finalized);
+                if (in_array($finalized->effect_type, [
+                    TelegramOutboundEffectType::AdminOrderPaidNotification->value,
+                    TelegramOutboundEffectType::AdminOrderReviewNotification->value,
+                ], true)) {
+                    $this->adminOrderNotifier->deletePending($order, (string) $finalized->telegram_chat_id);
+                }
                 if ($finalized->outcome_metadata['clean_up_local_review'] ?? false) {
                     $this->cleanUpLocalReviewNotices($finalized);
                 }

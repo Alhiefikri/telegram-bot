@@ -54,8 +54,14 @@ class TelegramAdminPaidOrderNotifier
         $claimed = $order->fresh(['customer', 'orderItems', 'payments']) ?? $order;
         $fulfillments = SupplierFulfillment::query()->with(['currentPurchase', 'purchases.supplier', 'manualHandoffs'])
             ->where('order_id', $claimed->getKey())->orderBy('id')->get();
-        $review = $this->fulfillmentLink->reviewFor($claimed, includeResellerUnlimited: true);
+        $review = $this->fulfillmentLink->reviewFor($claimed, includeManualUnlimited: true);
         $fulfillmentUrl = $review === null ? null : $this->fulfillmentLink->url($review);
+        $missingAccounts = 0;
+        if ($fulfillmentUrl !== null) {
+            $claimed->orderItems->loadCount(['stockItems as local_allocated' => fn ($query) => $query
+                ->whereNull('supplier_purchase_id')->whereNull('retired_at')]);
+            $missingAccounts = $claimed->orderItems->sum(fn ($item): int => max(0, $item->localQuantity() - $item->local_allocated));
+        }
         $monitor = $fixedReview && $reviewId === null ? null : ManualFulfillmentReview::query()->where('order_id', $claimed->id)
             ->when($reviewId !== null, fn ($query) => $query->whereKey($reviewId), fn ($query) => $query->open()
                 ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
@@ -70,19 +76,20 @@ class TelegramAdminPaidOrderNotifier
             'customer_correlation_id' => DogfoodTiming::correlation($claimed->customer?->telegram_id ?: $claimed->customer_id),
         ], fn () => $this->bot->editMessageTextOrSend(
             $chatId,
-            $this->truncateMessage($this->paidMessage($claimed, $reviewNotice, $outcome, $fulfillments, $fulfillmentUrl !== null)),
+            $this->truncateMessage($this->paidMessage($claimed, $reviewNotice, $outcome, $fulfillments, $missingAccounts)),
             $this->dashboardReplyMarkup($claimed, $fulfillments, $fulfillmentUrl, $monitorUrl),
             $replaceMessageId,
         ));
     }
 
-    private function paidMessage(Order $order, bool $reviewNotice, ?array $outcome, Collection $fulfillments, bool $canFillAccounts): string
+    private function paidMessage(Order $order, bool $reviewNotice, ?array $outcome, Collection $fulfillments, int $missingAccounts): string
     {
         $payment = $this->relevantPayment($order);
         if ($outcome === null && $reviewNotice && app(AdminPaidOrderOutcome::class)->applies($order)) {
             $outcome = app(AdminPaidOrderOutcome::class)->read($order);
         }
 
+        $canFillAccounts = $missingAccounts > 0;
         $resellerNeedsAccounts = $order->api_order_claim_id !== null && $canFillAccounts;
         $lines = [
             $this->uiIcons->renderLegacyIcons(match (true) {
@@ -97,7 +104,7 @@ class TelegramAdminPaidOrderNotifier
             'Sumber: '.$this->sourceLabel($order),
             'Status pembayaran: '.($order->api_order_claim_id !== null ? $order->payment_status->value : 'Paid'),
             ...($canFillAccounts
-                ? ['Fulfillment: menunggu akun lokal dari Owner.']
+                ? ['Fulfillment: masih perlu '.$missingAccounts.' akun dari Owner.']
                 : ($outcome['lines'] ?? $this->fulfillmentStatusLines($order, $fulfillments))),
             ...$this->supplierOrderLines($fulfillments),
             ...($order->api_order_claim_id !== null || $reviewNotice ? [

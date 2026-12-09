@@ -93,24 +93,49 @@ class SupplierInvoiceRetryTest extends TestCase
         Queue::assertPushed(SendTelegramReceipt::class);
     }
 
-    public function test_paid_unlimited_without_supplier_asks_admin_only_for_missing_accounts(): void
+    public function test_paid_unlimited_without_supplier_notifies_owner_to_fill_only_four_missing_accounts(): void
     {
-        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 1, quantity: 2, mapped: false);
+        config(['services.telegram.token' => 'test-token', 'services.telegram.admin_telegram_chat_id' => '999123', 'app.url' => 'https://lhiestore.web.id']);
+        [$order, , $product] = $this->checkoutInvoice(unlimited: true, localStock: 6, quantity: 10, mapped: false);
+        Http::swap(new Factory);
+        $messageId = 122;
+        Http::fake([
+            'https://api.telegram.org/*/sendMessage' => function () use (&$messageId) {
+                return Http::response(['ok' => true, 'result' => ['message_id' => ++$messageId]]);
+            },
+            'https://api.telegram.org/*/deleteMessage' => Http::response(['ok' => true, 'result' => true]),
+        ]);
+        $effects = app(TelegramOutboundEffectService::class);
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        $pipeline->deliver($effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PENDING));
         app(OrderLifecycle::class)->applyManualCompletion($order);
         $item = $order->orderItems()->sole();
         $review = ManualFulfillmentReview::sole();
         $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, $review->reason);
-        $this->assertSame(1, $item->deferred_local_quantity);
+        $this->assertSame(4, $item->deferred_local_quantity);
         $this->assertSame(0, SupplierFulfillment::count());
         Queue::assertNotPushed(SendTelegramReceipt::class);
 
+        $paidNotice = $effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PAID);
+        $pipeline->deliver($paidNotice);
+        $pipeline->deliver($paidNotice->fresh());
+        $requests = Http::recorded();
+        $this->assertCount(3, $requests);
+        $this->assertStringEndsWith('/sendMessage', $requests[1][0]->url());
+        $this->assertStringContainsString('4 akun', $requests[1][0]['text']);
+        $link = 'https://lhiestore.web.id'.route('admin.manual-fulfillment-reviews.show', $review, absolute: false).'#local-credentials';
+        $this->assertContains(['text' => '🔐 Isi akun pesanan', 'url' => $link, 'style' => 'primary'], $requests[1][0]['reply_markup']['inline_keyboard'][0]);
+        $this->assertStringEndsWith('/deleteMessage', $requests[2][0]->url());
+        $this->assertSame(123, (int) $requests[2][0]['message_id']);
+
+        $manual = ['manual-1', 'manual-2', 'manual-3', 'manual-4'];
         app(ManualFulfillmentResolutionService::class)->provideLocalCredentials(
-            $review, User::factory()->create(['role' => UserRole::Owner]), [$item->id => ['manual-account']],
+            $review, User::factory()->create(['role' => UserRole::Owner]), [$item->id => $manual],
         );
 
         $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
         $this->assertEqualsCanonicalizing(
-            ['local-account-1', 'manual-account'],
+            [...array_map(fn (int $i): string => "local-account-{$i}", range(1, 6)), ...$manual],
             $item->stockItems()->get()->pluck('secret')->all(),
         );
         $this->assertSame(0, $product->fresh()->stock);

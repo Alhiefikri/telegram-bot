@@ -7,6 +7,7 @@ use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
+use App\Jobs\DeleteAdminPendingOrderNotification;
 use App\Jobs\ForwardManualPaymentProof;
 use App\Jobs\PublishSalesProofPost;
 use App\Jobs\SendAdminOrderExpiredNotification;
@@ -454,9 +455,14 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         $this->configureAdminTarget();
         Queue::fake();
         $order = $this->checkoutOrder();
+        $outboundEffects = app(TelegramOutboundEffectService::class);
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 123]])]);
+        $pipeline->deliver($outboundEffects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PENDING));
         app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
         $this->travel(120)->seconds();
-        $outboundEffects = app(TelegramOutboundEffectService::class);
+        $this->app->call([new DeleteAdminPendingOrderNotification($order->id), 'handle']);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/deleteMessage'));
         $effect = $outboundEffects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PAID);
         $sendCount = 0;
 
@@ -469,13 +475,14 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             'https://api.telegram.org/*' => Http::response(['ok' => true]),
         ]);
 
-        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
         $pipeline->deliver($effect);
         $pipeline->deliver($effect->fresh());
 
         $this->assertSame(TelegramOutboundEffectState::Unknown, $effect->fresh()->state);
         $this->assertSame(1, $sendCount);
         $this->assertNull($order->fresh()->admin_paid_order_notified_at);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/deleteMessage'));
+        $this->assertNull($order->fresh()->admin_pending_order_notification_deleted_at);
     }
 
     #[DataProvider('invalidAdminNotificationTelegramResponses')]

@@ -41,7 +41,7 @@ class TelegramAdminOrderNotifierTest extends TestCase
         $this->assertNull($order->admin_pending_order_notification_deleted_at);
     }
 
-    public function test_paid_order_notification_deletes_stored_pending_checkout_message_once(): void
+    public function test_cleanup_preserves_pending_card_without_acknowledged_replacement_in_the_same_chat(): void
     {
         config()->set('app.url', 'https://admin.example.test');
         config()->set('services.telegram.token', 'bot-token');
@@ -52,15 +52,12 @@ class TelegramAdminOrderNotifierTest extends TestCase
 
         $order = $this->paidOrderWithPendingAdminMessage();
 
-        app(TelegramAdminOrderNotifier::class)->sendPaid($order);
-        app(TelegramAdminOrderNotifier::class)->sendPaid($order->fresh());
+        $notifier = app(TelegramAdminOrderNotifier::class);
+        $notifier->deletePending($order);
+        $notifier->deletePending($order, '888');
 
-        $deletes = Http::recorded(fn ($request) => str_ends_with($request->url(), '/deleteMessage'));
-        $this->assertCount(1, $deletes);
-        $deleteRequest = $deletes->first()[0];
-        $this->assertSame('999', (string) $deleteRequest['chat_id']);
-        $this->assertSame(321, (int) $deleteRequest['message_id']);
-        $this->assertNotNull($order->fresh()->admin_pending_order_notification_deleted_at);
+        Http::assertNothingSent();
+        $this->assertNull($order->fresh()->admin_pending_order_notification_deleted_at);
     }
 
     public function test_expired_order_notification_is_private_to_admin_and_includes_buyer_context(): void

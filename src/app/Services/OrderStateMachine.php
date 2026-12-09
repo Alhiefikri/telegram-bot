@@ -482,7 +482,6 @@ class OrderStateMachine implements OrderLifecycle
         if ($order->order_status === OrderStatus::Completed) {
             $this->recordGuestNotification($order, GuestOrderNotificationEvent::FulfillmentCompleted);
         }
-        $this->dispatchAdminPendingNotificationDelete($order);
 
         $salesProofEnabled = ! $credentialHold && ! $this->supplierFulfillment()->hasPending($order)
             && ($order->api_order_claim_id === null || app(SalesProofEligibility::class)->rejectionReason($order) === null)
