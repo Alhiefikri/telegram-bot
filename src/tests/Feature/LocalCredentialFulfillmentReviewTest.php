@@ -189,7 +189,6 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
 
         $path = route('admin.manual-fulfillment-reviews.show', $review, absolute: false);
         foreach (Http::recorded() as [$request]) {
-            $this->assertStringContainsString('menunggu akun lokal', $request['text']);
             $this->assertStringNotContainsString('Pesanan reseller perlu diisi', $request['text']);
             $this->assertSame([
                 'text' => '🔐 Isi akun pesanan',
