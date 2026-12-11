@@ -12,10 +12,10 @@
     "php": "^8.3",
     "brick/math": "^0.18",
     "chillerlan/php-qrcode": "^5.0.5",
-    "guzzlehttp/guzzle": "^7.15.2",
+    "guzzlehttp/guzzle": "^7.17.4",
     "kornrunner/keccak": "^1.1",
-    "laravel/framework": "^13.44.1",
-    "league/commonmark": "^2.9.0"
+    "laravel/framework": "^13.46.0",
+    "league/commonmark": "^2.10.9"
   },
   "require-dev": {
     "brianium/paratest": "^7.20",
