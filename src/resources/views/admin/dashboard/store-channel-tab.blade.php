@@ -64,12 +64,29 @@
                     @error('channel_username', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
                     @error('channel_link', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
 
-                    <form method="POST" action="{{ $storeChannel['update_url'] }}" class="mt-4 space-y-3">
+                    <form method="POST" action="{{ $storeChannel['update_url'] }}" enctype="multipart/form-data" class="mt-4 space-y-3">
                         @csrf
                         <x-admin-dashboard.field-label for="store-channel-username">Username channel (@channel)</x-admin-dashboard.field-label>
                         <x-admin-dashboard.input id="store-channel-username" name="channel_username" value="{{ old('channel_username', $storeChannel['setting']->channel_username) }}" placeholder="@lhie_store" />
                         <x-admin-dashboard.field-label for="store-channel-link">Link channel publik</x-admin-dashboard.field-label>
                         <x-admin-dashboard.input id="store-channel-link" name="channel_link" value="{{ old('channel_link', $storeChannel['setting']->channel_link) }}" placeholder="https://t.me/lhie_store" />
+                        <x-admin-dashboard.field-label for="store-log-group-chat-id">Chat ID Grup Log</x-admin-dashboard.field-label>
+                        <x-admin-dashboard.input id="store-log-group-chat-id" name="log_group_chat_id" value="{{ old('log_group_chat_id', $storeChannel['setting']->log_group_chat_id) }}" aria-describedby="store-log-group-hint" />
+                        <p id="store-log-group-hint" class="text-xs leading-5 text-admin-muted">Tambahkan bot sebagai admin grup, lalu masukkan Chat ID negatif. Bot mengirim pesan tes saat grup berubah. Stok habis, stok bertambah, dan top-up baru diposting ke grup. Sales Proof masuk ke grup jika diaktifkan. Invoice pembeli tetap dikirim lewat DM.</p>
+                        @error('log_group_chat_id', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
+                        @if($storeChannel['can_manage'])
+                            <x-admin-dashboard.field-label for="wallet-log-banner">Gambar Wallet Funded</x-admin-dashboard.field-label>
+                            <div x-data="{ fileName: 'Belum ada file yang dipilih' }">
+                                <x-admin-dashboard.file-upload id="wallet-log-banner" name="wallet_log_banner" label="Pilih gambar Wallet Funded" feedback-expression="fileName"
+                                    x-on:change="fileName = $event.target.files[0]?.name ?? 'Belum ada file yang dipilih'" />
+                            </div>
+                            <p class="text-xs text-admin-muted">Satu gambar untuk semua top-up IDR dan USDT. JPG, PNG, atau WebP, maksimal 5 MB.</p>
+                            @if($storeChannel['setting']->wallet_log_banner_path)
+                                <img class="h-24 max-w-full rounded-lg object-contain" src="{{ \Illuminate\Support\Facades\Storage::disk('public')->url($storeChannel['setting']->wallet_log_banner_path) }}" alt="Gambar Wallet Funded aktif">
+                                <x-admin-dashboard.checkbox name="remove_wallet_log_banner">Hapus gambar saat disimpan</x-admin-dashboard.checkbox>
+                            @endif
+                            @error('wallet_log_banner', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
+                        @endif
                         <x-admin-dashboard.telegram-status :details="$storeChannel['details']" />
                         <x-admin-dashboard.checkbox name="sales_proof_enabled" :checked="old('sales_proof_enabled', $storeChannel['setting']->sales_proof_enabled)">
                             Sales Proof Post

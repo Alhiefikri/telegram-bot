@@ -2,10 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Enums\TelegramOutboundEffectType;
 use App\Enums\UserRole;
+use App\Jobs\PublishBalanceTopUpChannelProof;
 use App\Models\Customer;
 use App\Models\CustomerUsdtBalanceEntry;
 use App\Models\CustomerUsdtFundingPolicy;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use App\Models\User;
 use App\Services\Telegram\TelegramBotClient;
@@ -25,6 +28,8 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\BscUsdtRailRpcFixture;
 use Tests\Support\UsdtTopUpTestCase;
@@ -62,6 +67,38 @@ class UsdtTopUpSettlementTest extends UsdtTopUpTestCase
         $this->assertSame(1, TelegramOutboundEffect::count());
         $this->assertSame(0, DB::table('payments')->count());
         $this->assertSame(0, DB::table('store_balance_entries')->count());
+    }
+
+    public function test_group_log_recovery_posts_confirmed_usdt_once_without_repeating_credit(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-10012345',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        config(['services.telegram.token' => 'fixture-token', 'services.telegram.api_base_url' => 'https://api.telegram.org']);
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 81]])]);
+        $this->settle();
+        $this->travel(2)->minutes();
+        $this->settle();
+        $effect = TelegramOutboundEffect::query()->where('effect_type', TelegramOutboundEffectType::BalanceTopUpChannelProof->value)->sole();
+        $this->artisan('telegram:recover-outbound', ['--chunk' => 25])->assertSuccessful();
+        Queue::assertPushed(PublishBalanceTopUpChannelProof::class, fn ($job) => $job->effectId === (string) $effect->id);
+        $job = new PublishBalanceTopUpChannelProof((string) $this->target->id, effectId: (string) $effect->id);
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('-10012345', (string) $request['chat_id']);
+        $this->assertStringContainsString('1 USDT', $request['text']);
+        $this->assertStringNotContainsString((string) $this->target->id, $request['text']);
+        $this->assertStringNotContainsString((string) $this->customer->telegram_id, $request['text']);
+        $this->assertSame(1, CustomerUsdtBalanceEntry::count());
+        $this->assertSame(1_000_000, (int) DB::table('customer_usdt_balance_accounts')->value('balance_micro'));
+        $this->assertDatabaseHas('telegram_outbound_effects', [
+            'effect_type' => TelegramOutboundEffectType::UsdtTopUpReceipt->value,
+            'telegram_chat_id' => (string) $this->customer->telegram_id,
+        ]);
     }
 
     #[DataProvider('toleranceDeposits')]

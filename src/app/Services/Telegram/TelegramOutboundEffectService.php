@@ -9,6 +9,7 @@ use App\Enums\StoreBalanceEntryKind;
 use App\Enums\StoreBalanceTopUpStatus;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
+use App\Enums\UsdtBalanceEntryKind;
 use App\Jobs\SendTelegramReceipt;
 use App\Jobs\SendTelegramReceiptActionPanel;
 use App\Jobs\SendTelegramReceiptTxt;
@@ -160,6 +161,8 @@ class TelegramOutboundEffectService
 
     public const TEMPLATE_BALANCE_TOP_UP_OWNER_ALERT = 'balance-top-up-owner-alert-v1';
 
+    public const TEMPLATE_STORE_LOG_TOP_UP = 'store-log-top-up-v1';
+
     public const TEMPLATE_BALANCE_TOP_UP_CHANNEL_PROOF = 'balance-top-up-channel-proof-v1';
 
     public const TEMPLATE_OWNER_COMPENSATION_NOTIFICATION = 'balance-owner-compensation-v1';
@@ -201,6 +204,8 @@ class TelegramOutboundEffectService
 
     /** Photo-capable Sales Proof effects materialized after the invoice cutover. */
     public const TEMPLATE_SALES_PROOF = 'sales-proof-post-v2';
+
+    public const TEMPLATE_STORE_LOG_SALE = 'store-log-sale-v1';
 
     public const TEMPLATE_STOCK_NOTIFICATION = 'stock-notification-v1';
 
@@ -528,7 +533,9 @@ class TelegramOutboundEffectService
         $chatId = $this->adminTargetChatId();
         if ($chatId === null
             || $topUp->status !== StoreBalanceTopUpStatus::Paid
-            || $topUp->settled_at === null) {
+            || $topUp->settled_at === null
+            || StoreChannelSetting::current()->logGroupFor($topUp->settled_at) !== null
+            || $this->forBalanceTopUpChannelProof((string) $topUp->getKey())?->target_type === 'store_log_group') {
             return null;
         }
 
@@ -562,12 +569,12 @@ class TelegramOutboundEffectService
     public function recordBalanceTopUpChannelProof(StoreBalanceTopUp $topUp): ?TelegramOutboundEffect
     {
         $setting = StoreChannelSetting::current();
-        $chatId = trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
-        if (! $setting->sales_proof_enabled
-            || $chatId === ''
+        $group = $setting->logGroupFor($topUp->settled_at);
+        $chatId = $group ?? trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
+        if ($chatId === ''
+            || ($group === null && (! $setting->sales_proof_enabled || $setting->log_group_chat_id !== null || $topUp->settledPaymentTotal() === null))
             || $topUp->status !== StoreBalanceTopUpStatus::Paid
             || $topUp->settled_at === null
-            || $topUp->settledPaymentTotal() === null
             || (int) $topUp->amount <= 0) {
             return null;
         }
@@ -582,21 +589,47 @@ class TelegramOutboundEffectService
                 'effect_type' => self::TYPE_BALANCE_TOP_UP_CHANNEL_PROOF,
                 'source_type' => StoreBalanceTopUp::class,
                 'source_id' => (string) $topUp->getKey(),
-                'target_type' => 'store_channel',
+                'target_type' => $group === null ? 'store_channel' : 'store_log_group',
                 'telegram_chat_id' => $chatId,
                 'queue' => self::SALES_PROOF_QUEUE,
-                'telegram_method' => 'sendPhoto',
-                'locale' => 'en',
-                'template_version' => self::TEMPLATE_BALANCE_TOP_UP_CHANNEL_PROOF,
+                'telegram_method' => $group === null ? 'sendPhoto' : 'sendMessage',
+                'locale' => $group === null ? 'en' : 'id',
+                'template_version' => $group === null ? self::TEMPLATE_BALANCE_TOP_UP_CHANNEL_PROOF : self::TEMPLATE_STORE_LOG_TOP_UP,
                 'state' => TelegramOutboundEffectState::Pending->value,
                 'attempts' => 0,
                 'next_attempt_at' => now(),
                 'outcome_metadata' => [
                     'delivery_context' => 'balance_top_up_channel_proof',
-                    'delivery_method' => 'sendPhoto',
+                    'delivery_method' => $group === null ? 'sendPhoto' : 'sendMessage',
                 ],
             ],
         );
+    }
+
+    public function recordUsdtTopUpGroupProof(CustomerUsdtTopUp $target, CustomerUsdtBalanceEntry $entry): void
+    {
+        $group = StoreChannelSetting::current()->logGroupFor($entry->created_at);
+        if ($group === null || $entry->kind !== UsdtBalanceEntryKind::FundingCredit || $entry->amount_micro <= 0) {
+            return;
+        }
+
+        $key = 'usdt-top-up:'.$target->getKey().':group-proof:v1';
+        TelegramOutboundEffect::query()->firstOrCreate(['effect_key' => $key], [
+            'effect_group_key' => $key,
+            'sequence' => 1,
+            'effect_type' => self::TYPE_BALANCE_TOP_UP_CHANNEL_PROOF,
+            'source_type' => CustomerUsdtTopUp::class,
+            'source_id' => (string) $target->getKey(),
+            'target_type' => 'store_log_group',
+            'telegram_chat_id' => $group,
+            'queue' => self::SALES_PROOF_QUEUE,
+            'telegram_method' => 'sendMessage',
+            'locale' => 'id',
+            'template_version' => self::TEMPLATE_STORE_LOG_TOP_UP,
+            'state' => TelegramOutboundEffectState::Pending->value,
+            'attempts' => 0,
+            'next_attempt_at' => now(),
+        ]);
     }
 
     /** Materialize the obligation inside the money/auth transaction. Recovery dispatches it. */
@@ -1393,7 +1426,8 @@ class TelegramOutboundEffectService
             return null;
         }
 
-        $chatId = trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
+        $groupId = $setting->logGroupFor($post->created_at);
+        $chatId = $groupId ?? trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
         if ($chatId === '') {
             $this->markSalesProofUnpublishable($post, 'Store Channel chat is not configured.');
 
@@ -1419,12 +1453,12 @@ class TelegramOutboundEffectService
                 'effect_type' => self::TYPE_SALES_PROOF,
                 'source_type' => Order::class,
                 'source_id' => (string) $order->getKey(),
-                'target_type' => 'store_channel',
+                'target_type' => $groupId === null ? 'store_channel' : 'store_log_group',
                 'telegram_chat_id' => $chatId,
                 'queue' => self::SALES_PROOF_QUEUE,
-                'telegram_method' => 'sendPhoto',
-                'locale' => 'en',
-                'template_version' => self::TEMPLATE_SALES_PROOF,
+                'telegram_method' => $groupId === null ? 'sendPhoto' : 'sendMessage',
+                'locale' => $groupId === null ? 'en' : 'id',
+                'template_version' => $groupId === null ? self::TEMPLATE_SALES_PROOF : self::TEMPLATE_STORE_LOG_SALE,
                 'state' => $projectionState,
                 'attempts' => (int) $post->attempts,
                 'next_attempt_at' => in_array($projectionState, [
@@ -2354,6 +2388,12 @@ class TelegramOutboundEffectService
             $locked = TelegramOutboundEffect::query()->lockForUpdate()->findOrFail($effect->getKey());
             if (! $this->isReviewable($locked)) {
                 throw new InvalidArgumentException('Only unknown or manual-review effects can be resent.');
+            }
+            if ($locked->effect_type === self::TYPE_STOCK_NOTIFICATION_RECIPIENT
+                && $locked->source_type === StockNotificationRecipient::class
+                && StockNotificationRecipient::query()->whereKey($locked->source_id)
+                    ->whereHas('event', fn ($event) => $event->whereNull('retired_at'))->doesntExist()) {
+                throw new InvalidArgumentException('Stock notification recipient is unavailable or its event is retired.');
             }
 
             $groupKey = (string) ($locked->effect_group_key ?: $locked->effect_key);

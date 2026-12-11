@@ -157,6 +157,33 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $this->assertSame(0, AuditLog::query()->where('action', 'product_stock_item.deleted')->where('subject_id', (string) $product->id)->count());
     }
 
+    public function test_sold_out_group_transition_never_fans_out_to_customers(): void
+    {
+        Queue::fake();
+        $this->fakeTelegramHttp();
+        $this->configureChannel();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        Customer::factory()->create(['telegram_id' => 710008]);
+        $product = $this->productWithStock('Group sold-out product', ['sold-out-secret']);
+        app(ProductStockItemManager::class)->deleteAvailable($product, ProductStockItem::sole(), User::factory()->create());
+        $this->captureDeletionJob($product->id)->handle(
+            app(ProductStockDeletionFakeSalesProofAggregator::class),
+            app(FakeSalesProofPostPublisher::class),
+        );
+
+        $movement = InventoryMovement::query()->where('product_id', $product->id)->latest('id')->firstOrFail();
+        $pipeline = app(StockNotificationDeliveryPipeline::class);
+        $this->assertSame(1, $pipeline->deliver($movement->id, 100)['processed']);
+        $this->assertSame(0, $pipeline->deliver($movement->id, 100)['processed']);
+        $this->assertSame('store_log_group', StockNotificationRecipient::query()->sole()->recipient_type);
+        $this->assertStringContainsString('Sold out', $this->telegramMessageRequests('-100555')->sole()[0]['text']);
+        $this->assertCount(0, $this->telegramMessageRequests('710008'));
+        $this->assertCount(0, $this->telegramMessageRequests('-100123'));
+    }
+
     public function test_sold_out_transition_sends_channel_and_all_customers_once_without_admin_or_checkout_button(): void
     {
         Queue::fake();

@@ -16,12 +16,20 @@ class StoreChannelSetting extends Model
             'sales_proof_enabled' => 'boolean',
             'last_tested_at' => 'datetime',
             'last_test_success' => 'boolean',
+            'log_group_activated_at' => 'datetime',
         ];
     }
 
     public static function current(): self
     {
         return self::query()->where('singleton_key', self::SINGLETON_KEY)->first() ?? new self(['singleton_key' => self::SINGLETON_KEY]);
+    }
+
+    public function logGroupFor(?\DateTimeInterface $createdAt): ?string
+    {
+        return $createdAt !== null && $this->log_group_activated_at !== null && $createdAt >= $this->log_group_activated_at
+            ? $this->log_group_chat_id
+            : null;
     }
 
     public function publicUrl(): ?string

@@ -16,9 +16,13 @@ class CustomEmojiCapability
 
     public const CHANNEL_CACHE_KEY = 'telegram.custom-emoji-channel-unavailable';
 
+    public const GROUP_CACHE_KEY = 'telegram.custom-emoji-group-unavailable';
+
     public const SCOPE_MESSAGES = 'messages';
 
     public const SCOPE_CHANNEL = 'channel';
+
+    public const SCOPE_GROUP = 'group';
 
     /**
      * Every wrapper a renderer can produce, including catalog wrappers written
@@ -54,6 +58,7 @@ class CustomEmojiCapability
         if ($scope === null) {
             Cache::forget(self::CACHE_KEY);
             Cache::forget(self::CHANNEL_CACHE_KEY);
+            Cache::forget(self::GROUP_CACHE_KEY);
 
             return;
         }
@@ -63,7 +68,11 @@ class CustomEmojiCapability
 
     private function cacheKey(string $scope): string
     {
-        return $scope === self::SCOPE_CHANNEL ? self::CHANNEL_CACHE_KEY : self::CACHE_KEY;
+        return match ($scope) {
+            self::SCOPE_CHANNEL => self::CHANNEL_CACHE_KEY,
+            self::SCOPE_GROUP => self::GROUP_CACHE_KEY,
+            default => self::CACHE_KEY,
+        };
     }
 
     /**

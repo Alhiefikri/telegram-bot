@@ -18,7 +18,7 @@ final class AdminPaidOrderOutcome
         return $order->api_order_claim_id === null && filled($order->customer?->telegram_id);
     }
 
-    /** @return array{ready: bool, resolved: bool, lines: list<string>, action: string} */
+    /** @return array{ready: bool, resolved: bool, intervention: bool, lines: list<string>, action: string} */
     public function read(Order $order): array
     {
         $fulfillments = SupplierFulfillment::query()->with(['purchases.supplier', 'manualHandoffs'])->where('order_id', $order->id)->get()->keyBy('order_item_id');
@@ -115,7 +115,7 @@ final class AdminPaidOrderOutcome
                 : ($deadline ? 'belum selesai setelah 120 detik' : 'perlu pemeriksaan'));
         }
 
-        return ['ready' => $resolved || $intervention || $deadline || $paidAt === null, 'resolved' => $resolved, 'lines' => $lines,
+        return ['ready' => $resolved || $intervention || $deadline || $paidAt === null, 'resolved' => $resolved, 'intervention' => $intervention, 'lines' => $lines,
             'action' => $resolved && $complete ? 'Order selesai. Tidak perlu proses ulang.'
                 : 'Periksa dashboard / Manual Delivery Review. Jangan beli ulang, refund, atau kirim ulang sebelum diperiksa.'];
     }

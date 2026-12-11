@@ -7,6 +7,7 @@ use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Models\Customer;
 use App\Models\StoreBalanceTopUp;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
@@ -241,16 +242,22 @@ final class StoreBalanceTopUpOutbound
 
     public function recoverMissingPaidNotifications(int $chunk = 100): int
     {
+        $cutover = StoreChannelSetting::current()->log_group_activated_at;
+
         return $this->recoverMissingFromQuery(
             'topup_paid_notifications',
             $this->topUpsQuery()
                 ->where('status', StoreBalanceTopUpStatus::Paid->value)
                 ->where('settled_at', '>=', now()->subDays(7))
+                ->when($cutover !== null, fn (Builder $query) => $query->where('settled_at', '<', $cutover))
                 ->whereNotExists(function ($effects): void {
                     $effects->selectRaw('1')
                         ->from('telegram_outbound_effects')
                         ->where('telegram_outbound_effects.source_type', StoreBalanceTopUp::class)
-                        ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpPaidNotification->value)
+                        ->where(fn ($notice) => $notice->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpPaidNotification->value)
+                            ->orWhere(fn ($group) => $group
+                                ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpChannelProof->value)
+                                ->where('telegram_outbound_effects.target_type', 'store_log_group')))
                         ->whereRaw('telegram_outbound_effects.source_id = CAST(store_balance_top_ups.id AS TEXT)');
                 })
                 ->orderBy('id'),
@@ -557,11 +564,16 @@ final class StoreBalanceTopUpOutbound
     /** @return Builder<StoreBalanceTopUp> */
     private function missingChannelProofsQuery(): Builder
     {
+        $cutover = StoreChannelSetting::current()->log_group_activated_at;
+
         return $this->topUpsQuery()
             ->where('status', StoreBalanceTopUpStatus::Paid->value)
             ->whereNotNull('settled_at')
             ->where('settled_at', '>=', now()->subDays(self::CHANNEL_PROOF_RECOVERY_WINDOW_DAYS))
-            ->where(fn (Builder $query) => $query->whereNotNull('provider_total_payment')->orWhere('settled_provider', 'manual'))
+            ->when($cutover !== null,
+                fn (Builder $query) => $query->where('settled_at', '>=', $cutover),
+                fn (Builder $query) => $query->where(fn (Builder $funded) => $funded
+                    ->whereNotNull('provider_total_payment')->orWhere('settled_provider', 'manual')))
             ->whereNotExists(function ($effects): void {
                 $effects
                     ->selectRaw('1')

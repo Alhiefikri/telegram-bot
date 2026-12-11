@@ -692,9 +692,11 @@ class TelegramBotClient
      */
     private function customEmojiScope(array $options): string
     {
-        return ($options[self::CUSTOM_EMOJI_SCOPE_OPTION] ?? null) === CustomEmojiCapability::SCOPE_CHANNEL
-            ? CustomEmojiCapability::SCOPE_CHANNEL
-            : CustomEmojiCapability::SCOPE_MESSAGES;
+        return match ($options[self::CUSTOM_EMOJI_SCOPE_OPTION] ?? null) {
+            CustomEmojiCapability::SCOPE_CHANNEL => CustomEmojiCapability::SCOPE_CHANNEL,
+            CustomEmojiCapability::SCOPE_GROUP => CustomEmojiCapability::SCOPE_GROUP,
+            default => CustomEmojiCapability::SCOPE_MESSAGES,
+        };
     }
 
     /** @param array<string, mixed> $payload */

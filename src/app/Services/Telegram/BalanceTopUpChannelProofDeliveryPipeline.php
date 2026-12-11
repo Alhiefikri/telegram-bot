@@ -3,13 +3,19 @@
 namespace App\Services\Telegram;
 
 use App\Enums\StoreBalanceTopUpStatus;
+use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
+use App\Enums\UsdtBalanceEntryKind;
+use App\Models\CustomerUsdtTopUp;
 use App\Models\StoreBalanceTopUp;
 use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
+use App\Services\Admin\ProductImageOptimizer;
 use App\Services\PaidInvoice\PaidInvoiceRenderer;
 use App\Services\PaidInvoice\PaidInvoiceTopUpPresentationAdapter;
 use App\Storefront\StorefrontUrl;
+use App\Support\Money;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Throwable;
 
@@ -30,6 +36,8 @@ final class BalanceTopUpChannelProofDeliveryPipeline
         private readonly PaidInvoiceRenderer $invoiceRenderer,
         private readonly PaidInvoiceTopUpPresentationAdapter $invoicePresentation,
         private readonly StorefrontUrl $urls,
+        private readonly TelegramUiIcons $icons,
+        private readonly ProductImageOptimizer $images,
     ) {}
 
     public function deliver(TelegramOutboundEffect $effect): void
@@ -44,10 +52,16 @@ final class BalanceTopUpChannelProofDeliveryPipeline
         }
 
         try {
+            $setting = StoreChannelSetting::current();
+            if ($claimed->template_version === TelegramOutboundEffectService::TEMPLATE_STORE_LOG_TOP_UP) {
+                $this->publishGroupLog($claimed, $setting);
+
+                return;
+            }
+
             $topUp = StoreBalanceTopUp::query()
                 ->with('customer')
                 ->findOrFail($claimed->source_id);
-            $setting = StoreChannelSetting::current();
 
             if (! $setting->sales_proof_enabled) {
                 $this->finalizeNotDeliverable($claimed, 'proof_disabled', 'Sales Proof Post is disabled.');
@@ -117,6 +131,56 @@ final class BalanceTopUpChannelProofDeliveryPipeline
                 throw $exception;
             }
         }
+    }
+
+    private function publishGroupLog(TelegramOutboundEffect $effect, StoreChannelSetting $setting): void
+    {
+        if ($setting->log_group_chat_id === null || $setting->log_group_chat_id !== $effect->telegram_chat_id) {
+            $this->finalizeNotDeliverable($effect, 'proof_target_missing', 'Grup Log top-up tidak lagi dikonfigurasi untuk tujuan ini.');
+
+            return;
+        }
+
+        $amount = match ($effect->source_type) {
+            StoreBalanceTopUp::class => StoreBalanceTopUp::query()
+                ->whereKey($effect->source_id)->where('status', StoreBalanceTopUpStatus::Paid->value)
+                ->whereNotNull('settled_at')->where('currency', 'IDR')->value('amount'),
+            CustomerUsdtTopUp::class => DB::table('customer_usdt_top_up_resolutions as resolution')
+                ->join('customer_usdt_balance_entries as entry', 'entry.id', '=', 'resolution.entry_id')
+                ->where('resolution.top_up_id', $effect->source_id)
+                ->where('entry.kind', UsdtBalanceEntryKind::FundingCredit->value)
+                ->value('entry.amount_micro'),
+            default => null,
+        };
+        if ((int) $amount <= 0) {
+            $this->finalizeNotDeliverable($effect, 'balance_top_up_proof_not_eligible', 'Top-up belum memiliki saldo yang dikreditkan.');
+
+            return;
+        }
+
+        $scope = CustomEmojiCapability::SCOPE_GROUP;
+        $usdt = $effect->source_type === CustomerUsdtTopUp::class;
+        $credit = $usdt ? Money::usdt($amount) : Money::rupiah($amount);
+        $message = $this->icons->renderTextIcon('message.success', $scope).' <b>Wallet funded</b>'
+            ."\n".$this->icons->renderTextIcon('message.cash', $scope).' <b>Amount credited:</b> '.$credit;
+        $markup = ['inline_keyboard' => [[[
+            ...$this->icons->apply('menu.products', 'Visit Store', $scope, preserveFallbackOnRejection: true),
+            'style' => 'primary',
+            'url' => $this->shoppingButtonUrl(),
+        ]]]];
+        $options = ['parse_mode' => 'HTML', TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => $scope];
+        $photo = $this->images->telegramPhoto($setting->wallet_log_banner_path);
+        $method = $photo === null ? 'sendMessage' : 'sendPhoto';
+        if ($effect->telegram_method !== $method && ! TelegramOutboundEffect::query()->whereKey($effect->getKey())
+            ->where('state', TelegramOutboundEffectState::Sending->value)
+            ->where('claim_token', $effect->claim_token)->update(['telegram_method' => $method])) {
+            return;
+        }
+        $response = $photo === null
+            ? $this->bot->sendMessage($effect->telegram_chat_id, $message, $markup, $options)
+            : $this->bot->sendPhoto($effect->telegram_chat_id, $photo['contents'], $photo['filename'], $message, $markup, $options);
+        $messageId = $this->responseValidator->messageIdFromResponse($response, 'Telegram top-up group log');
+        $this->ledger->finalizeSent((string) $effect->getKey(), (string) $effect->claim_token, $messageId);
     }
 
     private function eligible(StoreBalanceTopUp $topUp): bool

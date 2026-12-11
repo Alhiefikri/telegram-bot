@@ -11,6 +11,7 @@ use App\Services\Catalog\CatalogFamilyIconResolver;
 use App\Services\Pricing\ProductPriceTierQuote;
 use App\Services\Pricing\ProductQuantityPricing;
 use App\Storefront\StorefrontUrl;
+use App\Support\Money;
 use App\Support\StockDisplay;
 use InvalidArgumentException;
 use Throwable;
@@ -25,6 +26,7 @@ class TelegramProductNotificationService
         private ProductQuantityPricing $pricing,
         private TelegramProductNameRenderer $productNames,
         private CatalogFamilyIconResolver $familyIcons,
+        private TelegramUiIcons $uiIcons,
     ) {}
 
     public function notifyProductCreated(Product $product): array
@@ -142,6 +144,7 @@ class TelegramProductNotificationService
         int $limit = 100,
         ?ProductPriceTierQuote $promotedTier = null,
         bool $promotedTierResolved = false,
+        ?string $logGroupChatId = null,
     ): array {
         $product = $product->fresh();
         $customerCursor = max(0, $customerCursor);
@@ -155,25 +158,34 @@ class TelegramProductNotificationService
             return ['deliveries' => [], 'next_cursor' => $customerCursor, 'has_more' => false];
         }
 
-        if (! $promotedTierResolved) {
+        if ($logGroupChatId === null && ! $promotedTierResolved) {
             $promotedTier = $this->promotedTier($product, $availableBefore, $availableStock);
         }
         $icon = $this->familyIcons->forProduct($product);
-        $channelChatId = $this->storeChannelChatId();
+        $channelChatId = $logGroupChatId ?? $this->storeChannelChatId();
+        $scope = $logGroupChatId === null ? CustomEmojiCapability::SCOPE_CHANNEL : CustomEmojiCapability::SCOPE_GROUP;
         $deliveries = [];
         if ($customerCursor === 0 && $channelChatId) {
             $deliveries[] = [
                 'customer_id' => null,
-                'recipient_type' => 'store_channel',
+                'recipient_type' => $logGroupChatId === null ? 'store_channel' : 'store_log_group',
                 'telegram_id' => $channelChatId,
                 'locale' => null,
-                'text' => $this->storeChannelRestockMessage($product, $icon, $addedQuantity, $availableStock, $promotedTier),
-                'reply_markup' => $this->storeChannelProductReplyMarkup($product),
+                'text' => $logGroupChatId === null
+                    ? $this->storeChannelRestockMessage($product, $icon, $addedQuantity, $availableStock, $promotedTier, $scope)
+                    : $this->groupRestockMessage($product, $icon, $addedQuantity, $availableStock),
+                'reply_markup' => $logGroupChatId === null ? $this->storeChannelProductReplyMarkup($product) : [
+                    'inline_keyboard' => [[[
+                        ...$this->uiIcons->apply('menu.products', 'Buy Now', $scope, preserveFallbackOnRejection: true),
+                        'url' => $this->urls->telegramProductStartUrl($product),
+                        'style' => 'primary',
+                    ]]],
+                ],
                 'photo_path' => $this->telegramImagePath($product),
             ];
         }
 
-        if (! $this->shouldNotifyCustomers($availableBefore, $channelChatId)) {
+        if ($logGroupChatId !== null || ! $this->shouldNotifyCustomers($availableBefore, $channelChatId)) {
             return ['deliveries' => $deliveries, 'next_cursor' => $customerCursor, 'has_more' => false];
         }
 
@@ -225,7 +237,7 @@ class TelegramProductNotificationService
      *     has_more:bool
      * }
      */
-    public function productSoldOutDeliveryBatch(Product $product, int $customerCursor = 0, int $limit = 100): array
+    public function productSoldOutDeliveryBatch(Product $product, int $customerCursor = 0, int $limit = 100, ?string $logGroupChatId = null): array
     {
         $product = $product->fresh();
         $customerCursor = max(0, $customerCursor);
@@ -237,16 +249,22 @@ class TelegramProductNotificationService
 
         $icon = $this->familyIcons->forProduct($product);
         $deliveries = [];
-        if ($customerCursor === 0 && ($channelChatId = $this->storeChannelChatId())) {
+        if ($customerCursor === 0 && ($channelChatId = $logGroupChatId ?? $this->storeChannelChatId())) {
             $deliveries[] = [
                 'customer_id' => null,
-                'recipient_type' => 'store_channel',
+                'recipient_type' => $logGroupChatId === null ? 'store_channel' : 'store_log_group',
                 'telegram_id' => $channelChatId,
                 'locale' => null,
-                'text' => $this->storeChannelSoldOutMessage($product, $icon),
+                'text' => $logGroupChatId === null
+                    ? $this->storeChannelSoldOutMessage($product, $icon)
+                    : "🔴 <b>Sold out</b>\n".$this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
                 'reply_markup' => [],
                 'photo_path' => null,
             ];
+        }
+
+        if ($logGroupChatId !== null) {
+            return ['deliveries' => $deliveries, 'next_cursor' => $customerCursor, 'has_more' => false];
         }
 
         $customers = Customer::query()
@@ -467,9 +485,52 @@ class TelegramProductNotificationService
         }
     }
 
-    private function renderStoreChannelProductName(Product $product, CatalogIconSelection $icon): string
+    private function renderStoreChannelProductName(Product $product, CatalogIconSelection $icon, string $scope): string
     {
-        return $this->productNames->renderSelection($product->name, $icon, CustomEmojiCapability::SCOPE_CHANNEL);
+        return $this->productNames->renderSelection($product->name, $icon, $scope);
+    }
+
+    private function groupRestockMessage(Product $product, CatalogIconSelection $icon, int $added, int $available): string
+    {
+        $lines = [
+            '🔔 <b>'.($available === $added && ! $product->manual_unlimited ? 'Back in stock' : 'Stock added').'</b>',
+            $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
+            '<b>Price:</b> '.$this->groupUnitPrice($product->price_amount, $product->usdt_price_amount),
+        ];
+
+        try {
+            $tiers = $this->pricing->quote($product, 1)->orderedTiers;
+        } catch (InvalidArgumentException $exception) {
+            report($exception);
+            $tiers = [];
+        }
+
+        $bulk = [];
+        foreach ($tiers as $tier) {
+            if (! $product->manual_unlimited && $tier->minimumQuantity > $available) {
+                break;
+            }
+            $bulk[] = $tier->minimumQuantity.'+ · '.$this->groupUnitPrice(
+                $tier->priceAmount,
+                $tier->usdtPriceAmount ?? $product->usdt_price_amount,
+            );
+        }
+        if ($bulk !== []) {
+            $lines[] = '';
+            $lines[] = '<b>Bulk price per unit</b>';
+            array_push($lines, ...$bulk);
+        }
+        $lines[] = '';
+        $lines[] = $product->manual_unlimited
+            ? '<b>Available:</b> Unlimited'
+            : '<b>Available:</b> '.number_format($available).' (+'.number_format($added).')';
+
+        return implode("\n", $lines);
+    }
+
+    private function groupUnitPrice(int $idr, ?int $usdt): string
+    {
+        return Money::rupiah($idr).($usdt === null ? '' : ' / '.Money::usdt($usdt));
     }
 
     private function storeChannelRestockMessage(
@@ -478,6 +539,7 @@ class TelegramProductNotificationService
         int $addedQuantity,
         int $availableStock,
         ?ProductPriceTierQuote $promotedTier = null,
+        string $scope = CustomEmojiCapability::SCOPE_CHANNEL,
     ): string {
         $locale = TelegramLocale::STORE_CHANNEL_LOCALE;
         $unitPrice = $this->locale->translateLocale($locale, 'notification.store_channel.restock.price', [
@@ -493,6 +555,7 @@ class TelegramProductNotificationService
             $this->locale->translateLocale($locale, 'notification.store_channel.restock.title', ['product' => $this->renderStoreChannelProductName(
                 $product,
                 $icon,
+                $scope,
             )]),
             ...($product->manual_unlimited ? [] : [$this->locale->translateLocale($locale, 'notification.store_channel.restock.added', [
                 'quantity' => $addedQuantity,
@@ -516,12 +579,12 @@ class TelegramProductNotificationService
         return implode("\n", $lines);
     }
 
-    private function storeChannelSoldOutMessage(Product $product, CatalogIconSelection $icon): string
+    private function storeChannelSoldOutMessage(Product $product, CatalogIconSelection $icon, string $scope = CustomEmojiCapability::SCOPE_CHANNEL): string
     {
         $locale = TelegramLocale::STORE_CHANNEL_LOCALE;
 
         return implode("\n", [
-            $this->renderStoreChannelProductName($product, $icon),
+            $this->renderStoreChannelProductName($product, $icon, $scope),
             $this->locale->translateLocale($locale, 'notification.store_channel.sold_out.label'),
             '━━━━━━━━━━━━━━',
             '',

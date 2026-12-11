@@ -2,16 +2,20 @@
 
 namespace App\Services\Telegram;
 
+use App\Enums\PaymentStatus;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Models\Order;
 use App\Models\SalesProofPost;
 use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
+use App\Services\Admin\ProductImageOptimizer;
 use App\Services\PaidInvoice\PaidInvoiceOrderPresentationAdapter;
 use App\Services\PaidInvoice\PaidInvoiceRenderer;
+use App\Services\PaymentReceiptReport;
 use App\Storefront\StorefrontUrl;
 use App\Support\DogfoodTiming;
+use App\Support\Money;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -35,6 +39,10 @@ final class SalesProofDeliveryPipeline
         private readonly PaidInvoiceRenderer $invoiceRenderer,
         private readonly PaidInvoiceOrderPresentationAdapter $invoicePresentation,
         private readonly SalesProofEffectNormalizer $effectNormalizer,
+        private readonly ProductImageOptimizer $images,
+        private readonly TelegramProductNameRenderer $productNames,
+        private readonly TelegramUiIcons $uiIcons,
+        private readonly PaymentReceiptReport $receiptReport,
     ) {}
 
     public function deliver(TelegramOutboundEffect $effect): void
@@ -54,7 +62,10 @@ final class SalesProofDeliveryPipeline
                 ->with(['customer', 'orderItems', 'salesProofPost', 'payments'])
                 ->findOrFail($claimed->source_id);
             $setting = StoreChannelSetting::current();
-            $chatId = trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
+            $isGroupLog = $claimed->template_version === TelegramOutboundEffectService::TEMPLATE_STORE_LOG_SALE;
+            $chatId = $isGroupLog
+                ? (string) $setting->log_group_chat_id
+                : trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
 
             if (! $setting->sales_proof_enabled) {
                 $this->finalizeNotDeliverable($claimed, 'proof_disabled', 'Sales Proof Post is disabled.');
@@ -62,7 +73,7 @@ final class SalesProofDeliveryPipeline
                 return;
             }
 
-            if ($chatId === '') {
+            if ($chatId === '' || ($isGroupLog && $chatId !== (string) $claimed->telegram_chat_id)) {
                 $this->finalizeNotDeliverable($claimed, 'proof_target_missing', 'Store Channel chat is not configured.');
 
                 return;
@@ -75,7 +86,12 @@ final class SalesProofDeliveryPipeline
                 return;
             }
 
-            if ($this->isPhotoEffect($claimed)) {
+            if ($isGroupLog) {
+                $response = $this->sendGroupLog($order, $claimed);
+                if ($response === null) {
+                    return;
+                }
+            } elseif ($this->isPhotoEffect($claimed)) {
                 $presentation = $this->invoicePresentation->present($order);
                 $invoice = $this->invoiceRenderer->render($presentation);
                 $remainingStock = $this->stockSignal->forOrder($order);
@@ -216,6 +232,75 @@ final class SalesProofDeliveryPipeline
         }
 
         return $dispatched;
+    }
+
+    private function sendGroupLog(Order $order, TelegramOutboundEffect $claimed): ?array
+    {
+        $scope = CustomEmojiCapability::SCOPE_GROUP;
+        $items = $order->orderItems->take(8);
+        $lines = $items->map(fn ($item): string => $this->productNames->render(
+            e(mb_strimwidth((string) $item->product_name, 0, 64, '…', 'UTF-8')),
+            $item->product_icon,
+            $item->product_custom_emoji_id,
+            $scope,
+        ).' × '.$item->quantity);
+        if ($order->orderItems->count() > $items->count()) {
+            $lines->push('+ '.($order->orderItems->count() - $items->count()).' more items');
+        }
+        $count = $order->orderItems->sum('quantity');
+        $paid = $this->groupPaidAmount($order);
+        $text = implode("\n", [
+            $this->uiIcons->renderTextIcon('message.success', $scope).' <b>Order paid</b>',
+            '',
+            $this->uiIcons->renderTextIcon('message.cart', $scope).' <b>Products purchased</b>',
+            ...$lines,
+            '',
+            $this->uiIcons->renderTextIcon('message.quantity', $scope).' <b>Quantity:</b> '.$count,
+            ...($paid === null ? [] : [$this->uiIcons->renderTextIcon('message.cash', $scope).' <b>Total paid:</b> '.$paid]),
+            '',
+            'Open the product to check current stock and pricing.',
+        ]);
+        $keyboard = ['inline_keyboard' => [[[
+            ...$this->uiIcons->apply('menu.products', 'View Product', $scope, preserveFallbackOnRejection: true),
+            'style' => 'primary',
+            'url' => $this->salesProofShoppingButtonUrl($order),
+        ]]]];
+        $options = ['parse_mode' => 'HTML', TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => $scope];
+        $product = $items->first()?->product;
+        $family = $product?->family;
+        $photo = null;
+        foreach (array_unique([$product?->telegram_image_path, $product?->image_path, $family?->telegram_image_path, $family?->image_path]) as $path) {
+            if ($path !== null && ($photo = $this->images->telegramPhoto($path)) !== null) {
+                break;
+            }
+        }
+        $method = $photo === null ? 'sendMessage' : 'sendPhoto';
+        if ($claimed->telegram_method !== $method && ! TelegramOutboundEffect::query()->whereKey($claimed->getKey())
+            ->where('state', TelegramOutboundEffectState::Sending->value)
+            ->where('claim_token', $claimed->claim_token)->update(['telegram_method' => $method])) {
+            return null;
+        }
+
+        return $photo === null
+            ? $this->bot->sendMessage($claimed->telegram_chat_id, $text, $keyboard, $options)
+            : $this->bot->sendPhoto($claimed->telegram_chat_id, $photo['contents'], $photo['filename'], $text, $keyboard, $options);
+    }
+
+    private function groupPaidAmount(Order $order): ?string
+    {
+        $payment = $this->receiptReport->canonicalFromPayments($order->payments->filter(
+            fn ($payment): bool => $payment->status === PaymentStatus::Paid && $payment->paid_at !== null,
+        ))->first();
+        if ($payment === null) {
+            return null;
+        }
+
+        return match ($this->receiptReport->currency($payment)) {
+            'IDR' => Money::rupiah($payment->provider_total_payment ?? $order->total_amount),
+            'USDT' => Money::usdt($payment->amount),
+            'XTR' => Money::xtr((int) $payment->amount),
+            default => null,
+        };
     }
 
     private function salesProofShoppingButtonUrl(Order $order): string

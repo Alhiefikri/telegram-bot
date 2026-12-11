@@ -27,6 +27,8 @@ final class ProductImageOptimizer
 
     private const WELCOME_BANNER_DIRECTORY = 'telegram/welcome-banners';
 
+    private const WALLET_LOG_DIRECTORY = 'telegram/wallet-log';
+
     private const MAX_DIMENSION = 1600;
 
     private const WEBP_QUALITY = 84;
@@ -102,6 +104,11 @@ final class ProductImageOptimizer
     public function storeWelcomeBanner(UploadedFile $image): string
     {
         return $this->storeInDirectory($image, self::WELCOME_BANNER_DIRECTORY);
+    }
+
+    public function storeWalletLogBanner(UploadedFile $image): string
+    {
+        return $this->storeInDirectory($image, self::WALLET_LOG_DIRECTORY);
     }
 
     private function storeInDirectory(
@@ -228,6 +235,7 @@ final class ProductImageOptimizer
             || (! str_starts_with($path, self::TELEGRAM_DIRECTORY.'/')
                 && ! str_starts_with($path, self::TELEGRAM_FAMILY_DIRECTORY.'/')
                 && ! str_starts_with($path, self::TELEGRAM_CHANNEL_DIRECTORY.'/')
+                && ! str_starts_with($path, self::WALLET_LOG_DIRECTORY.'/')
                 && ! str_starts_with($path, self::DIRECTORY.'/')
                 && ! str_starts_with($path, self::FAMILY_DIRECTORY.'/'))
             || str_contains($path, '..')
@@ -376,7 +384,8 @@ final class ProductImageOptimizer
                 && ! str_starts_with($path, self::TELEGRAM_DIRECTORY.'/')
                 && ! str_starts_with($path, self::TELEGRAM_CHANNEL_DIRECTORY.'/')
                 && ! str_starts_with($path, self::TELEGRAM_FAMILY_DIRECTORY.'/')
-                && ! str_starts_with($path, self::WELCOME_BANNER_DIRECTORY.'/'))) {
+                && ! str_starts_with($path, self::WELCOME_BANNER_DIRECTORY.'/')
+                && ! str_starts_with($path, self::WALLET_LOG_DIRECTORY.'/'))) {
             return;
         }
 

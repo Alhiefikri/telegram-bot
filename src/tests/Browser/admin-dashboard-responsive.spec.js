@@ -78,6 +78,28 @@ test.afterAll(async () => {
   }
 });
 
+test("owner can find the optional stock log group setting on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page);
+  await page.goto(`${baseUrl}/admin?tab=telegram-channel`);
+
+  const group = page.getByRole("textbox", { name: "Chat ID Grup Log" });
+  await expect(group).toBeVisible();
+  await expect(group).toHaveAccessibleDescription(
+    /Invoice pembeli tetap dikirim lewat DM/
+  );
+  await group.fill("100555");
+  await page
+    .getByRole("button", { name: "Simpan Pengaturan", exact: true })
+    .click();
+  await expect(group).toHaveValue("100555");
+  await expect(
+    page.getByText("Chat ID grup harus berupa angka negatif.")
+  ).toBeVisible();
+});
+
 test("paid stock credentials can be copied and selected without becoming editable", async ({
   page,
   context,

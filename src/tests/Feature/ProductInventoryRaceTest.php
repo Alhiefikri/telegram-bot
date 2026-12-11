@@ -184,6 +184,96 @@ class ProductInventoryRaceTest extends TelegramBotTestSupport
         $this->assertNotNull(InventoryMovement::findOrFail($adjustment['movement_id'])->stock_notification_sent_at);
     }
 
+    public function test_retiring_completed_stock_event_blocks_replay_after_effect_removal(): void
+    {
+        $this->fakeTelegramHttp();
+        Queue::fake();
+        Customer::factory()->create(['telegram_id' => 399003]);
+        $product = $this->stockedProduct(stock: 0, secrets: []);
+        $movementId = app(StockAdjustmentService::class)->adjustWithAvailability(
+            $product, 1, 'retirement fixture', User::factory()->create(), '127.0.0.1', ['retired-secret'],
+        )['movement_id'];
+        $pipeline = app(StockNotificationDeliveryPipeline::class);
+        $pipeline->deliver($movementId);
+        $event = StockNotificationEvent::query()->where('inventory_movement_id', $movementId)->sole();
+        $event->forceFill(['created_at' => '2026-08-01 00:00:00'])->save();
+        $recipient = $event->recipients()->sole();
+        $effect = TelegramOutboundEffect::query()->where('source_id', (string) $recipient->id)
+            ->where('effect_type', TelegramOutboundEffectService::TYPE_STOCK_NOTIFICATION)->sole();
+        $range = ['from' => '2026-07-01', 'before' => '2026-09-01'];
+        $this->travelTo(now()->setDate(2026, 12, 11));
+
+        $this->artisan('telegram:retire-stock-events', $range)
+            ->expectsOutput("event={$event->id} status=eligible")->assertSuccessful();
+        $this->assertNull($event->fresh()->retired_at);
+        $this->artisan('telegram:retire-stock-events', $range + ['--apply' => true])
+            ->expectsOutput("event={$event->id} status=retired")->assertSuccessful();
+        $this->assertNotNull($event->fresh()->retired_at);
+
+        $effect->delete();
+        $recipient->forceFill(['sent_at' => null])->save();
+        $this->assertSame(0, $pipeline->reconcile());
+        $this->assertNull($pipeline->register($movementId));
+        $this->assertNull($pipeline->materialize($movementId));
+        $this->assertSame(0, $pipeline->deliver($movementId)['processed']);
+        $this->assertDatabaseMissing('telegram_outbound_effects', ['effect_type' => $effect->effect_type, 'source_id' => $effect->source_id]);
+        Http::assertSentCount(1);
+    }
+
+    public function test_retirement_protects_ambiguous_active_and_missing_stock_deliveries(): void
+    {
+        Queue::fake();
+        Customer::factory()->create(['telegram_id' => 399004]);
+        $product = $this->stockedProduct(stock: 0, secrets: []);
+        $movementId = app(StockAdjustmentService::class)->adjustWithAvailability(
+            $product, 1, 'protected retirement fixture', User::factory()->create(), '127.0.0.1', ['protected-secret'],
+        )['movement_id'];
+        $event = app(StockNotificationDeliveryPipeline::class)->materialize($movementId);
+        $event->forceFill(['created_at' => '2026-08-31 23:59:59'])->save();
+        $recipient = $event->recipients()->sole();
+        $effect = TelegramOutboundEffect::query()->where('source_id', (string) $recipient->id)
+            ->where('effect_type', TelegramOutboundEffectService::TYPE_STOCK_NOTIFICATION)->sole();
+        $range = ['from' => '2026-07-01', 'before' => '2026-09-01', '--apply' => true];
+        $this->travelTo(now()->setDate(2026, 12, 11));
+
+        foreach ([TelegramOutboundEffectState::Sending, TelegramOutboundEffectState::Unknown, TelegramOutboundEffectState::ManualReview, TelegramOutboundEffectState::Failed] as $state) {
+            $effect->forceFill(['state' => $state, 'next_attempt_at' => null])->save();
+            $this->artisan('telegram:retire-stock-events', $range)
+                ->expectsOutput("event={$event->id} status=protected")->assertSuccessful();
+        }
+        $effect->delete();
+        $this->artisan('telegram:retire-stock-events', $range)
+            ->expectsOutput("event={$event->id} status=protected")->assertSuccessful();
+        $this->assertNull($event->fresh()->retired_at);
+    }
+
+    public function test_stock_log_group_replaces_customer_fanout_only_for_new_movements(): void
+    {
+        $this->fakeTelegramHttp();
+        Queue::fake();
+        Customer::factory()->count(3)->sequence(['telegram_id' => 399021], ['telegram_id' => 399022], ['telegram_id' => 399023])->create();
+        $product = $this->stockedProduct(stock: 0, secrets: []);
+        $admin = User::factory()->create();
+        $adjustment = app(StockAdjustmentService::class);
+        $legacy = $adjustment->adjustWithAvailability($product, 1, 'before group', $admin, '127.0.0.1', ['legacy-fixture'])['movement_id'];
+        $setting = StoreChannelSetting::current();
+        $setting->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()])->save();
+        $new = $adjustment->adjustWithAvailability($product->fresh(), 1, 'after group', $admin, '127.0.0.1', ['group-fixture'])['movement_id'];
+        $pipeline = app(StockNotificationDeliveryPipeline::class);
+        $pipeline->deliver($new);
+        $pipeline->deliver($new);
+
+        $recipient = StockNotificationEvent::query()->where('inventory_movement_id', $new)->sole()->recipients()->sole();
+        $this->assertSame('-100555', $recipient->telegram_id);
+        $this->assertNotNull($recipient->sent_at);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => (string) $this->telegramRequestField($request, 'chat_id') === '-100555');
+
+        $pipeline->deliver($legacy);
+        $this->assertSame(3, StockNotificationEvent::query()->where('inventory_movement_id', $legacy)->sole()->recipients()->count());
+        Http::assertSentCount(4);
+    }
+
     public function test_stock_notification_job_sends_a_bounded_batch_and_requeues_remaining_delivery(): void
     {
         Queue::fake();

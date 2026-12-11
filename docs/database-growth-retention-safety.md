@@ -54,6 +54,12 @@ Use an immutable, event-scoped **content-addressed payload snapshot**, shared on
 
 This saves repeated recipient payload, not the per-recipient ledger cardinality. No savings percentage is claimed without a full bounded measurement of distinct actual payloads. Failed-job and expired-cache housekeeping need separate approved, lifecycle-aware bounded work; no queue flush or global retry is proposed.
 
+## Stock-event replay marker
+
+After all stock workers and recovery processes run a release that honors the marker, preview July through August with `php artisan telegram:retire-stock-events 2026-07-01 2026-09-01`. Dates are inclusive/exclusive in application time. Continue with `--after-id` from the output. `--apply` marks eligible, fully snapshotted events only. Missing, in-flight, retryable and ambiguous deliveries remain protected. The command deletes no rows and reclaims no disk space.
+
+Keep the event, movement and delivery identities. After sealing, do not roll back to code that ignores the marker. The marker does not grant purge authority or replace the archive and restore gates below.
+
 ## Proposed replay-safe retention (not implemented)
 
 The first deployable reduction should retain compact identity/state records and remove only bulky payload after archive qualification, rather than delete dedupe roots. A future closure record must be durable and authoritative before removing anything recovery can recreate.
@@ -107,4 +113,4 @@ A disposable harness ran in **separate PHP processes**, retaining PostgreSQL sta
 5. Inside a transaction, removed **one synthetic unknown effect only**, then replayed materialization. A different effect ID appeared as `pending`, demonstrating the independent-purge resurrection hazard. Rolled back the probe and verified the original `unknown` remained. This is evidence against independent deletion, not an enabled purge feature.
 6. Ran the actual classifier against committed PostgreSQL fixtures with divergent Customer/recipient ID namespaces, a lagging Customer cursor and a null snapshot marker. The completed covered cursor was not falsely active; lagging/incomplete cases remained active; all had zero delete candidates.
 
-The harness was removed and its disposable container stopped after verification. Snapshot normalization, tombstones, archive restore and destructive notification retention are **designs only**, not exercised implementations. Replay proof here is after the currently supported non-deleting retention scan and bounded Telegram-update cleanup, not after a future notification purge.
+The harness was removed and its disposable container stopped after verification. That harness did not exercise the stock-event replay marker, snapshot normalization, archive restore, or destructive notification retention. Replay proof in this section is for the non-deleting retention scan and bounded Telegram-update cleanup only.

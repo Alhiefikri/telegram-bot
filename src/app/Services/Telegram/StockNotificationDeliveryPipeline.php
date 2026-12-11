@@ -9,6 +9,7 @@ use App\Jobs\SendProductStockNotifications;
 use App\Models\InventoryMovement;
 use App\Models\StockNotificationEvent;
 use App\Models\StockNotificationRecipient;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Admin\ProductImageOptimizer;
 use App\Services\Pricing\ProductPriceTierQuote;
@@ -57,10 +58,9 @@ class StockNotificationDeliveryPipeline
                 return null;
             }
 
-            return StockNotificationEvent::query()->firstOrCreate(
-                ['inventory_movement_id' => $movement->id],
-                ['kind' => $movement->type->value],
-            );
+            $event = $this->eventForMovement($movement);
+
+            return $event->retired_at === null ? $event : null;
         }, 5);
     }
 
@@ -131,7 +131,13 @@ class StockNotificationDeliveryPipeline
                 break;
             }
 
-            $claimed = $this->ledger()->claim((string) $effect->getKey());
+            $claimed = DB::transaction(function () use ($event, $effect): ?TelegramOutboundEffect {
+                if (! StockNotificationEvent::query()->whereKey($event->id)->whereNull('retired_at')->lockForUpdate()->first(['id'])) {
+                    return null;
+                }
+
+                return $this->ledger()->claim((string) $effect->getKey());
+            }, 5);
             if ($claimed === null) {
                 $deliveryResults[] = ['effect' => $effect, 'outcome' => 'skipped', 'duration_ms' => 0.0];
 
@@ -174,9 +180,11 @@ class StockNotificationDeliveryPipeline
 
                 $requestKey = 'stock-'.$claimed->getKey();
                 $prepared[$requestKey] = ['effect' => $claimed];
-                $options = $recipient->recipient_type === 'store_channel'
-                    ? [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL]
-                    : [];
+                $options = match ($recipient->recipient_type) {
+                    'store_channel' => [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL],
+                    'store_log_group' => [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_GROUP],
+                    default => [],
+                };
                 $requests[$requestKey] = $photo !== null
                     ? [
                         'method' => 'sendPhoto',
@@ -303,6 +311,7 @@ class StockNotificationDeliveryPipeline
         )->pluck('source_id');
         $recipientMovementIds = StockNotificationRecipient::query()
             ->whereIn('id', $ledgerRecipientIds)
+            ->whereHas('event', fn (Builder $event) => $event->whereNull('retired_at'))
             ->select('stock_notification_event_id')
             ->with('event:id,inventory_movement_id')
             ->get()
@@ -324,6 +333,7 @@ class StockNotificationDeliveryPipeline
             'stock_unmaterialized_events',
             StockNotificationEvent::query()
                 ->select(['id', 'inventory_movement_id'])
+                ->whereNull('retired_at')
                 ->whereNull('recipients_snapshotted_at'),
             $chunk,
         )->pluck('inventory_movement_id');
@@ -357,7 +367,7 @@ class StockNotificationDeliveryPipeline
 
         return $eligible
             ->reject(fn (StockNotificationRecipient $recipient): bool => $materializedRecipientIds->has((string) $recipient->id))
-            ->load('event:id,inventory_movement_id');
+            ->load(['event' => fn ($event) => $event->whereNull('retired_at')->select(['id', 'inventory_movement_id'])]);
     }
 
     /**
@@ -447,13 +457,14 @@ class StockNotificationDeliveryPipeline
                 return null;
             }
 
-            $event = StockNotificationEvent::query()->firstOrCreate(
-                ['inventory_movement_id' => $movement->id],
-                ['kind' => $movement->type->value],
-            );
+            $event = $this->eventForMovement($movement);
+            if ($event->retired_at !== null) {
+                return null;
+            }
+
             if ($event->recipients_snapshotted_at === null) {
                 if (in_array($movement->type, [InventoryMovementType::Adjustment, InventoryMovementType::Availability], true) && $movement->quantity > 0) {
-                    $promotionSnapshotResolved = $event->tier_promotion_snapshotted_at !== null;
+                    $promotionSnapshotResolved = $event->log_group_chat_id !== null || $event->tier_promotion_snapshotted_at !== null;
                     $promotedTier = $promotionSnapshotResolved
                         ? $this->promotedTierFromSnapshot($event)
                         : $this->notifications->tierPromotionForStock(
@@ -479,6 +490,7 @@ class StockNotificationDeliveryPipeline
                         self::RECIPIENT_MATERIALIZATION_BATCH_SIZE,
                         $promotedTier,
                         true,
+                        $event->log_group_chat_id,
                     );
                     $deliveries = $batch['deliveries'];
                     $event->forceFill([
@@ -490,6 +502,7 @@ class StockNotificationDeliveryPipeline
                         $movement->product,
                         (int) ($event->materialization_cursor ?? 0),
                         self::RECIPIENT_MATERIALIZATION_BATCH_SIZE,
+                        $event->log_group_chat_id,
                     );
                     $deliveries = $batch['deliveries'];
                     $event->forceFill([
@@ -520,6 +533,20 @@ class StockNotificationDeliveryPipeline
         }, 5);
     }
 
+    private function eventForMovement(InventoryMovement $movement): StockNotificationEvent
+    {
+        $key = ['inventory_movement_id' => $movement->id];
+        $event = StockNotificationEvent::query()->where($key)->first();
+        if ($event !== null) {
+            return $event;
+        }
+
+        $event = new StockNotificationEvent($key + ['kind' => $movement->type->value]);
+        $event->forceFill(['log_group_chat_id' => StoreChannelSetting::current()->logGroupFor($movement->created_at)])->save();
+
+        return $event;
+    }
+
     private function promotedTierFromSnapshot(StockNotificationEvent $event): ?ProductPriceTierQuote
     {
         if ($event->promoted_tier_minimum === null || $event->promoted_tier_price_amount === null) {
@@ -540,6 +567,10 @@ class StockNotificationDeliveryPipeline
         return DB::transaction(function () use ($movementId, $eventId, $limit): int {
             $movement = InventoryMovement::query()->whereKey($movementId)->first();
             if ($movement === null) {
+                return 0;
+            }
+
+            if (! StockNotificationEvent::query()->whereKey($eventId)->whereNull('retired_at')->lockForUpdate()->first(['id'])) {
                 return 0;
             }
 
@@ -710,7 +741,7 @@ class StockNotificationDeliveryPipeline
 
     private function isStaleSoldOutRecipient(StockNotificationRecipient $recipient): bool
     {
-        if (! in_array($recipient->recipient_type, ['store_channel', 'customer'], true)) {
+        if (! in_array($recipient->recipient_type, ['store_channel', 'store_log_group', 'customer'], true)) {
             return false;
         }
 

@@ -6,8 +6,10 @@ use App\Models\StoreChannelSetting;
 use App\Services\Telegram\CustomEmojiCapability;
 use App\Services\Telegram\TelegramBotApiRedactor;
 use App\Services\Telegram\TelegramBotClient;
+use App\Services\Telegram\TelegramOutboundResponseValidator;
 use App\Services\Telegram\TelegramUiIcons;
 use Illuminate\Http\Client\RequestException;
+use Throwable;
 
 class StoreChannelSetupVerifier
 {
@@ -59,8 +61,30 @@ class StoreChannelSetupVerifier
                     : 'Test failed: '.$description);
 
             return ['success' => false, 'chat_id' => null, 'message_id' => null, 'error' => TelegramBotApiRedactor::redactText($error)];
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             return ['success' => false, 'chat_id' => null, 'message_id' => null, 'error' => TelegramBotApiRedactor::redactText('Test failed: '.$e->getMessage())];
+        }
+    }
+
+    public function canPostToLogGroup(string $chatId): bool
+    {
+        try {
+            $chat = $this->telegram->getChat($chatId);
+            if (($chat['ok'] ?? false) !== true
+                || (string) data_get($chat, 'result.id') !== $chatId
+                || ! in_array(data_get($chat, 'result.type'), ['group', 'supergroup'], true)) {
+                return false;
+            }
+
+            $result = $this->telegram->sendMessage(
+                $chatId,
+                $this->uiIcons->renderLegacyIcons('✅ Tes grup log LHIE STORE.', CustomEmojiCapability::SCOPE_GROUP),
+                options: [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_GROUP],
+            );
+
+            return app(TelegramOutboundResponseValidator::class)->isValidMessageId(data_get($result, 'result.message_id'));
+        } catch (Throwable) {
+            return false;
         }
     }
 

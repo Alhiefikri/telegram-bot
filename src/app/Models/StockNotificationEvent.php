@@ -28,6 +28,7 @@ class StockNotificationEvent extends Model
             'promoted_tier_minimum' => 'integer',
             'promoted_tier_price_amount' => 'integer',
             'promoted_tier_usdt_price_amount' => 'integer',
+            'retired_at' => 'datetime',
         ];
     }
 

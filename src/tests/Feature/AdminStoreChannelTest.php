@@ -13,10 +13,12 @@ use App\Services\Telegram\TelegramAdminStatsIntents;
 use App\Services\Telegram\TelegramUiIcons;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class AdminStoreChannelTest extends TestCase
@@ -55,6 +57,85 @@ class AdminStoreChannelTest extends TestCase
             'channel_link' => 'https://t.me/lhie_store',
             'sales_proof_enabled' => false,
         ]);
+    }
+
+    public function test_wallet_log_banner_can_be_replaced_and_removed_without_leaving_old_files(): void
+    {
+        Storage::fake('public');
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $url = route('admin.store-channel.update');
+        $this->post($url, ['wallet_log_banner' => UploadedFile::fake()->create('not-image.txt')])
+            ->assertSessionHasErrorsIn('storeChannel', ['wallet_log_banner']);
+        $this->assertNull(StoreChannelSetting::current()->wallet_log_banner_path);
+
+        $this->post($url, ['wallet_log_banner' => UploadedFile::fake()->image('first.png')])->assertSessionHasNoErrors();
+        $first = StoreChannelSetting::current()->wallet_log_banner_path;
+        $this->assertStringEndsWith('.webp', $first);
+        $this->get(route('admin.dashboard', ['tab' => 'telegram-channel']))
+            ->assertOk()->assertSee('wallet_log_banner')->assertSee(Storage::disk('public')->url($first));
+
+        $this->post($url, ['wallet_log_banner' => UploadedFile::fake()->image('second.png')])->assertSessionHasNoErrors();
+        $second = StoreChannelSetting::current()->wallet_log_banner_path;
+        Storage::disk('public')->assertExists($second);
+        Storage::disk('public')->assertMissing($first);
+        $this->post($url, ['remove_wallet_log_banner' => '1'])->assertSessionHasNoErrors();
+        $this->assertNull(StoreChannelSetting::current()->wallet_log_banner_path);
+        Storage::disk('public')->assertMissing($second);
+    }
+
+    public function test_owner_can_save_only_a_group_the_bot_can_post_to(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.telegram.org/*/getChat' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['id' => -100444, 'type' => 'channel']])
+                ->push(['ok' => true, 'result' => ['id' => -100555, 'type' => 'supergroup']])
+                ->push(['ok' => true, 'result' => ['id' => -100555, 'type' => 'supergroup']]),
+            'https://api.telegram.org/*/sendMessage' => Http::sequence()
+                ->push(['ok' => false, 'description' => 'Forbidden'], 403)
+                ->push(['ok' => true, 'result' => ['message_id' => 78]]),
+        ]);
+
+        foreach (['-100444', '-100555'] as $invalid) {
+            $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => $invalid])
+                ->assertSessionHasErrorsIn('storeChannel', ['log_group_chat_id']);
+            $this->assertNull(StoreChannelSetting::current()->log_group_chat_id);
+        }
+
+        $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements'])
+            ->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('store_channel_settings', ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements']);
+        $this->get(route('admin.dashboard', ['tab' => 'telegram-channel']))->assertOk()->assertSee('Chat ID Grup Log')->assertSee('-100555');
+        $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => '', 'channel_username' => '@announcements'])
+            ->assertSessionHasNoErrors();
+        $this->assertNull(StoreChannelSetting::current()->log_group_chat_id);
+        Http::assertSentCount(5);
+    }
+
+    public function test_group_emoji_rejection_falls_back_without_disabling_channel_or_dm_icons(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        TelegramUiIcon::query()->where('key', 'message.success')->update(['custom_emoji_id' => '5368324170671202286']);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.telegram.org/*/getChat' => Http::response(['ok' => true, 'result' => ['id' => -100555, 'type' => 'supergroup']]),
+            'https://api.telegram.org/*/sendMessage' => Http::sequence()
+                ->push(['ok' => false, 'description' => 'Bad Request: custom emoji not permitted'], 400)
+                ->push(['ok' => true, 'result' => ['message_id' => 79]]),
+        ]);
+
+        $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => '-100555'])->assertSessionHasNoErrors();
+
+        $messages = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage'));
+        $this->assertCount(2, $messages);
+        $this->assertContains('5368324170671202286', array_column($messages->first()[0]['entities'] ?? [], 'custom_emoji_id'));
+        $this->assertSame('✅ Tes grup log LHIE STORE.', $messages->last()[0]['text']);
+        $this->assertEmpty(array_column($messages->last()[0]['entities'] ?? [], 'custom_emoji_id'));
+        $capability = app(CustomEmojiCapability::class);
+        $this->assertTrue($capability->isAvailable());
+        $this->assertTrue($capability->isAvailable(CustomEmojiCapability::SCOPE_CHANNEL));
+        $this->assertSame('-100555', StoreChannelSetting::current()->log_group_chat_id);
     }
 
     public function test_test_channel_success_persists_chat_and_message_without_enabling_toggles(): void

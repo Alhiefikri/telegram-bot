@@ -25,7 +25,9 @@ use App\Services\Telegram\TelegramOutboundEffectService;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TelegramBotTestSupport;
 
@@ -63,6 +65,62 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         $this->assertSame('sendPhoto', $effect->telegram_method);
         $this->assertSame(TelegramOutboundEffectState::Pending, $effect->state);
         Queue::assertPushed(PublishBalanceTopUpChannelProof::class);
+    }
+
+    #[DataProvider('walletBanners')]
+    public function test_group_receives_one_anonymous_idr_log_instead_of_routine_owner_notice(?string $bannerPath, bool $hasBanner): void
+    {
+        Storage::fake('public');
+        if ($hasBanner) {
+            Storage::disk('public')->put($bannerPath, 'wallet banner bytes');
+        }
+        Queue::fake();
+        config(['services.telegram.admin_telegram_chat_id' => '998877']);
+        $this->enableSalesProof(enabled: false);
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => self::CHANNEL_CHAT_ID,
+            'log_group_activated_at' => now()->subMinute(),
+            'wallet_log_banner_path' => $bannerPath,
+        ])->save();
+        $this->fakeTelegramHttp();
+        $topUp = $this->makeTopUp(['provider_signature' => 'top-up-signature', 'provider_create_state' => 'created']);
+        $transaction = $this->successTransaction($topUp);
+        app(StoreBalanceTopUpService::class)->settleAuthoritativeTransaction(
+            $topUp,
+            $transaction,
+            fn (StoreBalanceTopUp $lockedTopUp): StoreBalanceTopUpEvent => app(StoreBalanceTopUpEventLogger::class)->logReconciliation($transaction, $lockedTopUp),
+        );
+        $outbound = app(StoreBalanceTopUpOutbound::class);
+        $this->assertSame(0, $outbound->recoverMissingPaidNotifications());
+        $this->assertSame(0, $outbound->recoverMissingChannelProofs());
+        $effect = app(TelegramOutboundEffectService::class)->forBalanceTopUpChannelProof((string) $topUp->id);
+        $job = new PublishBalanceTopUpChannelProof((string) $topUp->id, effectId: (string) $effect->id);
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertStringEndsWith($hasBanner ? '/sendPhoto' : '/sendMessage', $request->url());
+        $this->assertSame(self::CHANNEL_CHAT_ID, (string) $this->telegramRequestField($request, 'chat_id'));
+        $text = $this->telegramRequestField($request, $hasBanner ? 'caption' : 'text');
+        $this->assertStringContainsString('Wallet funded', $text);
+        $this->assertStringContainsString('Rp50.000', $text);
+        $this->assertStringNotContainsString($topUp->merchant_ref, $text);
+        $this->assertStringNotContainsString((string) $topUp->customer->telegram_id, $text);
+        if ($hasBanner) {
+            $this->assertSame('wallet banner bytes', $this->telegramRequestField($request, 'photo'));
+        }
+        $this->assertDatabaseMissing('telegram_outbound_effects', ['source_id' => (string) $topUp->id, 'effect_type' => TelegramOutboundEffectType::BalanceTopUpPaidNotification->value]);
+        $this->assertSame(1, StoreBalanceEntry::query()->where('kind', StoreBalanceEntryKind::TopUpCredit)->count());
+    }
+
+    public static function walletBanners(): array
+    {
+        return [
+            'no banner' => [null, false],
+            'uploaded banner' => ['telegram/wallet-log/banner.webp', true],
+            'missing file' => ['telegram/wallet-log/missing.webp', false],
+        ];
     }
 
     public function test_channel_proof_job_sends_one_masked_invoice_photo(): void

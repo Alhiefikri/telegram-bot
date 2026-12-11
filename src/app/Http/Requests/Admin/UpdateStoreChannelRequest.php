@@ -27,7 +27,15 @@ class UpdateStoreChannelRequest extends FormRequest
             'channel_username' => ['nullable', 'string', 'max:255'],
             'channel_link' => ['nullable', 'string', 'max:255'],
             'sales_proof_enabled' => ['nullable', 'boolean'],
+            'log_group_chat_id' => ['nullable', 'string', 'regex:/^-[1-9][0-9]{0,14}$/D'],
+            'wallet_log_banner' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120', 'dimensions:max_width=6000,max_height=6000', 'prohibits:remove_wallet_log_banner'],
+            'remove_wallet_log_banner' => ['nullable', 'boolean'],
         ];
+    }
+
+    public function messages(): array
+    {
+        return ['log_group_chat_id.regex' => 'Chat ID grup harus berupa angka negatif.'];
     }
 
     protected function validationErrorRedirect(Validator $validator): RedirectResponse

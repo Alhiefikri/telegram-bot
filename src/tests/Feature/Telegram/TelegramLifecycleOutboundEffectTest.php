@@ -20,16 +20,19 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
+use App\Models\ProductFamily;
 use App\Models\ProductStockItem;
 use App\Models\SalesProofPost;
 use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
+use App\Models\TelegramUiIcon;
 use App\Services\CartService;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\OrderCheckoutService;
 use App\Services\OrderStateMachine;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\ManualPaymentProofDeliveryPipeline;
+use App\Services\Telegram\SalesProofDeliveryPipeline;
 use App\Services\Telegram\TelegramOutboundEffectDispatcher;
 use App\Services\Telegram\TelegramOutboundEffectLedgerProtocol;
 use App\Services\Telegram\TelegramOutboundEffectService;
@@ -37,6 +40,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TelegramBotTestSupport;
@@ -189,6 +193,79 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         );
     }
 
+    public function test_group_log_mode_keeps_fulfillment_review_private_and_skips_routine_pending_notice(): void
+    {
+        config(['services.telegram.admin_telegram_chat_id' => '999']);
+        Queue::fake();
+        $this->fakeTelegramHttp();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        $order = $this->checkoutOrder(managed: false);
+        $effects = app(TelegramOutboundEffectService::class);
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        $pipeline->deliver($effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PENDING));
+        Http::assertNothingSent();
+
+        app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+        $paid = $effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PAID);
+        $pipeline->deliver($paid);
+        $pipeline->deliver($paid->fresh());
+
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('999', (string) $this->telegramRequestField($request, 'chat_id'));
+        $this->assertStringContainsString($order->invoice_number, $request['text']);
+        $this->assertSame(TelegramOutboundEffectState::Sent, $paid->fresh()->state);
+    }
+
+    #[DataProvider('groupReceiptOutcomes')]
+    public function test_group_log_mode_only_notifies_owner_when_credential_delivery_needs_attention(bool $acknowledged): void
+    {
+        config(['services.telegram.admin_telegram_chat_id' => '999']);
+        Queue::fake();
+        $this->fakeTelegramHttp();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        $order = $this->checkoutOrder();
+        app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+        $effects = app(TelegramOutboundEffectService::class);
+        $effects->recordReceipt($order->fresh());
+        $receipt = TelegramOutboundEffect::query()->where('source_id', (string) $order->id)
+            ->where('effect_type', TelegramOutboundEffectService::TYPE_RECEIPT_CREDENTIALS)->orderBy('sequence')->get();
+        foreach ($receipt as $step) {
+            if ($acknowledged || ($step->outcome_metadata['contains_credentials'] ?? null) === false) {
+                $this->finalizeSentEffect($step, '123456');
+            } else {
+                $claimed = app(TelegramOutboundEffectLedgerProtocol::class)->claim((string) $step->id);
+                $this->assertNotNull($claimed);
+                app(TelegramOutboundEffectLedgerProtocol::class)->finalizeUnknown(
+                    (string) $step->id, $claimed->claim_token, new ConnectionException('Missing Telegram acknowledgement'),
+                );
+                break;
+            }
+        }
+        $notice = $effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PAID);
+        app(AdminOrderNotificationDeliveryPipeline::class)->deliver($notice);
+
+        if ($acknowledged) {
+            Http::assertNothingSent();
+            $this->assertSame('admin_notification_not_eligible', $notice->fresh()->last_error_code);
+        } else {
+            Http::assertSentCount(1);
+            Http::assertSent(fn ($request) => (string) $request['chat_id'] === '999'
+                && str_contains((string) $request['text'], 'belum dapat dipastikan'));
+        }
+    }
+
+    public static function groupReceiptOutcomes(): array
+    {
+        return ['acknowledged receipt' => [true], 'ambiguous receipt' => [false]];
+    }
+
     public function test_recovery_keeps_a_sent_paid_notice_and_suppresses_the_duplicate_review(): void
     {
         $this->configureAdminTarget();
@@ -301,6 +378,71 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             fn (PublishSalesProofPost $job): bool => $job->orderId === $order->id
                 && $job->effectId === $effect->id,
         );
+    }
+
+    public static function salesLogMedia(): array
+    {
+        return [
+            'product image wins over family image' => ['sendPhoto', 'product photo'],
+            'family image when product image is unavailable' => ['sendPhoto', 'family photo'],
+            'text only if neither image is available' => ['sendMessage', null],
+        ];
+    }
+
+    #[DataProvider('salesLogMedia')]
+    public function test_new_sales_log_posts_only_public_product_fields_to_the_group(string $method, ?string $expectedPhoto): void
+    {
+        Queue::fake();
+        $this->fakeTelegramHttp();
+        Storage::fake('public');
+        TelegramUiIcon::query()->where('key', 'menu.products')->update(['custom_emoji_id' => '5368324170671202287']);
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'telegram_chat_id' => '-100123',
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        $order = $this->checkoutOrder();
+        $item = $order->orderItems()->sole();
+        $item->forceFill(['product_icon' => '🎬', 'product_custom_emoji_id' => '5368324170671202286'])->save();
+        $item->product->forceFill([
+            'telegram_image_path' => 'telegram-products/missing-optimized.jpg',
+            'image_path' => 'products/group-log-product.jpg',
+            'family_id' => ProductFamily::factory()->create(['telegram_image_path' => 'telegram-product-families/group-log-family.jpg'])->id,
+        ])->save();
+        if ($expectedPhoto !== null) {
+            Storage::disk('public')->put('telegram-product-families/group-log-family.jpg', 'family photo');
+        }
+        if ($expectedPhoto === 'product photo') {
+            Storage::disk('public')->put('products/group-log-product.jpg', 'product photo');
+        }
+        $imageAvailable = $expectedPhoto !== null;
+        app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+        $order->payments()->sole()->forceFill(['provider_total_payment' => 15432])->save();
+        $effect = app(TelegramOutboundEffectService::class)->forOrder($order->id, TelegramOutboundEffectService::TYPE_SALES_PROOF);
+        app(SalesProofDeliveryPipeline::class)->deliver($effect);
+
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertStringEndsWith('/'.$method, $request->url());
+        $this->assertSame('-100555', (string) $this->telegramRequestField($request, 'chat_id'));
+        $text = $this->telegramRequestField($request, $imageAvailable ? 'caption' : 'text');
+        $this->assertStringContainsString($item->product_name, $text);
+        $this->assertStringContainsString('× 1', $text);
+        $this->assertStringContainsString('Products purchased', $text);
+        $this->assertStringContainsString('Quantity:</b> 1', $text);
+        $this->assertStringContainsString('Total paid:</b> Rp15.432', $text);
+        $this->assertStringNotContainsString($order->invoice_number, $text);
+        $this->assertStringNotContainsString((string) $order->customer->telegram_id, $text);
+        $this->assertSame('HTML', $this->telegramRequestField($request, 'parse_mode'));
+        $markup = $this->telegramRequestField($request, 'reply_markup');
+        $this->assertStringContainsString('<tg-emoji emoji-id="5368324170671202286">🎬</tg-emoji>', $text);
+        $this->assertSame('5368324170671202287', (is_string($markup) ? json_decode($markup, true) : $markup)['inline_keyboard'][0][0]['icon_custom_emoji_id']);
+        if ($imageAvailable) {
+            $this->assertSame($expectedPhoto, $this->telegramRequestField($request, 'photo'));
+        }
+        $this->assertSame($method, $effect->fresh()->telegram_method);
+        $this->assertSame(TelegramOutboundEffectState::Sent, $effect->fresh()->state);
     }
 
     public function test_paid_lifecycle_rollback_reverts_business_state_and_paid_effect(): void

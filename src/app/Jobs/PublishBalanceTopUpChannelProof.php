@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Models\CustomerUsdtTopUp;
 use App\Models\StoreBalanceTopUp;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Telegram\BalanceTopUpChannelProofDeliveryPipeline;
@@ -47,7 +48,7 @@ final class PublishBalanceTopUpChannelProof implements ShouldBeUnique, ShouldQue
             ? $outboundEffects->forBalanceTopUpChannelProof($this->topUpId)
             : TelegramOutboundEffect::query()
                 ->whereKey($this->effectId)
-                ->where('source_type', StoreBalanceTopUp::class)
+                ->whereIn('source_type', [StoreBalanceTopUp::class, CustomerUsdtTopUp::class])
                 ->where('source_id', $this->topUpId)
                 ->where('effect_type', TelegramOutboundEffectService::TYPE_BALANCE_TOP_UP_CHANNEL_PROOF)
                 ->firstOrFail();

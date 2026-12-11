@@ -16,6 +16,7 @@ use App\Models\ProductStockIntakeOperation;
 use App\Models\ProductStockItem;
 use App\Models\StockNotificationEvent;
 use App\Models\StockNotificationRecipient;
+use App\Models\StoreChannelSetting;
 use App\Models\User;
 use App\Services\ProductStockIntake;
 use App\Services\ProductStockIntakeIdempotencyConflict;
@@ -518,6 +519,41 @@ class ProductStockIntakeTest extends TestCase
         $this->assertSame(20, InventoryMovement::query()->sole()->available_after);
         $this->assertSame(1, AuditLog::query()->count());
         $this->assertSame(1, StockNotificationEvent::query()->count());
+    }
+
+    public function test_group_restock_creates_one_recipient_and_shows_only_reachable_bulk_prices(): void
+    {
+        Queue::fake();
+        config(['services.telegram.token' => 'bot-token']);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 778]])]);
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        Customer::factory()->count(3)->create();
+        $product = Product::factory()->withQuantityPriceTiers([
+            ['minimum_quantity' => 2, 'price_amount' => 45_000, 'usdt_price_amount' => 2_500_000],
+            ['minimum_quantity' => 5, 'price_amount' => 40_000, 'usdt_price_amount' => 2_000_000],
+            ['minimum_quantity' => 10, 'price_amount' => 35_000, 'usdt_price_amount' => 1_500_000],
+        ])->create(['price_amount' => 50_000, 'usdt_price_amount' => 3_000_000, 'stock' => 0, 'reserved_stock' => 0]);
+
+        $movement = app(StockAdjustmentService::class)->adjustWithAvailability($product, 5, 'group restock', User::factory()->create())['movement_id'];
+        $job = new SendProductStockNotifications($movement);
+        $job->handle(app(StockNotificationDeliveryPipeline::class));
+        $job->handle(app(StockNotificationDeliveryPipeline::class));
+
+        $recipient = StockNotificationRecipient::query()->sole();
+        $this->assertSame('store_log_group', $recipient->recipient_type);
+        $this->assertNull($recipient->customer_id);
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('-100555', (string) $request['chat_id']);
+        $this->assertStringContainsString('Back in stock', $request['text']);
+        $this->assertStringContainsString('2+ · Rp45.000 / 2.5 USDT', $request['text']);
+        $this->assertStringContainsString('5+ · Rp40.000 / 2 USDT', $request['text']);
+        $this->assertStringNotContainsString('10+ ·', $request['text']);
+        $this->assertStringContainsString('5 (+5)', $request['text']);
     }
 
     public function test_restock_notification_text_keeps_its_original_tier_after_catalog_edit_and_retry(): void

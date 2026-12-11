@@ -572,7 +572,7 @@ final class AdminDashboardSalesData
                 return $this->salesProofUnavailableState($order, $post, 'disabled', 'Disabled', 'Sales Proof Post is disabled.', false);
             }
 
-            if (! ($setting->telegram_chat_id ?: $setting->channel_username)) {
+            if (! ($setting->log_group_chat_id ?: $setting->telegram_chat_id ?: $setting->channel_username)) {
                 return $this->salesProofUnavailableState($order, $post, SalesProofPost::STATUS_FAILED, 'Failed', 'Store Channel chat is not configured.', $canRetrySalesProof);
             }
         }

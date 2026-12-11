@@ -8,6 +8,7 @@ use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use App\Support\DogfoodTiming;
 use Illuminate\Http\Client\RequestException;
@@ -78,6 +79,15 @@ final class AdminOrderNotificationDeliveryPipeline
 
             if (! $this->eligible($order, (string) $claimed->effect_type)) {
                 $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Telegram admin notification was no longer eligible for delivery.');
+
+                return;
+            }
+
+            if ($this->isRoutineGroupOrderNotice($claimed, $order)) {
+                $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Routine order activity is not sent to the owner while Group Log is active.');
+                if ($claimed->effect_type !== TelegramOutboundEffectType::AdminOrderPendingNotification->value) {
+                    $this->adminOrderNotifier->deletePending($order, (string) $claimed->telegram_chat_id);
+                }
 
                 return;
             }
@@ -543,6 +553,21 @@ final class AdminOrderNotificationDeliveryPipeline
         }
 
         return $dispatched;
+    }
+
+    private function isRoutineGroupOrderNotice(TelegramOutboundEffect $effect, Order $order): bool
+    {
+        $routine = match ($effect->effect_type) {
+            TelegramOutboundEffectType::AdminOrderPendingNotification->value,
+            TelegramOutboundEffectType::AdminOrderExpiredNotification->value => true,
+            TelegramOutboundEffectType::AdminOrderPaidNotification->value => $effect->supersedes_effect_id === null
+                && ($effect->outcome_metadata['paid_outcome']['resolved'] ?? false)
+                && ($effect->outcome_metadata['paid_outcome']['intervention'] ?? true) === false
+                && ! isset($effect->outcome_metadata['covered_review_id']),
+            default => false,
+        };
+
+        return $routine && StoreChannelSetting::current()->logGroupFor($order->created_at) !== null;
     }
 
     private function eligible(Order $order, string $effectType): bool

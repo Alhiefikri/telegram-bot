@@ -33,6 +33,8 @@ final class UsdtTopUpOutbound
             throw new RuntimeException('USDT receipt must commit with settlement.');
         }
 
+        $this->effects->recordUsdtTopUpGroupProof($target, $entry);
+
         return $this->effects->recordUsdtTopUpReceipt($target, $entry, $late);
     }
 

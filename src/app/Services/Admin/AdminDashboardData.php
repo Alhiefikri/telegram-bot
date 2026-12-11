@@ -464,7 +464,7 @@ final class AdminDashboardData
                 'last_test_error' => $lastTestError,
             ],
             'ready' => $ready,
-            'show_setup_warning' => $channelFeaturesEnabled && ! $ready,
+            'show_setup_warning' => $channelFeaturesEnabled && ! $ready && $setting->log_group_chat_id === null,
             'can_manage' => $canManage,
             'update_url' => route('admin.store-channel.update'),
             'test_url' => route('admin.store-channel.test'),

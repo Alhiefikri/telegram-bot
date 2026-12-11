@@ -1181,6 +1181,13 @@ savepoint, dan review multi-log lintas target) dan
 ### Store Channel dan Sales Proof Post
 
 `StoreChannelSetting` menyimpan target Store Channel dan konfigurasi Sales Proof Post. Home `/start` menampilkan CTA channel opsional ketika username/link tersedia; membership channel tidak menjadi syarat akses Store Bot. `SalesProofPost` dipublish setelah payment paid dan inventory sale tercatat; publikasi dilakukan job sehingga OrderLifecycle tidak mengirim pesan Telegram langsung.
+
+Owner/Admin dapat mengisi **Chat ID Grup Log** di **Admin Dashboard → Telegram Channel**. Tambahkan bot sebagai admin grup sebelum menyimpan. Dashboard memastikan target memang grup dan bot dapat mengirim pesan tes. Untuk grup privat, salin tautan salah satu pesan; pada `https://t.me/c/1234567890/42`, Chat ID-nya `-1001234567890`. Batasi izin kirim anggota biasa dari Telegram. Pengaturan disimpan di database, bukan `.env`.
+
+Setelah aktif, restock dan stok habis baru memakai satu target grup, tanpa DM massal. Job yang sudah memiliki tujuan tidak dipindah ke grup. Sales Proof baru masuk ke grup bila toggle aktif. Post menampilkan produk, jumlah unit, dan total pembayaran yang tercatat, tanpa identitas pembeli atau nomor invoice; gambar memakai foto detail produk, lalu gambar family, atau teks saja jika keduanya tidak tersedia. Invoice serta kredensial pembeli tetap dikirim lewat DM. Mengosongkan Chat ID mengembalikan perilaku lama untuk event baru; tindakan itu tidak menghapus riwayat atau mengurangi penggunaan disk yang sudah berjalan.
+
+Grup Log juga menerima satu pesan teks anonim per top-up IDR atau USDT yang saldo kreditnya sudah tercatat setelah aktivasi. Tidak ada PNG, identitas pembeli, referensi pembayaran, atau saldo akhir di grup. Bukti dan receipt pelanggan tetap privat. Pemberitahuan rutin Order baru ditekan; review manual, keterlambatan fulfillment, dan hasil kirim yang perlu diperiksa tetap menggunakan jalur privat.
+
 The shared public-safe invoice image is owned by
 [`PaidInvoiceRenderer`](../../src/app/Services/PaidInvoice/PaidInvoiceRenderer.php)
 and accepts only the immutable
