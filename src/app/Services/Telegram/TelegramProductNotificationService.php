@@ -492,8 +492,9 @@ class TelegramProductNotificationService
 
     private function groupRestockMessage(Product $product, CatalogIconSelection $icon, int $added, int $available): string
     {
+        $heading = $available === $added && ! $product->manual_unlimited ? 'Back in stock' : 'Stock added';
         $lines = [
-            $available === $added && ! $product->manual_unlimited ? '🔔 Back in stock' : '🔔 Stock added',
+            $this->uiIcons->renderTextIcon('message.restock', CustomEmojiCapability::SCOPE_GROUP).' '.$heading,
             $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
             'Price: '.$this->groupUnitPrice($product->price_amount, $product->usdt_price_amount),
         ];

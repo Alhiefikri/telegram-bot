@@ -49,6 +49,8 @@ class MenuIconCaptureTest extends TelegramBotTestSupport
         $callbacks = array_column($buttons, 'callback_data');
         $icon = TelegramUiIcon::query()->where('key', 'message.payment_card')->sole();
         $this->assertContains('messageicon:pick:'.$icon->id, $callbacks);
+        $restock = $this->menuIcon('message.restock');
+        $this->assertContains('messageicon:pick:'.$restock->id, $callbacks);
     }
 
     public function test_success_icon_backfill_restores_the_missing_slot_in_the_message_icon_list(): void

@@ -30,3 +30,7 @@ For product icons specifically, use the optional Product `icon` field and the Ad
 ### Telegram button presentation
 
 Default inline buttons are blue (`style: primary`), not Telegram's unstyled dark buttons. Catalog products/Plans with no available stock are red (`style: danger`); navigation buttons remain blue. Every catalog footer button has a relevant icon, using the existing DB-backed UI icon slots and their Unicode fallbacks. Keep this convention for future button changes.
+
+### Telegram icon customization
+
+Render every new or changed Telegram message, caption, and button icon through the database-backed `TelegramUiIcons` registry. Use an existing semantic slot or add one exposed under **Ikon Teks Pesan** or **Ikon Menu**, with a Unicode fallback. Keep product-owned icons on the product renderer. Do not embed literal emoji in these templates for icons admins should be able to replace. Verify the slot appears in the bot editor and the rendered message or button uses the saved premium icon, so changing it never requires a deploy.
