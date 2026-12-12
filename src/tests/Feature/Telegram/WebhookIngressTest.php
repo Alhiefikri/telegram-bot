@@ -5,6 +5,7 @@ namespace Tests\Feature\Telegram;
 use App\Jobs\ProcessTelegramUpdate;
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramUpdate;
 use App\Services\Telegram\TelegramChatInteractionLock;
 use App\Services\Telegram\TelegramUpdateProcessor;
@@ -85,6 +86,57 @@ class WebhookIngressTest extends TelegramBotTestSupport
         Http::assertNothingSent();
         $this->assertSame(1, Customer::count());
         $this->assertSame(0, TelegramUpdate::count());
+    }
+
+    public function test_group_membership_events_are_silent_but_real_commands_still_get_a_reply(): void
+    {
+        $this->fakeTelegramHttp();
+        $member = ['id' => 12345, 'first_name' => 'Member'];
+        $group = -100555;
+        foreach ([
+            306 => ['new_chat_members' => [$member]],
+            307 => ['left_chat_member' => $member],
+        ] as $updateId => $service) {
+            $update = $this->messageUpdate($updateId, '', $member, $group, 'supergroup');
+            unset($update['message']['text']);
+            $update['message'] += $service;
+            $this->postTelegramWebhook($update)->assertOk()->assertExactJson(['ok' => true]);
+        }
+        Http::assertNothingSent();
+        $this->assertDatabaseEmpty('telegram_updates');
+        $this->assertDatabaseEmpty('customers');
+
+        $this->postTelegramWebhook($this->messageUpdate(308, '/not_a_command', $member, $group, 'supergroup'))->assertOk();
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === (string) $group
+            && str_contains($request['text'], 'I did not understand that command.'));
+    }
+
+    public function test_configured_log_group_ignores_incoming_commands_and_callbacks_even_when_previously_queued(): void
+    {
+        $this->fakeTelegramHttp();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now(),
+        ])->save();
+        $updates = [
+            $this->messageUpdate(309, '/start', ['id' => 12345], -100555, 'supergroup'),
+            $this->callbackUpdate(310, 'old-log-button', 'katalog', ['id' => 12345], -100555, 'supergroup'),
+        ];
+        foreach ($updates as $update) {
+            $this->postTelegramWebhook($update)->assertOk()->assertExactJson(['ok' => true]);
+        }
+        $this->assertDatabaseEmpty('telegram_updates');
+        foreach ($updates as $update) {
+            $stored = TelegramUpdate::create(['update_id' => $update['update_id'], 'payload' => $update, 'created_at' => now()]);
+            app(TelegramUpdateProcessor::class)->process($stored);
+            $this->assertNotNull($stored->fresh()->processed_at);
+        }
+        $this->assertDatabaseEmpty('customers');
+        Http::assertNothingSent();
+
+        $this->postTelegramWebhook($this->messageUpdate(311, '/start'))->assertOk();
+        Http::assertSent(fn ($request) => (string) $this->telegramRequestField($request, 'chat_id') === '12345');
     }
 
     public function test_webhook_persists_minimized_message_payload(): void

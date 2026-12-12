@@ -252,6 +252,15 @@ final class AdminOrderNotificationDeliveryPipeline
             if ($resellerResult && ! $this->resellerFulfillmentCompleted($order)) {
                 return false;
             }
+            if ($order->api_order_claim_id !== null && $order->order_status === OrderStatus::Processing
+                && StoreChannelSetting::current()->logGroupFor($order->created_at) !== null
+                && ! ManualFulfillmentReview::query()->where('order_id', $order->id)->open()->exists()) {
+                $cutoff = now()->subSeconds(AdminPaidOrderOutcome::ESCALATION_SECONDS);
+                if ($order->payments->contains(fn ($payment) => $payment->status === PaymentStatus::Paid && $payment->paid_at?->gt($cutoff))) {
+                    return false;
+                }
+            }
+
             $outcome = $resellerResult
                 ? ['ready' => true, 'resolved' => true, 'action' => 'Order selesai. Reseller dapat mengambil akun atau kode lewat API.']
                 : ($reader->applies($order) ? $reader->read($order) : null);
@@ -557,17 +566,21 @@ final class AdminOrderNotificationDeliveryPipeline
 
     private function isRoutineGroupOrderNotice(TelegramOutboundEffect $effect, Order $order): bool
     {
-        $routine = match ($effect->effect_type) {
+        if (StoreChannelSetting::current()->logGroupFor($order->created_at) === null) {
+            return false;
+        }
+
+        return match ($effect->effect_type) {
             TelegramOutboundEffectType::AdminOrderPendingNotification->value,
             TelegramOutboundEffectType::AdminOrderExpiredNotification->value => true,
             TelegramOutboundEffectType::AdminOrderPaidNotification->value => $effect->supersedes_effect_id === null
-                && ($effect->outcome_metadata['paid_outcome']['resolved'] ?? false)
-                && ($effect->outcome_metadata['paid_outcome']['intervention'] ?? true) === false
-                && ! isset($effect->outcome_metadata['covered_review_id']),
+                && ! isset($effect->outcome_metadata['covered_review_id'])
+                && ($order->api_order_claim_id !== null
+                    ? $this->resellerFulfillmentCompleted($order)
+                    : (($effect->outcome_metadata['paid_outcome']['resolved'] ?? false)
+                        && ($effect->outcome_metadata['paid_outcome']['intervention'] ?? true) === false)),
             default => false,
         };
-
-        return $routine && StoreChannelSetting::current()->logGroupFor($order->created_at) !== null;
     }
 
     private function eligible(Order $order, string $effectType): bool

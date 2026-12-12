@@ -61,9 +61,14 @@ class TelegramWebhookIngress
             return new TelegramWebhookIngressResult(['message' => 'Unsupported update type'], 422);
         }
 
-        // Pinning a delivered receipt creates a service message, not buyer input.
-        // Acknowledge it before minimization discards the service-event identity.
-        if (isset($payload['message']['pinned_message'])) {
+        if (TelegramStoreLogInput::ignores($payload)) {
+            return new TelegramWebhookIngressResult(['ok' => true]);
+        }
+
+        // Minimization drops these service fields, leaving an empty message for the command router.
+        if (isset($payload['message']['pinned_message'])
+            || isset($payload['message']['new_chat_members'])
+            || isset($payload['message']['left_chat_member'])) {
             return new TelegramWebhookIngressResult(['ok' => true]);
         }
 

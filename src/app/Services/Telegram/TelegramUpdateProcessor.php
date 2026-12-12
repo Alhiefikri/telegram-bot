@@ -32,6 +32,10 @@ class TelegramUpdateProcessor
     {
         $payload = TelegramWebAuthenticationPayload::forProcessing($update->payload);
         $type = $this->updateShapes->supportedType($payload);
+        if ($type !== null && TelegramStoreLogInput::ignores($payload)) {
+            return;
+        }
+
         if ($type === TelegramUpdateShapeValidator::TYPE_MESSAGE) {
             $message = $payload['message'];
             if ($this->webAuthentication->message($message)) {

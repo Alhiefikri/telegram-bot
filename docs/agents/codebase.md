@@ -1191,6 +1191,8 @@ Ganti ikon tombol dari bot melalui **Ikon Produk → Ikon Menu → Update Stok**
 
 Setelah aktif, restock dan stok habis baru memakai satu target grup, tanpa DM massal. Job yang sudah memiliki tujuan tidak dipindah ke grup. Sales Proof baru masuk ke grup bila toggle aktif. Post menampilkan produk, jumlah unit, dan total pembayaran yang tercatat, tanpa identitas pembeli atau nomor invoice; gambar memakai foto detail produk, lalu gambar family, atau teks saja jika keduanya tidak tersedia. Invoice serta kredensial pembeli tetap dikirim lewat DM. Mengosongkan Chat ID mengembalikan perilaku lama untuk event baru; tindakan itu tidak menghapus riwayat atau mengurangi penggunaan disk yang sudah berjalan.
 
+Bot hanya memposting ke Grup Log. Pesan masuk, perintah, dan tombol callback lama di grup itu diabaikan. Saat Grup Log aktif, keberhasilan rutin, termasuk pesanan API dan supplier yang selesai lancar, tidak memicu DM Owner. Posting Sales Proof di grup tetap mengikuti toggle **Sales Proof Post** dan tidak memuat identitas pembeli, invoice, atau kredensial.
+
 Grup Log juga menerima satu pesan teks anonim per top-up IDR atau USDT yang saldo kreditnya sudah tercatat setelah aktivasi. Tidak ada PNG, identitas pembeli, referensi pembayaran, atau saldo akhir di grup. Bukti dan receipt pelanggan tetap privat. Pemberitahuan rutin Order baru ditekan; review manual, keterlambatan fulfillment, dan hasil kirim yang perlu diperiksa tetap menggunakan jalur privat.
 
 The shared public-safe invoice image is owned by
