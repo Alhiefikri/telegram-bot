@@ -167,7 +167,7 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
             'log_group_activated_at' => now()->subMinute(),
         ])->save();
         Customer::factory()->create(['telegram_id' => 710008]);
-        $product = $this->productWithStock('Group sold-out product', ['sold-out-secret']);
+        $product = $this->productWithStock('Muse & Co <31B>', ['sold-out-secret']);
         app(ProductStockItemManager::class)->deleteAvailable($product, ProductStockItem::sole(), User::factory()->create());
         $this->captureDeletionJob($product->id)->handle(
             app(ProductStockDeletionFakeSalesProofAggregator::class),
@@ -179,7 +179,13 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $this->assertSame(1, $pipeline->deliver($movement->id, 100)['processed']);
         $this->assertSame(0, $pipeline->deliver($movement->id, 100)['processed']);
         $this->assertSame('store_log_group', StockNotificationRecipient::query()->sole()->recipient_type);
-        $this->assertStringContainsString('Sold out', $this->telegramMessageRequests('-100555')->sole()[0]['text']);
+        $message = $this->telegramMessageRequests('-100555')->sole()[0];
+        $this->assertStringStartsWith("🔴 Sold out\n", $message['text']);
+        $this->assertStringContainsString("Muse & Co <31B>\n\n", $message['text']);
+        $this->assertStringContainsString('This product can’t be ordered right now.', $message['text']);
+        $this->assertStringContainsString('Watch this group for the next restock.', $message['text']);
+        $this->assertStringNotContainsString('<b>', $message['text']);
+        $this->assertArrayNotHasKey('reply_markup', $message->data());
         $this->assertCount(0, $this->telegramMessageRequests('710008'));
         $this->assertCount(0, $this->telegramMessageRequests('-100123'));
     }

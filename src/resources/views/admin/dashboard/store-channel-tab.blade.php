@@ -75,6 +75,10 @@
                         <p id="store-log-group-hint" class="text-xs leading-5 text-admin-muted">Tambahkan bot sebagai admin grup, lalu masukkan Chat ID negatif. Bot mengirim pesan tes saat grup berubah. Stok habis, stok bertambah, dan top-up baru diposting ke grup. Sales Proof masuk ke grup jika diaktifkan. Invoice pembeli tetap dikirim lewat DM.</p>
                         @error('log_group_chat_id', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
                         @if($storeChannel['can_manage'])
+                            <x-admin-dashboard.field-label for="store-log-group-link">Link Grup Log untuk pembeli</x-admin-dashboard.field-label>
+                            <x-admin-dashboard.input type="url" id="store-log-group-link" name="log_group_link" value="{{ old('log_group_link', $storeChannel['setting']->log_group_link) }}" aria-describedby="store-log-group-link-hint" />
+                            <p id="store-log-group-link-hint" class="text-xs leading-5 text-admin-muted">Opsional. Masukkan link publik atau undangan untuk grup yang sama saat Chat ID Grup Log terisi. Tombol Update Stok muncul di /start dan detail produk yang habis.</p>
+                            @error('log_group_link', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
                             <x-admin-dashboard.field-label for="wallet-log-banner">Gambar Wallet Funded</x-admin-dashboard.field-label>
                             <div x-data="{ fileName: 'Belum ada file yang dipilih' }">
                                 <x-admin-dashboard.file-upload id="wallet-log-banner" name="wallet_log_banner" label="Pilih gambar Wallet Funded" feedback-expression="fileName"

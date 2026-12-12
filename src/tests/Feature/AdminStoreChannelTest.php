@@ -103,13 +103,23 @@ class AdminStoreChannelTest extends TestCase
             $this->assertNull(StoreChannelSetting::current()->log_group_chat_id);
         }
 
-        $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements'])
+        $url = route('admin.store-channel.update');
+        $this->post($url, ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements', 'log_group_link' => 'https://t.me.evil.test/lhiestorelog'])
+            ->assertSessionHasErrorsIn('storeChannel', ['log_group_link']);
+        $this->post($url, ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements', 'log_group_link' => 'https://t.me/+stock_group_invite'])
             ->assertSessionHasNoErrors();
-        $this->assertDatabaseHas('store_channel_settings', ['log_group_chat_id' => '-100555', 'channel_username' => '@announcements']);
-        $this->get(route('admin.dashboard', ['tab' => 'telegram-channel']))->assertOk()->assertSee('Chat ID Grup Log')->assertSee('-100555');
+        $this->assertDatabaseHas('store_channel_settings', [
+            'log_group_chat_id' => '-100555',
+            'channel_username' => '@announcements',
+            'log_group_link' => 'https://t.me/+stock_group_invite',
+        ]);
+        $this->get(route('admin.dashboard', ['tab' => 'telegram-channel']))->assertOk()
+            ->assertSee('Chat ID Grup Log')->assertSee('-100555')
+            ->assertSee('Link Grup Log untuk pembeli')->assertSee('https://t.me/+stock_group_invite');
         $this->post(route('admin.store-channel.update'), ['log_group_chat_id' => '', 'channel_username' => '@announcements'])
             ->assertSessionHasNoErrors();
         $this->assertNull(StoreChannelSetting::current()->log_group_chat_id);
+        $this->assertNull(StoreChannelSetting::current()->log_group_link);
         Http::assertSentCount(5);
     }
 

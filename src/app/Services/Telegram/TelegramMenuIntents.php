@@ -61,6 +61,7 @@ class TelegramMenuIntents
         private CustomerApiAvailability $customerApiAvailability,
         private StoreBalanceActivityService $storeActivities,
         private CustomerUsdtActivityService $usdtActivities,
+        private TelegramStockUpdatesButton $stockUpdates,
     ) {}
 
     public function sendLanguagePicker(string $chatId, ?Customer $customer = null, bool $isPrivateChat = true): void
@@ -117,13 +118,14 @@ class TelegramMenuIntents
 
     public function homeSurface(Customer $customer, string $chatId): TelegramNavigationSurface
     {
-        $channelUrl = $this->storeChannelUrl();
+        $channel = StoreChannelSetting::current();
+        $channelUrl = $channel->publicUrl();
 
         return new TelegramNavigationSurface(
             TelegramNavigationScreen::Home,
             $this->locale->code($customer),
             $this->privateCaption($customer, $channelUrl !== null),
-            $this->homeKeyboard($customer, $chatId, $channelUrl),
+            $this->homeKeyboard($customer, $chatId, $channelUrl, $this->stockUpdates->make($customer, $channel)),
         );
     }
 
@@ -1086,7 +1088,7 @@ class TelegramMenuIntents
     /**
      * @return array<string, mixed>
      */
-    private function homeKeyboard(Customer $customer, string $chatId, ?string $channelUrl): array
+    private function homeKeyboard(Customer $customer, string $chatId, ?string $channelUrl, ?array $stockUpdatesButton): array
     {
         $rows = [
             [
@@ -1112,6 +1114,9 @@ class TelegramMenuIntents
         ];
 
         $keyboard = ['inline_keyboard' => $rows];
+        if ($stockUpdatesButton !== null) {
+            $keyboard['inline_keyboard'][] = [$stockUpdatesButton];
+        }
 
         if ($channelUrl !== null) {
             $keyboard['inline_keyboard'][] = [[
@@ -1174,11 +1179,6 @@ class TelegramMenuIntents
             ]).$this->maintenanceNotice($customer),
             [$profile, $activity],
         );
-    }
-
-    private function storeChannelUrl(): ?string
-    {
-        return StoreChannelSetting::current()->publicUrl();
     }
 
     private function groupCaption(Customer $customer): string

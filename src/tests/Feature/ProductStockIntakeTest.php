@@ -549,11 +549,14 @@ class ProductStockIntakeTest extends TestCase
         Http::assertSentCount(1);
         $request = Http::recorded()->sole()[0];
         $this->assertSame('-100555', (string) $request['chat_id']);
-        $this->assertStringContainsString('Back in stock', $request['text']);
+        $this->assertStringStartsWith("🔔 Back in stock\n", $request['text']);
+        $this->assertStringContainsString('Price: Rp50.000 / 3 USDT', $request['text']);
+        $this->assertStringContainsString('Bulk price per unit', $request['text']);
+        $this->assertStringNotContainsString('<b>', $request['text']);
         $this->assertStringContainsString('2+ · Rp45.000 / 2.5 USDT', $request['text']);
         $this->assertStringContainsString('5+ · Rp40.000 / 2 USDT', $request['text']);
         $this->assertStringNotContainsString('10+ ·', $request['text']);
-        $this->assertStringContainsString('5 (+5)', $request['text']);
+        $this->assertStringContainsString('Available: 5 (+5)', $request['text']);
     }
 
     public function test_restock_notification_text_keeps_its_original_tier_after_catalog_edit_and_retry(): void

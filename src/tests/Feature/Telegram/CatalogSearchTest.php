@@ -51,8 +51,9 @@ class CatalogSearchTest extends TelegramBotTestSupport
 
             return str_ends_with($request->url(), '/sendPhoto')
                 && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Welcome to LHIE STORE')
-                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Promotions, stock updates, and sales proof')
+                && str_contains((string) $this->telegramRequestField($request, 'caption'), 'promotions and store announcements')
                 && ($rows[0][0]['callback_data'] ?? null) === 'katalog'
+                && ! in_array('🔔 Stock Updates', array_column(array_merge(...$rows), 'text'), true)
                 && ($channelButton['text'] ?? null) === '📢 Follow the LhieStore Channel'
                 && ($channelButton['url'] ?? null) === 'https://t.me/lhie_store';
         });
@@ -61,6 +62,59 @@ class CatalogSearchTest extends TelegramBotTestSupport
             (string) ($this->telegramRequestField($request, 'caption') ?? ''),
             'Choose your language',
         ));
+    }
+
+    #[DataProvider('stockUpdatesIcons')]
+    public function test_stock_updates_link_is_optional_on_start_and_only_appears_for_unavailable_products(?string $premiumIconId): void
+    {
+        $link = 'https://t.me/+stock_group_invite';
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now(),
+            'log_group_link' => $link,
+        ])->save();
+        if ($premiumIconId !== null) {
+            TelegramUiIcon::query()->where('key', 'menu.stock_updates')->firstOrFail()->update(['custom_emoji_id' => $premiumIconId]);
+        }
+        Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'id']);
+        $soldOut = Product::factory()->create(['name' => 'Produk Stok Habis', 'stock' => 2, 'reserved_stock' => 2, 'is_active' => true]);
+        $inStock = Product::factory()->create(['name' => 'Produk Stok Ada', 'stock' => 2, 'reserved_stock' => 0, 'is_active' => true]);
+        $this->fakeTelegramHttp();
+
+        $this->postTelegramWebhook($this->messageUpdate(114, '/start'))->assertOk();
+        $this->postTelegramWebhook($this->messageUpdate(115, '/start product_'.$soldOut->id))->assertOk();
+        $this->postTelegramWebhook($this->messageUpdate(116, '/start product_'.$inStock->id))->assertOk();
+
+        $buttons = function ($request): array {
+            $markup = $this->telegramRequestField($request, 'reply_markup');
+            if (is_string($markup)) {
+                $markup = json_decode($markup, true, flags: JSON_THROW_ON_ERROR);
+            }
+
+            return array_merge(...$markup['inline_keyboard']);
+        };
+        $detail = fn (string $name) => Http::recorded(fn ($request) => str_contains(
+            (string) ($this->telegramRequestField($request, 'text') ?? $this->telegramRequestField($request, 'caption')),
+            $name,
+        ))->last()[0];
+        $stockButton = $premiumIconId === null
+            ? ['text' => '🔔 Update Stok', 'url' => $link, 'style' => 'primary']
+            : ['text' => 'Update Stok', 'icon_custom_emoji_id' => $premiumIconId, 'url' => $link, 'style' => 'primary'];
+        $home = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendPhoto'))->first()[0];
+        $this->assertContains($stockButton, $buttons($home));
+        $this->assertContains($stockButton, $buttons($detail('Produk Stok Habis')));
+        $inStockButtons = $buttons($detail('Produk Stok Ada'));
+        $this->assertNotContains($link, array_column($inStockButtons, 'url'));
+        $this->assertStringContainsString('detail:pay:qris:'.$inStock->id.':', json_encode($inStockButtons, JSON_THROW_ON_ERROR));
+        Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/getChatMember'));
+    }
+
+    public static function stockUpdatesIcons(): array
+    {
+        return [
+            'fallback' => [null],
+            'premium' => ['5368324170671202286'],
+        ];
     }
 
     public function test_start_with_sales_proof_deep_link_shows_welcome_instead_of_command_fallback(): void

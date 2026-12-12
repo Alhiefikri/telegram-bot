@@ -31,6 +31,7 @@ class MenuIconCaptureTest extends TelegramBotTestSupport
         $buttons = $this->assertValidInlineKeyboard((array) $request['reply_markup']);
         $callbacks = array_column($buttons, 'callback_data');
         $this->assertContains('menuicon:pick:'.$this->menuIcon('menu.products')->id, $callbacks);
+        $this->assertContains('menuicon:pick:'.$this->menuIcon('menu.stock_updates')->id, $callbacks);
         $this->assertContains('producticon:list', $callbacks);
         $this->assertContains('messageicon:list', $callbacks);
     }
@@ -211,6 +212,12 @@ class MenuIconCaptureTest extends TelegramBotTestSupport
         $this->assertNotNull($plain);
         $this->assertSame('⬜ 🏠 Beranda', $plain['text'], 'Slot yang belum diubah tetap memakai glyph bawaan.');
         $this->assertArrayNotHasKey('icon_custom_emoji_id', $plain);
+    }
+
+    public function test_admin_can_capture_a_premium_stock_updates_icon(): void
+    {
+        $this->verifiedEmojiFakes();
+        $this->captureEmoji($this->adminCustomer(999), 'menu.stock_updates');
     }
 
     public function test_message_icon_list_previews_a_captured_premium_emoji(): void

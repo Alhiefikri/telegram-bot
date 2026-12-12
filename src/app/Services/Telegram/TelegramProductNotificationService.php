@@ -257,7 +257,7 @@ class TelegramProductNotificationService
                 'locale' => null,
                 'text' => $logGroupChatId === null
                     ? $this->storeChannelSoldOutMessage($product, $icon)
-                    : "🔴 <b>Sold out</b>\n".$this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
+                    : $this->groupSoldOutMessage($product, $icon),
                 'reply_markup' => [],
                 'photo_path' => null,
             ];
@@ -493,9 +493,9 @@ class TelegramProductNotificationService
     private function groupRestockMessage(Product $product, CatalogIconSelection $icon, int $added, int $available): string
     {
         $lines = [
-            '🔔 <b>'.($available === $added && ! $product->manual_unlimited ? 'Back in stock' : 'Stock added').'</b>',
+            $available === $added && ! $product->manual_unlimited ? '🔔 Back in stock' : '🔔 Stock added',
             $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
-            '<b>Price:</b> '.$this->groupUnitPrice($product->price_amount, $product->usdt_price_amount),
+            'Price: '.$this->groupUnitPrice($product->price_amount, $product->usdt_price_amount),
         ];
 
         try {
@@ -517,15 +517,26 @@ class TelegramProductNotificationService
         }
         if ($bulk !== []) {
             $lines[] = '';
-            $lines[] = '<b>Bulk price per unit</b>';
+            $lines[] = 'Bulk price per unit';
             array_push($lines, ...$bulk);
         }
         $lines[] = '';
         $lines[] = $product->manual_unlimited
-            ? '<b>Available:</b> Unlimited'
-            : '<b>Available:</b> '.number_format($available).' (+'.number_format($added).')';
+            ? 'Available: Unlimited'
+            : 'Available: '.number_format($available).' (+'.number_format($added).')';
 
         return implode("\n", $lines);
+    }
+
+    private function groupSoldOutMessage(Product $product, CatalogIconSelection $icon): string
+    {
+        return implode("\n", [
+            '🔴 Sold out',
+            $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
+            '',
+            'This product can’t be ordered right now.',
+            'Watch this group for the next restock.',
+        ]);
     }
 
     private function groupUnitPrice(int $idr, ?int $usdt): string

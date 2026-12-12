@@ -90,6 +90,12 @@ test("owner can find the optional stock log group setting on mobile", async ({
   await expect(group).toHaveAccessibleDescription(
     /Invoice pembeli tetap dikirim lewat DM/
   );
+  const link = page.getByRole("textbox", {
+    name: "Link Grup Log untuk pembeli",
+  });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAccessibleDescription(/Tombol Update Stok/);
+  await link.fill("https://example.test/lhiestorelog");
   await group.fill("100555");
   await page
     .getByRole("button", { name: "Simpan Pengaturan", exact: true })
@@ -97,6 +103,12 @@ test("owner can find the optional stock log group setting on mobile", async ({
   await expect(group).toHaveValue("100555");
   await expect(
     page.getByText("Chat ID grup harus berupa angka negatif.")
+  ).toBeVisible();
+  await expect(link).toHaveValue("https://example.test/lhiestorelog");
+  await expect(
+    page.getByText(
+      "Masukkan tautan grup Telegram atau tautan undangan dari https://t.me/."
+    )
   ).toBeVisible();
 });
 

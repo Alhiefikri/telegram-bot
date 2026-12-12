@@ -28,6 +28,7 @@ class UpdateStoreChannelRequest extends FormRequest
             'channel_link' => ['nullable', 'string', 'max:255'],
             'sales_proof_enabled' => ['nullable', 'boolean'],
             'log_group_chat_id' => ['nullable', 'string', 'regex:/^-[1-9][0-9]{0,14}$/D'],
+            'log_group_link' => ['nullable', 'string', 'max:255', 'regex:~\Ahttps://t\.me/(?:[A-Za-z][A-Za-z0-9_]{4,31}|(?:\+|joinchat/)[A-Za-z0-9_-]+)\z~'],
             'wallet_log_banner' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120', 'dimensions:max_width=6000,max_height=6000', 'prohibits:remove_wallet_log_banner'],
             'remove_wallet_log_banner' => ['nullable', 'boolean'],
         ];
@@ -35,7 +36,10 @@ class UpdateStoreChannelRequest extends FormRequest
 
     public function messages(): array
     {
-        return ['log_group_chat_id.regex' => 'Chat ID grup harus berupa angka negatif.'];
+        return [
+            'log_group_chat_id.regex' => 'Chat ID grup harus berupa angka negatif.',
+            'log_group_link.regex' => 'Masukkan tautan grup Telegram atau tautan undangan dari https://t.me/.',
+        ];
     }
 
     protected function validationErrorRedirect(Validator $validator): RedirectResponse

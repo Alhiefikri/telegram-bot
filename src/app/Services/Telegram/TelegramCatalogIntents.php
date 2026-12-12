@@ -56,6 +56,7 @@ class TelegramCatalogIntents
         private TelegramProductContent $content,
         private CustomerUsdtFundingGate $usdtFundingGate,
         private TelegramStarsCheckout $stars,
+        private TelegramStockUpdatesButton $stockUpdates,
     ) {}
 
     public function sendCategoryCatalog(
@@ -596,6 +597,9 @@ class TelegramCatalogIntents
                     'text' => $this->locale->translate($customer, 'catalog.check_status'),
                     'callback_data' => 'checkout-maintenance:status',
                 ]];
+            }
+            if ($availableStock < 1 && ($stockUpdatesButton = $this->stockUpdates->make($customer)) !== null) {
+                $keyboard[] = [$stockUpdatesButton];
             }
             $familyBackCallback = $this->familyOptionsCallback($navigation);
             $originBackCallback = $this->originBackCallback($navigation);

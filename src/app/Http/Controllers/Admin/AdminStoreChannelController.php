@@ -47,9 +47,16 @@ class AdminStoreChannelController extends Controller
                 $setting->channel_username = $data['channel_username'];
                 $setting->channel_link = $data['channel_link'];
                 $setting->sales_proof_enabled = (bool) ($data['sales_proof_enabled'] ?? false);
-                if (array_key_exists('log_group_chat_id', $data) && $setting->log_group_chat_id !== $data['log_group_chat_id']) {
+                $groupChanged = array_key_exists('log_group_chat_id', $data) && $setting->log_group_chat_id !== $data['log_group_chat_id'];
+                if ($groupChanged) {
                     $setting->log_group_chat_id = $data['log_group_chat_id'];
                     $setting->log_group_activated_at = $data['log_group_chat_id'] !== null ? now() : null;
+                }
+                if ($groupChanged || array_key_exists('log_group_link', $data)) {
+                    $link = $data['log_group_link'] ?? null;
+                    $setting->log_group_link = $setting->log_group_chat_id === null || ($groupChanged && $link === $setting->log_group_link)
+                        ? null
+                        : $link;
                 }
                 if ($changeBanner) {
                     $setting->wallet_log_banner_path = $banner;
