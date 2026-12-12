@@ -486,6 +486,8 @@
   "checkout.qris_amount_limits": "QRIS menerima jumlah antara Rp:minimum dan Rp:maximum. Ubah troli dan cuba lagi.",
   "checkout.stock_conflict": "Stok produk dalam troli belum dapat dipastikan atau tidak lagi mencukupi. Semak troli dan cuba lagi.",
   "checkout.processing": "Checkout sedang diproses. Sila tunggu sebentar.",
+  "checkout.log_group_required": "Sertai LhieStore Log untuk membuat pesanan baharu. Buka kumpulan di bawah, kemudian kembali dan tekan butang bayaran tadi sekali lagi.",
+  "checkout.log_group_unavailable": "Bot tidak dapat menyemak keahlian kumpulan Log. Cuba tekan butang bayaran sekali lagi sebentar nanti.",
   "checkout.balance.unavailable": "Baki buat sementara tidak tersedia",
   "checkout.balance.insufficient": "Baki anda tidak mencukupi untuk Order ini. Tambah baki, kemudian cuba checkout semula.",
   "checkout.balance.success": "✅ Bayaran dengan Baki berjaya. Order anda sedang diproses.",

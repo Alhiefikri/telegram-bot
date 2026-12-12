@@ -50,6 +50,7 @@ use App\Services\Telegram\TelegramCallbackStage;
 use App\Services\Telegram\TelegramCartIntents;
 use App\Services\Telegram\TelegramCatalogIntents;
 use App\Services\Telegram\TelegramCheckoutIntents;
+use App\Services\Telegram\TelegramCheckoutLogMembership;
 use App\Services\Telegram\TelegramCheckoutPaymentIntentSelector;
 use App\Services\Telegram\TelegramHtmlCaption;
 use App\Services\Telegram\TelegramIntentSession;
@@ -91,6 +92,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         private TelegramHtmlCaption $captions,
         private TelegramUiIcons $uiIcons,
         private TelegramStarsCheckout $stars,
+        private TelegramCheckoutLogMembership $logMembership,
     ) {}
 
     public function stage(): TelegramCallbackStage
@@ -552,8 +554,12 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 return;
             }
 
+            if (! $this->logMembership->allows($context)) {
+                return;
+            }
+
             $this->railSession->forget($context->customer);
-            $this->checkout($context, $rail, false, $checkoutKey);
+            $this->checkout($context, $rail, false, $checkoutKey, membershipChecked: true);
 
             return;
         }
@@ -592,6 +598,10 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 return;
             }
 
+            if (! $this->logMembership->allows($context)) {
+                return;
+            }
+
             $added = $this->cart->addProductToCart(
                 $context->customer,
                 $context->chatId,
@@ -609,7 +619,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             $this->session->forget($context->customer);
             $this->railSession->forget($context->customer);
-            $this->checkout($context, $rail, false, $checkoutKey);
+            $this->checkout($context, $rail, false, $checkoutKey, membershipChecked: true);
         });
     }
 
@@ -747,6 +757,10 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             };
             $this->paymentIntentSelector->select($requestedRail);
 
+            if (! $this->logMembership->allows($context)) {
+                return;
+            }
+
             $this->bot->answerCallbackQuery($context->callbackQueryId);
             $added = $this->cart->addProductToCart(
                 $context->customer,
@@ -762,7 +776,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 return;
             }
 
-            $this->checkout($context, $requestedRail, false, $checkoutKey, $balanceRequest);
+            $this->checkout($context, $requestedRail, false, $checkoutKey, $balanceRequest, membershipChecked: true);
             $recovery = Cache::get($this->recoveryKey($context->customer, substr($checkoutKey, 0, 32)));
             if (! is_array($recovery) || $this->checkoutIntentAlreadyHandled($checkoutKey)) {
                 $this->session->forget($context->customer);
@@ -934,7 +948,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         }
     }
 
-    private function checkout(TelegramCallbackContext $context, string|bool $rail = 'qris', bool $answerCallback = true, ?string $checkoutKey = null, ?BalanceCheckoutRequest $balanceRequest = null, bool $recovering = false, bool $manualAlternative = false): void
+    private function checkout(TelegramCallbackContext $context, string|bool $rail = 'qris', bool $answerCallback = true, ?string $checkoutKey = null, ?BalanceCheckoutRequest $balanceRequest = null, bool $recovering = false, bool $manualAlternative = false, bool $membershipChecked = false): void
     {
         if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
             if ($answerCallback) {
@@ -966,6 +980,10 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 $this->maintenanceKeyboard($context->customer),
             );
 
+            return;
+        }
+
+        if (! $membershipChecked && ! $this->logMembership->allows($context)) {
             return;
         }
 

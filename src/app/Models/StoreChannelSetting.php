@@ -17,6 +17,7 @@ class StoreChannelSetting extends Model
             'last_tested_at' => 'datetime',
             'last_test_success' => 'boolean',
             'log_group_activated_at' => 'datetime',
+            'require_log_group_join' => 'boolean',
         ];
     }
 

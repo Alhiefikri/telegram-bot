@@ -79,6 +79,12 @@
                             <x-admin-dashboard.input type="url" id="store-log-group-link" name="log_group_link" value="{{ old('log_group_link', $storeChannel['setting']->log_group_link) }}" aria-describedby="store-log-group-link-hint" />
                             <p id="store-log-group-link-hint" class="text-xs leading-5 text-admin-muted">Opsional. Masukkan link publik atau undangan untuk grup yang sama saat Chat ID Grup Log terisi. Tombol Update Stok muncul di /start dan detail produk yang habis.</p>
                             @error('log_group_link', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
+                            <input type="hidden" name="require_log_group_join" value="0">
+                            <x-admin-dashboard.checkbox name="require_log_group_join" :checked="old('require_log_group_join', $storeChannel['setting']->require_log_group_join)">
+                                Wajib gabung Grup Log
+                            </x-admin-dashboard.checkbox>
+                            <p class="text-xs leading-5 text-admin-muted">Berlaku hanya untuk pesanan baru lewat bot. Pelanggan tetap bisa melihat katalog dan membuka pesanan yang sudah dibuat. Perlu link Grup Log dan bot sebagai admin grup.</p>
+                            @error('require_log_group_join', 'storeChannel')<x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>@enderror
                             <x-admin-dashboard.field-label for="wallet-log-banner">Gambar Wallet Funded</x-admin-dashboard.field-label>
                             <div x-data="{ fileName: 'Belum ada file yang dipilih' }">
                                 <x-admin-dashboard.file-upload id="wallet-log-banner" name="wallet_log_banner" label="Pilih gambar Wallet Funded" feedback-expression="fileName"

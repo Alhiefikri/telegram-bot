@@ -34,6 +34,11 @@ class TelegramBotClient
         $this->customEmoji = $customEmoji ?? new CustomEmojiCapability;
     }
 
+    public function getMe(): array
+    {
+        return $this->timed('getMe', fn () => $this->requests->request()->post($this->requests->url('getMe'))->throw()->json());
+    }
+
     public function getChat(int|string $chatId): array
     {
         return $this->timed('getChat', fn () => $this->requests->request()->post($this->requests->url('getChat'), ['chat_id' => $chatId])->throw()->json());

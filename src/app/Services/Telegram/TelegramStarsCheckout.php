@@ -40,6 +40,7 @@ final readonly class TelegramStarsCheckout
         private TelegramLocale $locale,
         private TelegramUiIcons $icons,
         private TelegramOrderIntents $orders,
+        private TelegramCheckoutLogMembership $logMembership,
     ) {}
 
     /** A short opaque pointer to the displayed quote, never an amount or a purchase instruction. */
@@ -139,6 +140,9 @@ final readonly class TelegramStarsCheckout
             }
 
             $result = $this->selection->withLock($context->customer, fn () => $this->resolve($context, $action, $current, $attempt));
+            if ($result === null) {
+                return;
+            }
             if (is_string($result)) {
                 $this->reject($context, $result);
 
@@ -157,7 +161,7 @@ final readonly class TelegramStarsCheckout
         });
     }
 
-    private function resolve(TelegramCallbackContext $context, string $action, array $state, string $attempt): array|string
+    private function resolve(TelegramCallbackContext $context, string $action, array $state, string $attempt): array|string|null
     {
         $customer = $context->customer;
         $quantity = null;
@@ -188,6 +192,10 @@ final readonly class TelegramStarsCheckout
             $changed = $state['snapshot'] !== $this->snapshot($quote);
             if ($action === 'open' || $changed) {
                 return ['quote' => $quote, 'notice' => $changed ? 'stars.changed' : null];
+            }
+
+            if (! $this->logMembership->allows($context)) {
+                return null;
             }
 
             // Re-reading the price is not a renewal of the consent window.

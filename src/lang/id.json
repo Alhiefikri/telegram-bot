@@ -499,6 +499,8 @@
   "checkout.cart_total_dual": "💰 Total: Rp:amount · 💎 :usdt USDT",
   "payment.qris_cross_border": "🌍 QRIS Antarnegara · ID · TH · MY · SG · JP · KR · CN\n📱 Ketersediaan bergantung pada aplikasi, PJP, dan merchant.",
   "checkout.processing": "Checkout sedang diproses. Tunggu sebentar.",
+  "checkout.log_group_required": "Gabung ke LhieStore Log untuk membuat pesanan baru. Buka grup lewat tombol di bawah, lalu kembali dan tekan lagi tombol pembayaran tadi.",
+  "checkout.log_group_unavailable": "Bot belum bisa memeriksa keanggotaan Grup Log. Coba tekan lagi tombol pembayaran sebentar lagi.",
   "checkout.balance.unavailable": "Saldo belum tersedia",
   "checkout.balance.insufficient": "Saldo tidak cukup untuk membayar total Order. Tambah Saldo lalu coba checkout lagi.",
   "checkout.balance.success": "✅ Pembayaran dengan Saldo berhasil. Pesanan sedang diproses.",

@@ -123,6 +123,39 @@ class AdminStoreChannelTest extends TestCase
         Http::assertSentCount(5);
     }
 
+    public function test_owner_can_enable_log_membership_only_after_configuration_and_disable_it_without_telegram(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $url = route('admin.store-channel.update');
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.telegram.org/*/getMe' => Http::response(['ok' => true, 'result' => ['id' => 778899]]),
+            'https://api.telegram.org/*/getChatMember' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['status' => 'member']])
+                ->push(['ok' => true, 'result' => ['status' => 'administrator']]),
+        ]);
+
+        $this->post($url, ['require_log_group_join' => '1'])->assertSessionHasErrorsIn('storeChannel', ['require_log_group_join']);
+        Http::assertNothingSent();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now(),
+            'log_group_link' => 'https://t.me/+buyer_group',
+        ])->save();
+
+        $this->post($url, ['require_log_group_join' => '1'])->assertSessionHasErrorsIn('storeChannel', ['require_log_group_join']);
+        $this->assertFalse(StoreChannelSetting::current()->require_log_group_join);
+        $this->post($url, ['require_log_group_join' => '1'])->assertSessionHasNoErrors();
+        $this->assertTrue(StoreChannelSetting::current()->require_log_group_join);
+        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/getChatMember')
+            && $request['chat_id'] === '-100555' && $request['user_id'] === 778899);
+
+        $this->post($url, ['require_log_group_join' => '0'])->assertSessionHasNoErrors();
+        $this->assertFalse(StoreChannelSetting::current()->require_log_group_join);
+        $this->assertSame('https://t.me/+buyer_group', StoreChannelSetting::current()->log_group_link);
+        Http::assertSentCount(4);
+    }
+
     public function test_group_emoji_rejection_falls_back_without_disabling_channel_or_dm_icons(): void
     {
         $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));

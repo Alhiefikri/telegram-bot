@@ -17,6 +17,7 @@ use App\Models\Payment;
 use App\Models\PaymentBscDetail;
 use App\Models\Product;
 use App\Models\ProductStockItem;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Bsc\BscPaymentVerification;
 use App\Services\Bsc\BscRpcClientInterface;
@@ -95,7 +96,17 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
     {
         ManualPaymentSetting::current()->update(['binance_verification_mode' => $mode]);
         Queue::fake([SendBscCheckoutInstructions::class]);
-        $this->fakeTelegramHttp();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now(),
+            'log_group_link' => 'https://t.me/+buyer_group',
+            'require_log_group_join' => true,
+        ])->save();
+        $this->fakeTelegramHttp([
+            'https://api.telegram.org/*/getChatMember' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['status' => 'left']])
+                ->push(['ok' => true, 'result' => ['status' => 'member']]),
+        ]);
         $customer = Customer::factory()->create(['telegram_id' => 44501, 'locale' => 'en']);
         $product = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'usdt_price_amount' => 2_500_000]);
         app(CartService::class)->addItem(
@@ -113,6 +124,16 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->callbackUpdate(
             9002,
             'bsc-choice',
+            'checkout:binance:rail:usdt_bep20:'.$selector['nonce'],
+            ['id' => 44501],
+            44501,
+            'private',
+            123457,
+        ))->assertOk();
+        $this->assertDatabaseEmpty('orders');
+        $this->postTelegramWebhook($this->callbackUpdate(
+            9003,
+            'bsc-choice-after-join',
             'checkout:binance:rail:usdt_bep20:'.$selector['nonce'],
             ['id' => 44501],
             44501,

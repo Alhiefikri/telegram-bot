@@ -12,6 +12,7 @@ use App\Models\Customer;
 use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramNavigationRoot;
 use App\Models\TelegramOutboundEffect;
 use App\Models\TelegramUiIcon;
@@ -37,12 +38,18 @@ final class TelegramStarsCheckoutUxTest extends TelegramBotTestSupport
 
     private bool $rejectPremium = false;
 
+    private string $membership = 'left';
+
     protected function setUp(): void
     {
         parent::setUp();
         $this->configureStarsTransport();
         Queue::fakeExcept([ProcessTelegramUpdate::class]);
         Http::fake(['https://api.telegram.org/*' => function (Request $request) {
+            if (str_ends_with($request->url(), '/getChatMember')) {
+                return Http::response(['ok' => true, 'result' => ['status' => $this->membership]]);
+            }
+
             if ($this->rejectPremium && collect($this->buttons($request->data()))->contains(fn ($button) => isset($button['icon_custom_emoji_id']))) {
                 return Http::response(['ok' => false, 'description' => 'Bad Request: icon_custom_emoji_id not permitted'], 400);
             }
@@ -118,6 +125,29 @@ final class TelegramStarsCheckoutUxTest extends TelegramBotTestSupport
         $this->assertDatabaseCount('telegram_outbound_effects', 1);
         $this->tap($buyer, $confirm['callback_data'], $reviewId);
         $this->assertDatabaseCount('orders', 1);
+    }
+
+    public function test_stars_requires_log_membership_at_consent_but_preserves_the_review_for_retry(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now(),
+            'log_group_link' => 'https://t.me/+buyer_group',
+            'require_log_group_join' => true,
+        ])->save();
+        $buyer = $this->buyer();
+        [$offer, $origin] = $this->openProduct($buyer, $this->starsProduct());
+        $this->tap($buyer, $offer['callback_data'], $origin);
+        Http::assertNotSent(fn (Request $request) => str_ends_with($request->url(), '/getChatMember'));
+        $confirm = $this->button($this->last('sendMessage'), 'stars:confirm:');
+        $reviewId = $this->outgoing;
+        $this->tap($buyer, $confirm['callback_data'], $reviewId);
+        $this->assertDatabaseEmpty('orders');
+        $this->assertStringContainsString('Join LhieStore Log', $this->last('sendMessage')['text']);
+
+        $this->membership = 'member';
+        $this->tap($buyer, $confirm['callback_data'], $reviewId);
+        $this->assertSame('XTR', Order::query()->sole()->payments()->sole()->currency);
     }
 
     public static function locales(): array

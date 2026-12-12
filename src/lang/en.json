@@ -486,6 +486,8 @@
   "checkout.qris_amount_limits": "QRIS accepts totals between Rp:minimum and Rp:maximum. Adjust your cart and try again.",
   "checkout.stock_conflict": "Stock cannot be confirmed or is no longer sufficient for the items in your cart. Review your cart and try again.",
   "checkout.processing": "Checkout is being processed. Please wait a moment.",
+  "checkout.log_group_required": "Join LhieStore Log to place a new order. Open the group below, then come back and tap the same payment button again.",
+  "checkout.log_group_unavailable": "The bot could not check your Log Group membership. Try the payment button again in a moment.",
   "checkout.balance.unavailable": "Balance is temporarily unavailable",
   "checkout.balance.insufficient": "Your balance is not enough for this Order. Add funds, then try checkout again.",
   "checkout.balance.success": "✅ Balance payment succeeded. Your Order is being processed.",

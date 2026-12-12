@@ -95,6 +95,9 @@ test("owner can find the optional stock log group setting on mobile", async ({
   });
   await expect(link).toBeVisible();
   await expect(link).toHaveAccessibleDescription(/Tombol Update Stok/);
+  const gate = page.getByRole("checkbox", { name: "Wajib gabung Grup Log" });
+  await expect(gate).toBeVisible();
+  await expect(gate).not.toBeChecked();
   await link.fill("https://example.test/lhiestorelog");
   await group.fill("100555");
   await page
@@ -110,6 +113,19 @@ test("owner can find the optional stock log group setting on mobile", async ({
       "Masukkan tautan grup Telegram atau tautan undangan dari https://t.me/."
     )
   ).toBeVisible();
+  await group.clear();
+  await link.clear();
+  await gate.check();
+  await page
+    .getByRole("button", { name: "Simpan Pengaturan", exact: true })
+    .click();
+  await expect(page.getByText(/jadikan bot admin grup sebelum/)).toBeVisible();
+  await gate.uncheck();
+  await page
+    .getByRole("button", { name: "Simpan Pengaturan", exact: true })
+    .click();
+  await expect(gate).not.toBeChecked();
+  await expect(page.getByText(/jadikan bot admin grup sebelum/)).toHaveCount(0);
 });
 
 test("paid stock credentials can be copied and selected without becoming editable", async ({

@@ -88,6 +88,24 @@ class StoreChannelSetupVerifier
         }
     }
 
+    public function canCheckLogMembership(string $chatId): bool
+    {
+        try {
+            $bot = $this->telegram->getMe();
+            $botId = data_get($bot, 'result.id');
+            if (($bot['ok'] ?? false) !== true || ! is_int($botId) || $botId < 1) {
+                return false;
+            }
+
+            $member = $this->telegram->getChatMember($chatId, $botId);
+
+            return ($member['ok'] ?? false) === true
+                && in_array(data_get($member, 'result.status'), ['administrator', 'creator'], true);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
     private function target(StoreChannelSetting $setting): string
     {
         $value = trim((string) ($setting->channel_username ?: $setting->channel_link));
