@@ -939,15 +939,22 @@ test("customer checkout: shows required WhatsApp at 320px and 200% text", async 
   ).toBe(true);
   await number.fill("+628123456789");
   await expect(number).toHaveJSProperty("validationMessage", "");
-  const mobileDetails = await page
-    .locator("[data-checkout-details]")
-    .boundingBox();
-  const mobilePayment = await page
-    .locator("[data-checkout-payment]")
-    .boundingBox();
-  expect(mobilePayment.y).toBeGreaterThanOrEqual(
-    mobileDetails.y + mobileDetails.height
-  );
+  // Read both panels together because focus can leave the viewport scrolling.
+  const checkoutPanelGaps = () =>
+    page.locator(".checkout-review").evaluate((checkout) => {
+      const details = checkout
+        .querySelector("[data-checkout-details]")
+        .getBoundingClientRect();
+      const payment = checkout
+        .querySelector("[data-checkout-payment]")
+        .getBoundingClientRect();
+      return {
+        below: payment.top - details.bottom,
+        beside: payment.left - details.right,
+        topOffset: payment.top - details.top,
+      };
+    });
+  expect((await checkoutPanelGaps()).below).toBeGreaterThanOrEqual(0);
   await expectNoDocumentOverflow(page);
   await page.screenshot({
     path: testInfo.outputPath("required-whatsapp-320-text200.png"),
@@ -973,10 +980,9 @@ test("customer checkout: shows required WhatsApp at 320px and 200% text", async 
   await page.getByRole("radio", { name: "QRIS", exact: true }).check();
   await expect(number).toHaveValue("+628123456789");
   await expect(number).toHaveJSProperty("required", true);
-  const details = await page.locator("[data-checkout-details]").boundingBox();
-  const payment = await page.locator("[data-checkout-payment]").boundingBox();
-  expect(payment.x).toBeGreaterThanOrEqual(details.x + details.width);
-  expect(payment.y).toBe(details.y);
+  const desktopGaps = await checkoutPanelGaps();
+  expect(desktopGaps.beside).toBeGreaterThanOrEqual(0);
+  expect(desktopGaps.topOffset).toBe(0);
   await expect
     .poll(() =>
       page
