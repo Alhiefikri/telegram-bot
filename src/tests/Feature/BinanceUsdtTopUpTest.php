@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\CustomerUsdtFundingRail;
+use App\Enums\TelegramOutboundEffectType;
 use App\Enums\UserRole;
 use App\Models\Customer;
 use App\Models\CustomerUsdtFundingIntent;
@@ -10,9 +11,12 @@ use App\Models\CustomerUsdtFundingPolicy;
 use App\Models\CustomerUsdtFundingReservation;
 use App\Models\CustomerUsdtTopUp;
 use App\Models\ManualPaymentSetting;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramNavigationRoot;
+use App\Models\TelegramOutboundEffect;
 use App\Models\UsdtTopUpReviewRequest;
 use App\Models\User;
+use App\Services\Telegram\BalanceTopUpChannelProofDeliveryPipeline;
 use App\Services\Telegram\TelegramMessageRouter;
 use App\Services\Telegram\TelegramUsdtFundingActions;
 use App\Services\UsdtTopUps\BinanceUsdtTopUpSettlement;
@@ -821,6 +825,34 @@ final class BinanceUsdtTopUpTest extends TestCase
             $this->assertSame(0, DB::table('customer_usdt_balance_entries')->count());
             Http::assertNothingSent();
         }
+    }
+
+    public function test_settled_binance_wallet_post_uses_credited_usdt_and_a_masked_customer(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        config(['services.telegram.token' => 'test-only', 'services.telegram.api_base_url' => 'https://api.telegram.org']);
+        $target = $this->target(89526315, '1.5');
+        Http::fake([
+            '*sapi/v1/pay/transactions*' => Http::response(['code' => '000000', 'success' => true, 'data' => [[
+                'orderId' => '445011487581044736', 'transactionId' => 'TX-445011487581044736', 'amount' => '1.5', 'currency' => 'USDT',
+                'transactionTime' => now()->getTimestampMs(), 'orderType' => 'C2C', 'receiverInfo' => ['accountId' => '12345678'],
+            ]]]),
+            'https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 702]]),
+        ]);
+        app(BinanceUsdtTopUpSettlement::class)->submit(Customer::findOrFail($target->customer_id), $target->id, '445011487581044736');
+        $this->assertTrue(app(BinanceUsdtTopUpSettlement::class)->check($target->id));
+        $proof = TelegramOutboundEffect::query()->where('effect_type', TelegramOutboundEffectType::BalanceTopUpChannelProof)->sole();
+        app(BalanceTopUpChannelProofDeliveryPipeline::class)->deliver($proof);
+        $request = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
+        $this->assertSame('-100555', (string) $request['chat_id']);
+        $this->assertStringContainsString('<b>Credited:</b> 1.5 USDT', $request['text']);
+        $this->assertStringContainsString('<b>Method:</b> Binance Pay', $request['text']);
+        $this->assertStringContainsString('<b>Customer:</b> 89******15', $request['text']);
+        $this->assertStringNotContainsString('89526315', $request['text']);
+        $this->assertStringNotContainsString('445011487581044736', $request['text']);
     }
 
     public function test_submitted_binance_payment_settles_after_start_without_a_second_target(): void

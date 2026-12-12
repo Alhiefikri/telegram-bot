@@ -105,6 +105,9 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         $text = $this->telegramRequestField($request, $hasBanner ? 'caption' : 'text');
         $this->assertStringContainsString('Wallet funded', $text);
         $this->assertStringContainsString('Rp50.000', $text);
+        $telegramId = (string) $topUp->customer->telegram_id;
+        $this->assertStringContainsString('<b>Customer:</b> '.substr($telegramId, 0, 2).'******'.substr($telegramId, -2), $text);
+        $this->assertStringContainsString('<b>Method:</b> QRIS', $text);
         $this->assertStringNotContainsString($topUp->merchant_ref, $text);
         $this->assertStringNotContainsString((string) $topUp->customer->telegram_id, $text);
         if ($hasBanner) {

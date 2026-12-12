@@ -117,6 +117,8 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         $request = Http::recorded()->sole()[0];
         $this->assertSame('-100555', (string) $request['chat_id']);
         $text = (string) $request['text'];
+        $this->assertStringContainsString('<b>Via:</b> API', $text);
+        $this->assertStringContainsString('<b>Customer:</b> 76******09', $text);
         $this->assertStringNotContainsString($order->invoice_number, $text);
         $this->assertStringNotContainsString('765432109', $text);
         $this->assertSafe($text);

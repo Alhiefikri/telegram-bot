@@ -14,7 +14,6 @@ use App\Services\Admin\ProductImageOptimizer;
 use App\Services\PaidInvoice\PaidInvoiceRenderer;
 use App\Services\PaidInvoice\PaidInvoiceTopUpPresentationAdapter;
 use App\Storefront\StorefrontUrl;
-use App\Support\Money;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Throwable;
@@ -38,6 +37,7 @@ final class BalanceTopUpChannelProofDeliveryPipeline
         private readonly StorefrontUrl $urls,
         private readonly TelegramUiIcons $icons,
         private readonly ProductImageOptimizer $images,
+        private readonly TelegramStoreLogProofFormatter $logFormatter,
     ) {}
 
     public function deliver(TelegramOutboundEffect $effect): void
@@ -141,30 +141,36 @@ final class BalanceTopUpChannelProofDeliveryPipeline
             return;
         }
 
-        $amount = match ($effect->source_type) {
-            StoreBalanceTopUp::class => StoreBalanceTopUp::query()
-                ->whereKey($effect->source_id)->where('status', StoreBalanceTopUpStatus::Paid->value)
-                ->whereNotNull('settled_at')->where('currency', 'IDR')->value('amount'),
+        $credit = match ($effect->source_type) {
+            StoreBalanceTopUp::class => DB::table('store_balance_top_ups as top_up')
+                ->leftJoin('customers as customer', 'customer.id', '=', 'top_up.customer_id')
+                ->where('top_up.id', $effect->source_id)->where('top_up.status', StoreBalanceTopUpStatus::Paid->value)
+                ->whereNotNull('top_up.settled_at')->where('top_up.currency', 'IDR')
+                ->first(['top_up.amount', 'top_up.provider_payment_method as method', 'customer.telegram_id']),
             CustomerUsdtTopUp::class => DB::table('customer_usdt_top_up_resolutions as resolution')
                 ->join('customer_usdt_balance_entries as entry', 'entry.id', '=', 'resolution.entry_id')
+                ->join('customer_usdt_top_ups as top_up', 'top_up.id', '=', 'resolution.top_up_id')
+                ->leftJoin('customers as customer', 'customer.id', '=', 'top_up.customer_id')
                 ->where('resolution.top_up_id', $effect->source_id)
                 ->where('entry.kind', UsdtBalanceEntryKind::FundingCredit->value)
-                ->value('entry.amount_micro'),
+                ->first(['entry.amount_micro as amount', 'top_up.rail as method', 'customer.telegram_id']),
             default => null,
         };
-        if ((int) $amount <= 0) {
+        if ($credit === null || (int) $credit->amount <= 0) {
             $this->finalizeNotDeliverable($effect, 'balance_top_up_proof_not_eligible', 'Top-up belum memiliki saldo yang dikreditkan.');
 
             return;
         }
 
         $scope = CustomEmojiCapability::SCOPE_GROUP;
-        $usdt = $effect->source_type === CustomerUsdtTopUp::class;
-        $credit = $usdt ? Money::usdt($amount) : Money::rupiah($amount);
-        $message = $this->icons->renderTextIcon('message.success', $scope).' <b>Wallet funded</b>'
-            ."\n".$this->icons->renderTextIcon('message.cash', $scope).' <b>Amount credited:</b> '.$credit;
+        $message = $this->logFormatter->wallet(
+            (int) $credit->amount,
+            $effect->source_type === CustomerUsdtTopUp::class,
+            $credit->telegram_id === null ? null : (int) $credit->telegram_id,
+            $credit->method,
+        );
         $markup = ['inline_keyboard' => [[[
-            ...$this->icons->apply('menu.products', 'Visit Store', $scope, preserveFallbackOnRejection: true),
+            ...$this->icons->apply('menu.balance', 'Open Store Bot', $scope, preserveFallbackOnRejection: true),
             'style' => 'primary',
             'url' => $this->shoppingButtonUrl(),
         ]]]];

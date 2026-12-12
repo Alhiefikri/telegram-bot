@@ -91,6 +91,8 @@ class UsdtTopUpSettlementTest extends UsdtTopUpTestCase
         $request = Http::recorded()->sole()[0];
         $this->assertSame('-10012345', (string) $request['chat_id']);
         $this->assertStringContainsString('1 USDT', $request['text']);
+        $this->assertStringContainsString('<b>Method:</b> USDT BEP20', $request['text']);
+        $this->assertStringContainsString('<b>Customer:</b> Hidden', $request['text']);
         $this->assertStringNotContainsString((string) $this->target->id, $request['text']);
         $this->assertStringNotContainsString((string) $this->customer->telegram_id, $request['text']);
         $this->assertSame(1, CustomerUsdtBalanceEntry::count());

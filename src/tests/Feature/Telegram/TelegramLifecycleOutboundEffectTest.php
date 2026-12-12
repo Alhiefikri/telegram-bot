@@ -383,14 +383,14 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
     public static function salesLogMedia(): array
     {
         return [
-            'product image wins over family image' => ['sendPhoto', 'product photo'],
-            'family image when product image is unavailable' => ['sendPhoto', 'family photo'],
-            'text only if neither image is available' => ['sendMessage', null],
+            'QRIS with product image' => ['sendPhoto', 'product photo', 'API_QRIS', 'IDR', 'QRIS', 'Rp15.432'],
+            'Binance Pay with fallback family image' => ['sendPhoto', 'family photo', 'BINANCE_PAY_ID', 'USDT', 'Binance Pay', '1.5 USDT'],
+            'USDT BEP20 without an image' => ['sendMessage', null, 'USDT_BEP20', 'USDT', 'USDT BEP20', '1.5 USDT'],
         ];
     }
 
     #[DataProvider('salesLogMedia')]
-    public function test_new_sales_log_posts_only_public_product_fields_to_the_group(string $method, ?string $expectedPhoto): void
+    public function test_group_order_post_masks_customer_and_uses_the_paid_rail(string $method, ?string $expectedPhoto, string $paymentMethod, string $currency, string $via, string $amount): void
     {
         Queue::fake();
         $this->fakeTelegramHttp();
@@ -402,7 +402,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             'log_group_chat_id' => '-100555',
             'log_group_activated_at' => now()->subMinute(),
         ])->save();
-        $order = $this->checkoutOrder();
+        $order = $this->checkoutOrder(telegramId: 57982655);
         $item = $order->orderItems()->sole();
         $item->forceFill(['product_icon' => '🎬', 'product_custom_emoji_id' => '5368324170671202286'])->save();
         $item->product->forceFill([
@@ -418,7 +418,12 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         }
         $imageAvailable = $expectedPhoto !== null;
         app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
-        $order->payments()->sole()->forceFill(['provider_total_payment' => 15432])->save();
+        $order->payments()->sole()->forceFill([
+            'method' => $paymentMethod,
+            'currency' => $currency,
+            'amount' => $currency === 'USDT' ? 1_500_000 : 15_000,
+            'provider_total_payment' => $currency === 'IDR' ? 15432 : null,
+        ])->save();
         $effect = app(TelegramOutboundEffectService::class)->forOrder($order->id, TelegramOutboundEffectService::TYPE_SALES_PROOF);
         app(SalesProofDeliveryPipeline::class)->deliver($effect);
 
@@ -429,11 +434,14 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         $text = $this->telegramRequestField($request, $imageAvailable ? 'caption' : 'text');
         $this->assertStringContainsString($item->product_name, $text);
         $this->assertStringContainsString('× 1', $text);
-        $this->assertStringContainsString('Products purchased', $text);
-        $this->assertStringContainsString('Quantity:</b> 1', $text);
-        $this->assertStringContainsString('Total paid:</b> Rp15.432', $text);
+        $this->assertStringContainsString('<b>Order confirmed</b>', $text);
+        $this->assertStringContainsString('<b>Qty:</b> 1', $text);
+        $this->assertStringContainsString('<b>Paid:</b> '.$amount, $text);
+        $this->assertStringContainsString('<b>Via:</b> '.$via, $text);
+        $this->assertStringContainsString('<b>Customer:</b> 57******55', $text);
         $this->assertStringNotContainsString($order->invoice_number, $text);
         $this->assertStringNotContainsString((string) $order->customer->telegram_id, $text);
+        $this->assertStringNotContainsString($order->customer->username, $text);
         $this->assertSame('HTML', $this->telegramRequestField($request, 'parse_mode'));
         $markup = $this->telegramRequestField($request, 'reply_markup');
         $this->assertStringContainsString('<tg-emoji emoji-id="5368324170671202286">🎬</tg-emoji>', $text);
