@@ -14,6 +14,7 @@ use App\Models\ProductStockItem;
 use App\Models\StockNotificationEvent;
 use App\Models\StockNotificationRecipient;
 use App\Models\StoreChannelSetting;
+use App\Models\TelegramUiIcon;
 use App\Models\User;
 use App\Services\ProductStockDeletionFakeSalesProofAggregator;
 use App\Services\ProductStockItemManager;
@@ -26,6 +27,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\TelegramBotTestSupport;
 
 class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
@@ -157,7 +159,9 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $this->assertSame(0, AuditLog::query()->where('action', 'product_stock_item.deleted')->where('subject_id', (string) $product->id)->count());
     }
 
-    public function test_sold_out_group_transition_never_fans_out_to_customers(): void
+    #[TestWith([null])]
+    #[TestWith(['5368324170671202286'])]
+    public function test_sold_out_group_transition_never_fans_out_to_customers(?string $premium): void
     {
         Queue::fake();
         $this->fakeTelegramHttp();
@@ -166,6 +170,9 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
             'log_group_chat_id' => '-100555',
             'log_group_activated_at' => now()->subMinute(),
         ])->save();
+        if ($premium !== null) {
+            TelegramUiIcon::query()->where('key', 'message.stock_empty')->firstOrFail()->update(['custom_emoji_id' => $premium]);
+        }
         Customer::factory()->create(['telegram_id' => 710008]);
         $product = $this->productWithStock('Muse & Co <31B>', ['sold-out-secret']);
         app(ProductStockItemManager::class)->deleteAvailable($product, ProductStockItem::sole(), User::factory()->create());
@@ -180,11 +187,11 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $this->assertSame(0, $pipeline->deliver($movement->id, 100)['processed']);
         $this->assertSame('store_log_group', StockNotificationRecipient::query()->sole()->recipient_type);
         $message = $this->telegramMessageRequests('-100555')->sole()[0];
-        $this->assertStringStartsWith("🔴 Sold out\n", $message['text']);
+        $this->assertStringStartsWith("🔴 Sold out\n──────────────\n\n", $message['text']);
+        $this->assertSame($premium === null ? [] : [$premium], array_column($message['entities'] ?? [], 'custom_emoji_id'));
         $this->assertStringContainsString("Muse & Co <31B>\n\n", $message['text']);
         $this->assertStringContainsString('This product can’t be ordered right now.', $message['text']);
         $this->assertStringContainsString('Watch this group for the next restock.', $message['text']);
-        $this->assertStringNotContainsString('<b>', $message['text']);
         $this->assertArrayNotHasKey('reply_markup', $message->data());
         $this->assertCount(0, $this->telegramMessageRequests('710008'));
         $this->assertCount(0, $this->telegramMessageRequests('-100123'));

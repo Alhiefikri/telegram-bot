@@ -11,8 +11,6 @@ use App\Support\Money;
 
 final readonly class TelegramStoreLogProofFormatter
 {
-    private const DIVIDER = '──────────────';
-
     public function __construct(
         private TelegramUiIcons $icons,
         private TelegramProductNameRenderer $productNames,
@@ -23,8 +21,9 @@ final readonly class TelegramStoreLogProofFormatter
     {
         $items = $order->orderItems;
         $lines = [
-            $this->icon('message.cart').' <b>Order confirmed</b>',
-            self::DIVIDER,
+            $this->icon('message.cart').' Order confirmed',
+            TelegramStoreLogLayout::DIVIDER,
+            '',
             $this->icon('message.details').' <b>Products</b>',
         ];
         foreach ($items->take(8) as $item) {
@@ -72,8 +71,9 @@ final readonly class TelegramStoreLogProofFormatter
         } : $this->orderMethodLabel($method);
 
         return implode("\n", [
-            $this->icon('message.success').' <b>Wallet funded</b>',
-            self::DIVIDER,
+            $this->icon('message.success').' Wallet funded',
+            TelegramStoreLogLayout::DIVIDER,
+            '',
             $this->field('message.cash', 'Credited', $usdt ? Money::usdt($amount) : Money::rupiah($amount)),
             $this->field('message.users', 'Customer', $this->mask($telegramId)),
             ...($label === null ? [] : [$this->field('message.payment_card', 'Method', $label)]),

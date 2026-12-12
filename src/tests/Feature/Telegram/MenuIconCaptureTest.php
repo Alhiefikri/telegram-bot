@@ -51,6 +51,8 @@ class MenuIconCaptureTest extends TelegramBotTestSupport
         $this->assertContains('messageicon:pick:'.$icon->id, $callbacks);
         $restock = $this->menuIcon('message.restock');
         $this->assertContains('messageicon:pick:'.$restock->id, $callbacks);
+        $soldOut = $this->menuIcon('message.stock_empty');
+        $this->assertContains('messageicon:pick:'.$soldOut->id, $callbacks);
     }
 
     public function test_success_icon_backfill_restores_the_missing_slot_in_the_message_icon_list(): void

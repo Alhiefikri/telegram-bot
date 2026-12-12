@@ -103,7 +103,7 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         $this->assertStringEndsWith($hasBanner ? '/sendPhoto' : '/sendMessage', $request->url());
         $this->assertSame(self::CHANNEL_CHAT_ID, (string) $this->telegramRequestField($request, 'chat_id'));
         $text = $this->telegramRequestField($request, $hasBanner ? 'caption' : 'text');
-        $this->assertStringContainsString('Wallet funded', $text);
+        $this->assertMatchesRegularExpression('~ Wallet funded\n──────────────\n\n[^\n]+ <b>Credited:</b>~', $text);
         $this->assertStringContainsString('Rp50.000', $text);
         $telegramId = (string) $topUp->customer->telegram_id;
         $this->assertStringContainsString('<b>Customer:</b> '.substr($telegramId, 0, 2).'******'.substr($telegramId, -2), $text);

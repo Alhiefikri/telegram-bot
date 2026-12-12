@@ -434,7 +434,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         $text = $this->telegramRequestField($request, $imageAvailable ? 'caption' : 'text');
         $this->assertStringContainsString($item->product_name, $text);
         $this->assertStringContainsString('× 1', $text);
-        $this->assertStringContainsString('<b>Order confirmed</b>', $text);
+        $this->assertMatchesRegularExpression('~ Order confirmed\n──────────────\n\n[^\n]+ <b>Products</b>\n~', $text);
         $this->assertStringContainsString('<b>Qty:</b> 1', $text);
         $this->assertStringContainsString('<b>Paid:</b> '.$amount, $text);
         $this->assertStringContainsString('<b>Via:</b> '.$via, $text);

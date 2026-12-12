@@ -495,8 +495,13 @@ class TelegramProductNotificationService
         $heading = $available === $added && ! $product->manual_unlimited ? 'Back in stock' : 'Stock added';
         $lines = [
             $this->uiIcons->renderTextIcon('message.restock', CustomEmojiCapability::SCOPE_GROUP).' '.$heading,
+            TelegramStoreLogLayout::DIVIDER,
+            '',
             $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
             'Price: '.$this->groupUnitPrice($product->price_amount, $product->usdt_price_amount),
+            $product->manual_unlimited
+                ? 'Available: Unlimited'
+                : 'Available: '.number_format($available).' (+'.number_format($added).')',
         ];
 
         try {
@@ -521,10 +526,6 @@ class TelegramProductNotificationService
             $lines[] = 'Bulk price per unit';
             array_push($lines, ...$bulk);
         }
-        $lines[] = '';
-        $lines[] = $product->manual_unlimited
-            ? 'Available: Unlimited'
-            : 'Available: '.number_format($available).' (+'.number_format($added).')';
 
         return implode("\n", $lines);
     }
@@ -532,7 +533,9 @@ class TelegramProductNotificationService
     private function groupSoldOutMessage(Product $product, CatalogIconSelection $icon): string
     {
         return implode("\n", [
-            '🔴 Sold out',
+            $this->uiIcons->renderTextIcon('message.stock_empty', CustomEmojiCapability::SCOPE_GROUP).' Sold out',
+            TelegramStoreLogLayout::DIVIDER,
+            '',
             $this->renderStoreChannelProductName($product, $icon, CustomEmojiCapability::SCOPE_GROUP),
             '',
             'This product can’t be ordered right now.',
