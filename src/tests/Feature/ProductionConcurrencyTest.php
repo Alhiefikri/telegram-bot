@@ -27,9 +27,9 @@ use App\Models\PaymentBscDetail;
 use App\Models\PaymentEvent;
 use App\Models\Product;
 use App\Models\ProductPriceChangeEvent;
-use App\Models\ProductPriceChangeNotificationRecipient;
 use App\Models\ProductStockItem;
 use App\Models\StockNotificationEvent;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramBroadcast;
 use App\Models\TelegramBroadcastRecipient;
 use App\Models\TelegramOutboundEffect;
@@ -979,37 +979,33 @@ class ProductionConcurrencyTest extends TestCase
         $this->assertTrue($payment->isPayableNativeKlikQris());
     }
 
-    public function test_duplicate_durable_notification_recipient_claims_send_once(): void
+    public function test_duplicate_durable_price_group_claims_send_once(): void
     {
         $this->requireConcurrencyLane();
         Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 77]])]);
 
-        $customer = Customer::factory()->create(['telegram_id' => '901233']);
+        StoreChannelSetting::current()->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         $product = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'is_active' => true]);
-        $event = ProductPriceChangeEvent::create([
-            'event_key' => (string) Str::uuid(),
-            'product_id' => $product->id,
-            'product_name' => $product->name,
-            'old_price_amount' => 10000,
-            'new_price_amount' => 11000,
-        ]);
-        $event->update(['recipients_materialized_at' => now()]);
-        $recipient = ProductPriceChangeNotificationRecipient::create([
-            'event_id' => $event->id,
-            'customer_id' => $customer->id,
-            'telegram_id' => $customer->telegram_id,
-            'locale' => 'id',
-        ]);
+        $notifications = app(ProductPriceChangeNotificationService::class);
+        $event = $notifications->createEventForCommittedUpdate(
+            $product,
+            ['price_amount' => 10000, 'usdt_price_amount' => null],
+            ['price_amount' => 11000, 'usdt_price_amount' => null],
+        );
 
-        $results = $this->runConcurrently([
-            fn () => app(ProductPriceChangeNotificationService::class)->processBatch($event->id, 1)->processed,
-            fn () => app(ProductPriceChangeNotificationService::class)->processBatch($event->id, 1)->processed,
-        ]);
+        $worker = function () use ($event): int {
+            DB::reconnect();
+            app(ProductPriceChangeNotificationService::class)->deliver($event->id);
 
-        $this->assertSame(2, $this->successfulResultCount($results));
-        $recipient->refresh();
-        $this->assertNotNull($recipient->sent_at);
-        $this->assertSame(1, $recipient->attempts);
+            return Http::recorded()->count();
+        };
+        $results = $this->runConcurrently([$worker, $worker]);
+
+        $this->assertSame(2, $this->successfulResultCount($results), json_encode(array_column($results, 'message'), JSON_THROW_ON_ERROR));
+        $this->assertSame(1, array_sum(array_column($results, 'value')));
+        $effect = $event->outboundEffects()->sole();
+        $this->assertSame('77', (string) $effect->telegram_message_id);
+        $this->assertSame(1, $effect->attempts);
     }
 
     public function test_admin_manual_completion_racing_expiry_preserves_single_valid_inventory_outcome(): void
@@ -1210,6 +1206,7 @@ class ProductionConcurrencyTest extends TestCase
     public function test_concurrent_product_price_updates_create_sequential_price_change_events(): void
     {
         $this->requireConcurrencyLane();
+        StoreChannelSetting::current()->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
 
         $product = Product::factory()->create([
             'name' => 'Sequential Price Product',

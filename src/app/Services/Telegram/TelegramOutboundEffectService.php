@@ -1243,77 +1243,9 @@ class TelegramOutboundEffectService
         return TelegramOutboundEffect::query()->where('effect_key', $effectKey)->firstOrFail();
     }
 
-    /**
-     * Materialize one localized product-price recipient delivery unit.
-     */
-    public function recordPriceChangeNotificationRecipient(
-        ProductPriceChangeNotificationRecipient $recipient,
-        int|string $eventId,
-        string|TelegramOutboundEffectState|null $state = null,
-        ?CarbonInterface $sentAt = null,
-        ?CarbonInterface $failedAt = null,
-        ?CarbonInterface $unknownAt = null,
-        ?CarbonInterface $nextAttemptAt = null,
-        ?string $lastErrorCode = null,
-        ?string $lastError = null,
-    ): TelegramOutboundEffect {
-        $effectKey = self::priceChangeRecipientEffectKey((string) $eventId, (string) $recipient->getKey());
-        $state = $state instanceof TelegramOutboundEffectState
-            ? $state->value
-            : ($state ?? TelegramOutboundEffectState::Pending->value);
-        $now = now();
-
-        TelegramOutboundEffect::query()->insertOrIgnore([
-            'id' => (string) Str::uuid(),
-            'effect_key' => $effectKey,
-            'effect_group_key' => 'price-change:'.$eventId.':v1',
-            'sequence' => 1,
-            'effect_type' => self::TYPE_PRICE_CHANGE_NOTIFICATION,
-            'source_type' => ProductPriceChangeNotificationRecipient::class,
-            'source_id' => (string) $recipient->getKey(),
-            'target_type' => 'customer',
-            'telegram_chat_id' => (string) $recipient->telegram_id,
-            'queue' => 'telegram-broadcast',
-            'telegram_method' => 'sendMessage',
-            'locale' => $recipient->locale,
-            'template_version' => self::TEMPLATE_PRICE_CHANGE_NOTIFICATION,
-            'state' => $state,
-            'attempts' => (int) $recipient->attempts,
-            'next_attempt_at' => $nextAttemptAt ?? ($state === TelegramOutboundEffectState::Pending->value ? $now : null),
-            'sent_at' => $sentAt,
-            'failed_at' => $failedAt,
-            'unknown_at' => $unknownAt,
-            'last_error_code' => $lastErrorCode,
-            'last_error' => $lastError,
-            'outcome_metadata' => json_encode([
-                'delivery_context' => 'price_change_notification',
-                'recipient_type' => 'customer',
-            ], JSON_THROW_ON_ERROR),
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
-
-        return TelegramOutboundEffect::query()->where('effect_key', $effectKey)->firstOrFail();
-    }
-
-    /**
-     * Materialize the single Store Channel unit for a price-change event.
-     */
-    public function recordPriceChangeStoreChannel(
-        ProductPriceChangeEvent $event,
-        string $chatId,
-        string|TelegramOutboundEffectState|null $state = null,
-        ?CarbonInterface $sentAt = null,
-        ?CarbonInterface $failedAt = null,
-        ?CarbonInterface $unknownAt = null,
-        ?CarbonInterface $nextAttemptAt = null,
-        ?string $lastErrorCode = null,
-        ?string $lastError = null,
-    ): TelegramOutboundEffect {
+    public function recordPriceChangeLogGroup(ProductPriceChangeEvent $event, string $chatId): TelegramOutboundEffect
+    {
         $effectKey = self::priceChangeStoreChannelEffectKey((string) $event->getKey());
-        $state = $state instanceof TelegramOutboundEffectState
-            ? $state->value
-            : ($state ?? TelegramOutboundEffectState::Pending->value);
         $now = now();
 
         TelegramOutboundEffect::query()->insertOrIgnore([
@@ -1324,23 +1256,18 @@ class TelegramOutboundEffectService
             'effect_type' => self::TYPE_PRICE_CHANGE_STORE_CHANNEL,
             'source_type' => ProductPriceChangeEvent::class,
             'source_id' => (string) $event->getKey(),
-            'target_type' => 'store_channel',
+            'target_type' => 'store_log_group',
             'telegram_chat_id' => $chatId,
             'queue' => 'telegram-broadcast',
             'telegram_method' => 'sendMessage',
             'locale' => TelegramLocale::STORE_CHANNEL_LOCALE,
             'template_version' => self::TEMPLATE_PRICE_CHANGE_STORE_CHANNEL,
-            'state' => $state,
-            'attempts' => (int) $event->store_channel_attempts,
-            'next_attempt_at' => $nextAttemptAt ?? ($state === TelegramOutboundEffectState::Pending->value ? $now : null),
-            'sent_at' => $sentAt,
-            'failed_at' => $failedAt,
-            'unknown_at' => $unknownAt,
-            'last_error_code' => $lastErrorCode,
-            'last_error' => $lastError,
+            'state' => TelegramOutboundEffectState::Pending->value,
+            'attempts' => 0,
+            'next_attempt_at' => $now,
             'outcome_metadata' => json_encode([
                 'delivery_context' => 'price_change_store_channel',
-                'recipient_type' => 'store_channel',
+                'recipient_type' => 'store_log_group',
             ], JSON_THROW_ON_ERROR),
             'created_at' => $now,
             'updated_at' => $now,
@@ -2389,6 +2316,10 @@ class TelegramOutboundEffectService
             if (! $this->isReviewable($locked)) {
                 throw new InvalidArgumentException('Only unknown or manual-review effects can be resent.');
             }
+            if ($locked->effect_type === self::TYPE_PRICE_CHANGE_NOTIFICATION
+                || ($locked->effect_type === self::TYPE_PRICE_CHANGE_STORE_CHANNEL && $locked->target_type !== 'store_log_group')) {
+                throw new InvalidArgumentException('Legacy price notifications cannot be resent.');
+            }
             if ($locked->effect_type === self::TYPE_STOCK_NOTIFICATION_RECIPIENT
                 && $locked->source_type === StockNotificationRecipient::class
                 && StockNotificationRecipient::query()->whereKey($locked->source_id)
@@ -3318,7 +3249,7 @@ class TelegramOutboundEffectService
         }
 
         if ($effect->source_type === ProductPriceChangeEvent::class) {
-            return 'Price change #'.$effect->source_id.' Store Channel';
+            return 'Price change #'.$effect->source_id.($effect->target_type === 'store_log_group' ? ' Store Log Group' : ' Store Channel');
         }
 
         $sourceType = class_basename((string) $effect->source_type);

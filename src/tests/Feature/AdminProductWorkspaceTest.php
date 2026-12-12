@@ -10,6 +10,7 @@ use App\Models\ProductFamily;
 use App\Models\ProductPriceChangeEvent;
 use App\Models\ProductStockItem;
 use App\Models\ProductSupplierSource;
+use App\Models\StoreChannelSetting;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierCurrencyRate;
@@ -616,6 +617,7 @@ final class AdminProductWorkspaceTest extends TestCase
     public function test_workspace_price_change_retains_notification_event_and_noop_does_not_duplicate_it(): void
     {
         $this->manager();
+        StoreChannelSetting::current()->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         $product = $this->tieredProduct();
         $this->saveSection($product, 'price', ['price_amount' => 120000])->assertOk();
         $event = ProductPriceChangeEvent::query()->sole();

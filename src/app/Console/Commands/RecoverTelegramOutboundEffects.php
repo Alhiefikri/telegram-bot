@@ -7,16 +7,11 @@ use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Jobs\DeleteBuyerBinanceCheckoutInstruction;
 use App\Jobs\DeleteBuyerCheckoutMessages;
-use App\Jobs\SendProductPriceChangeNotifications;
 use App\Jobs\SendTelegramReceipt;
 use App\Models\Order;
-use App\Models\ProductPriceChangeEvent;
-use App\Models\ProductPriceChangeNotificationRecipient;
 use App\Models\SalesProofPost;
-use App\Models\StoreChannelSetting;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\CheckoutInstructionDeliveryPipeline;
-use App\Services\Telegram\ProductPriceChangeNotificationService;
 use App\Services\Telegram\SalesProofDeliveryPipeline;
 use App\Services\Telegram\StockNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramBroadcastService;
@@ -139,12 +134,13 @@ class RecoverTelegramOutboundEffects extends Command
                     TelegramOutboundEffectType::AdminOrderReviewNotification->value,
                     TelegramOutboundEffectService::TYPE_MANUAL_PAYMENT_PROOF,
                     TelegramOutboundEffectService::TYPE_SALES_PROOF,
-                    TelegramOutboundEffectService::TYPE_PRICE_CHANGE_NOTIFICATION,
                     TelegramOutboundEffectService::TYPE_PRICE_CHANGE_STORE_CHANNEL,
                 ];
                 $at = now();
                 $dispatchFamilies = array_map(
-                    fn (string $effectType) => $ledger->readyToDispatchQuery($at, $effectType),
+                    fn (string $effectType) => $ledger->readyToDispatchQuery($at, $effectType)
+                        ->when($effectType === TelegramOutboundEffectService::TYPE_PRICE_CHANGE_STORE_CHANNEL,
+                            fn ($query) => $query->where('target_type', 'store_log_group')),
                     $dispatchTypes,
                 );
                 $pages->loadUnion('dispatchable_effects', $dispatchFamilies, $pageLimit)
@@ -455,58 +451,6 @@ class RecoverTelegramOutboundEffects extends Command
                             : DeleteBuyerCheckoutMessages::dispatch($order->id, now()->toISOString());
                         $job
                             ->onQueue((string) $this->option('queue'));
-                        $dispatched++;
-                    });
-            };
-
-            $operations['recover_price_change_notifications'] = function () use ($pages, $pageLimit, &$dispatched): void {
-                $storeChannelTargetConfigured = StoreChannelSetting::query()
-                    ->where('singleton_key', StoreChannelSetting::SINGLETON_KEY)
-                    ->where(function ($setting): void {
-                        $setting->whereNotNull('telegram_chat_id')->where('telegram_chat_id', '<>', '')
-                            ->orWhere(fn ($username) => $username->whereNotNull('channel_username')->where('channel_username', '<>', ''));
-                    })
-                    ->exists();
-
-                $priceChangeEvents = ProductPriceChangeEvent::query()
-                    ->where(function ($query) use ($storeChannelTargetConfigured): void {
-                        $query
-                            ->whereNull('recipients_materialized_at')
-                            ->orWhereHas('recipients', function ($recipients): void {
-                                $recipients
-                                    ->whereNull('sent_at')
-                                    ->where('attempts', '<', TelegramOutboundEffectService::PRICE_CHANGE_MAX_ATTEMPTS)
-                                    ->whereNotExists(function ($effects): void {
-                                        $effects
-                                            ->selectRaw('1')
-                                            ->from('telegram_outbound_effects as price_recipient_effects')
-                                            ->where('price_recipient_effects.source_type', ProductPriceChangeNotificationRecipient::class)
-                                            ->where('price_recipient_effects.effect_type', TelegramOutboundEffectService::TYPE_PRICE_CHANGE_NOTIFICATION)
-                                            ->whereRaw('price_recipient_effects.source_id = CAST(product_price_change_notification_recipients.id AS TEXT)');
-                                    });
-                            })
-                            ->when($storeChannelTargetConfigured, function ($query): void {
-                                $query->orWhere(function ($storeChannel): void {
-                                    $storeChannel
-                                        ->whereNull('store_channel_sent_at')
-                                        ->where('store_channel_attempts', '<', TelegramOutboundEffectService::PRICE_CHANGE_STORE_CHANNEL_MAX_ATTEMPTS)
-                                        ->whereNotExists(function ($effects): void {
-                                            $effects
-                                                ->selectRaw('1')
-                                                ->from('telegram_outbound_effects as price_channel_effects')
-                                                ->where('price_channel_effects.source_type', ProductPriceChangeEvent::class)
-                                                ->where('price_channel_effects.effect_type', TelegramOutboundEffectService::TYPE_PRICE_CHANGE_STORE_CHANNEL)
-                                                ->whereRaw('price_channel_effects.source_id = CAST(product_price_change_events.id AS TEXT)');
-                                        });
-                                });
-                            });
-                    })
-                    ->orderBy('id');
-                $pages->load('price_change_events', $priceChangeEvents, $pageLimit)
-                    ->each(function ($event) use (&$dispatched): void {
-                        app(ProductPriceChangeNotificationService::class)->recoverMissingRecipientEffects($event);
-                        SendProductPriceChangeNotifications::dispatch($event->id, now()->toISOString())
-                            ->onQueue('telegram-broadcast');
                         $dispatched++;
                     });
             };

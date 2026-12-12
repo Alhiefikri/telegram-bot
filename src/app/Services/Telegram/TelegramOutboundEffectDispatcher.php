@@ -33,7 +33,6 @@ use App\Jobs\SendTelegramReceiptTxt;
 use App\Jobs\SendTelegramStarsInvoice;
 use App\Jobs\SendUsdtTopUpReceipt;
 use App\Jobs\SendWijayaPayCheckoutInstructions;
-use App\Models\ProductPriceChangeNotificationRecipient;
 use App\Models\StockNotificationRecipient;
 use App\Models\TelegramBroadcastRecipient;
 use App\Models\TelegramOutboundEffect;
@@ -182,12 +181,6 @@ final class TelegramOutboundEffectDispatcher
                     ->whereKey($effect->source_id)
                     ->with('event:id,inventory_movement_id')
                     ->first()?->event?->inventory_movement_id,
-                $jobEnqueuedAt,
-            ),
-            TelegramOutboundEffectType::PriceChangeNotificationRecipient->value => SendProductPriceChangeNotifications::dispatch(
-                (int) ProductPriceChangeNotificationRecipient::query()
-                    ->whereKey($effect->source_id)
-                    ->value('event_id'),
                 $jobEnqueuedAt,
             ),
             TelegramOutboundEffectType::PriceChangeStoreChannel->value => SendProductPriceChangeNotifications::dispatch(

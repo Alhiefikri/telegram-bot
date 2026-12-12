@@ -1191,6 +1191,8 @@ Ganti ikon tombol dari bot melalui **Ikon Produk → Ikon Menu → Update Stok**
 
 Setelah aktif, restock dan stok habis baru memakai satu target grup, tanpa DM massal. Job yang sudah memiliki tujuan tidak dipindah ke grup. Sales Proof baru masuk ke grup bila toggle aktif. Post menampilkan produk, jumlah unit, total pembayaran yang tercatat, jalur pembayaran atau API, dan ID Telegram tersamar. Gambar memakai foto detail produk, lalu gambar family, atau teks saja jika keduanya tidak tersedia. Invoice serta kredensial pembeli tetap dikirim lewat DM. Mengosongkan Chat ID mengembalikan perilaku lama untuk event baru; tindakan itu tidak menghapus riwayat atau mengurangi penggunaan disk yang sudah berjalan.
 
+Perubahan harga jual produk yang aktif dan tersedia diposting sekali ke Grup Log. Tidak ada DM pelanggan atau posting ke Channel Toko, termasuk dari antrean harga lama. Jika Grup Log tidak aktif, harga tetap tersimpan tanpa pengumuman. Perubahan harga modal supplier tetap privat.
+
 Bot hanya memposting ke Grup Log. Pesan masuk, perintah, dan tombol callback lama di grup itu diabaikan. Saat Grup Log aktif, keberhasilan rutin, termasuk pesanan API dan supplier yang selesai lancar, tidak memicu DM Owner. Posting Sales Proof di grup tetap mengikuti toggle **Sales Proof Post** dan tidak memuat ID lengkap, username, invoice, atau kredensial.
 
 Grup Log juga menerima satu posting per top-up IDR atau USDT yang saldo kreditnya sudah tercatat setelah aktivasi. Post menunjukkan nominal yang masuk, ID Telegram tersamar, dan metode top-up, dengan banner Wallet Funded jika tersedia. Tidak ada ID lengkap, username, referensi pembayaran, atau saldo akhir di grup. Bukti dan receipt pelanggan tetap privat. Pemberitahuan rutin Order baru ditekan; review manual, keterlambatan fulfillment, dan hasil kirim yang perlu diperiksa tetap menggunakan jalur privat.
@@ -2238,7 +2240,7 @@ Statistik interaktif admin memakai `TelegramStoreStatsReport::growth()` untuk Ha
 - `default` — Telegram update processing and bounded Sakurupiah webhook verification.
 - `telegram-outbound` — checkout instructions, Store Balance top-up QR instructions, dan pending-order admin notification.
 - `notifications` — receipt, paid/expired notifications, Sales Proof Post, credential email delivery (data akun pesanan), Store Balance top-up payment proof, cleanup instruction, KlikQRIS owner alert, and legacy Pakasir cancellation attempts.
-- `telegram-broadcast` — admin broadcast dan price notification batches.
+- `telegram-broadcast` — broadcast manual admin dan pengumuman harga jual di Grup Log.
 - `telegram-stock` — stock notification recipient batches; each job sends one effect and requeues the movement until complete.
 
 Jobs yang mengirim efek eksternal memakai unique/claim markers agar retry tidak mengirim efek ganda. Queue job bukan tempat menaruh business transition baru; job memanggil service owner lalu dapat retry bila dependency eksternal gagal.

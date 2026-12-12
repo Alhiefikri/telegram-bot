@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\UserRole;
 use App\Models\ProductPriceChangeEvent;
+use App\Models\StoreChannelSetting;
 use App\Models\User;
 use App\Services\Admin\AdminSupplierMargins;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +24,7 @@ final class AdminSupplierMarginPostgresConcurrencyTest extends NonTransactionalD
     {
         $this->requirePostgresConcurrency('Supplier margin');
         Queue::fake();
+        StoreChannelSetting::current()->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         $admins = User::factory()->count(2)->create(['role' => UserRole::Admin]);
         $one = AdminSupplierMarginTest::mappedProduct();
         $two = AdminSupplierMarginTest::mappedProduct();

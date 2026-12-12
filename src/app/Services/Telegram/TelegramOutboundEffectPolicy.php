@@ -91,6 +91,8 @@ final class TelegramOutboundEffectPolicy
         'price_change_event_missing',
         'price_change_recipient_attempts_exhausted',
         'price_change_store_channel_attempts_exhausted',
+        'price_change_legacy_target_retired',
+        'price_change_log_group_unavailable',
     ];
 
     /** @var array<string, int> */

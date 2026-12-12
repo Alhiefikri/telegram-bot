@@ -139,7 +139,7 @@ transport details, and synchronization of its own read projection:
 | Sales Proof Post | Store Channel announcement rendering and SalesProofPost projection | notifications |
 | Admin Broadcast | Recipient snapshot, locale/content wrappers, batching, rate limiting, and aggregate projection | telegram-broadcast |
 | Stock notification | Inventory-recipient batching and aggregate projection | telegram-stock |
-| Price notification | Localized customer and Store Channel rendering, batching, and price-event projection | telegram-broadcast |
+| Price notification | One Store Log Group post per eligible retail price change; legacy customer and Store Channel sends are retired | telegram-broadcast |
 
 Receipt credential units use the dedicated `telegram-receipts` worker. The
 dispatcher derives that queue from the effect type, so successor dispatch,

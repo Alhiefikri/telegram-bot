@@ -34,7 +34,6 @@ class SendProductPriceChangeNotifications implements ShouldBeUniqueUntilProcessi
     {
         $startedAt = DogfoodTiming::now();
         $memoryBefore = memory_get_usage(true);
-        $result = null;
         DogfoodTiming::resetQueries();
 
         DogfoodTiming::log('dogfood.telegram.product_price_change_job_picked_up', [
@@ -45,21 +44,11 @@ class SendProductPriceChangeNotifications implements ShouldBeUniqueUntilProcessi
         ]);
 
         try {
-            $result = $notifications->processBatch($this->eventId);
-
-            if ($result->hasMore) {
-                self::dispatch($this->eventId, now()->toISOString())
-                    ->onQueue('telegram-broadcast')
-                    ->delay($result->transientFailures > 0 || $result->processed === 0 ? now()->addSeconds(30) : now());
-            }
+            $notifications->deliver($this->eventId);
         } finally {
             DogfoodTiming::log('dogfood.telegram.product_price_change_job_finished', DogfoodTiming::queryStats() + [
                 'event_id' => $this->eventId,
                 'handler_duration_ms' => DogfoodTiming::elapsedMs($startedAt),
-                'processed_recipients' => $result?->processed,
-                'transient_failures' => $result?->transientFailures,
-                'terminal_failures' => $result?->terminalFailures,
-                'has_more' => $result?->hasMore,
                 'memory_before_bytes' => $memoryBefore,
                 'memory_after_bytes' => memory_get_usage(true),
             ]);

@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Models\ProductFamily;
 use App\Models\ProductPriceChangeEvent;
 use App\Models\ProductSupplierSource;
+use App\Models\StoreChannelSetting;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierCurrencyRate;
@@ -25,6 +26,7 @@ final class AdminSupplierMarginTest extends TestCase
     public function test_table_and_batch_preview_reselect_supplier_and_save_only_base_idr(): void
     {
         Queue::fake();
+        StoreChannelSetting::current()->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         $this->actingAs(User::factory()->create(['role' => UserRole::Admin]));
         $product = self::mappedProduct('Produk <private>', 18_500);
         $product->update(['usdt_price_amount' => 2_000_000, 'reseller_price_amount' => 17_000, 'reseller_usdt_price_amount' => 1_500_000]);
