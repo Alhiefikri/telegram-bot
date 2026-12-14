@@ -113,7 +113,7 @@ final class SupplierPostgresConcurrencyTest extends TestCase
             Http::fake(function () {
                 usleep(100000);
 
-                return Http::response(['ok' => true, 'result' => ['message_id' => 9103]]);
+                return Http::response(['ok' => true, 'result' => ['message_id' => 9101]]);
             });
             $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
             $pipeline->recoverPaidOutcomeUpdates();

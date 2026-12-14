@@ -221,7 +221,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
     }
 
     #[DataProvider('groupReceiptOutcomes')]
-    public function test_group_log_mode_only_notifies_owner_when_credential_delivery_needs_attention(bool $acknowledged): void
+    public function test_group_log_mode_sends_a_private_paid_notice_for_both_receipt_outcomes(bool $acknowledged, string $method, string $label): void
     {
         config(['services.telegram.admin_telegram_chat_id' => '999']);
         Queue::fake();
@@ -232,6 +232,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         ])->save();
         $order = $this->checkoutOrder();
         app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+        $order->payments()->update(['method' => $method]);
         $effects = app(TelegramOutboundEffectService::class);
         $effects->recordReceipt($order->fresh());
         $receipt = TelegramOutboundEffect::query()->where('source_id', (string) $order->id)
@@ -251,19 +252,22 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         $notice = $effects->forOrder($order->id, TelegramOutboundEffectService::TYPE_ADMIN_PAID);
         app(AdminOrderNotificationDeliveryPipeline::class)->deliver($notice);
 
-        if ($acknowledged) {
-            Http::assertNothingSent();
-            $this->assertSame('admin_notification_not_eligible', $notice->fresh()->last_error_code);
-        } else {
-            Http::assertSentCount(1);
-            Http::assertSent(fn ($request) => (string) $request['chat_id'] === '999'
-                && str_contains((string) $request['text'], 'belum dapat dipastikan'));
-        }
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('999', (string) $request['chat_id']);
+        $this->assertStringContainsString($order->invoice_number, $request['text']);
+        $this->assertStringContainsString($acknowledged ? 'Pembayaran diterima' : 'belum dapat dipastikan', $request['text']);
+        $this->assertStringContainsString('Metode: '.$label, $request['text']);
+        $this->assertSame(TelegramOutboundEffectState::Sent, $notice->fresh()->state);
     }
 
     public static function groupReceiptOutcomes(): array
     {
-        return ['acknowledged receipt' => [true], 'ambiguous receipt' => [false]];
+        return [
+            'QRIS and acknowledged receipt' => [true, 'QRIS', 'QRIS'],
+            'Binance and acknowledged receipt' => [true, 'BINANCE_PAY_ID', 'Binance Pay'],
+            'BEP20 and acknowledged receipt' => [true, 'USDT_BEP20', 'USDT BEP20 (BSC)'],
+            'QRIS and ambiguous receipt' => [false, 'QRIS', 'QRIS'],
+        ];
     }
 
     public function test_recovery_keeps_a_sent_paid_notice_and_suppresses_the_duplicate_review(): void

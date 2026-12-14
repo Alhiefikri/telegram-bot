@@ -60,6 +60,9 @@ class ProductPriceChangeNotificationTest extends TestCase
         $tag = TelegramUiIcon::query()->where('key', 'message.price_tag')->sole();
         $tag->update(['custom_emoji_id' => '5368324170671202288']);
         $this->assertTrue(app(TelegramUiIcons::class)->messageCopyIcons()->contains('id', $tag->id));
+        $usdtIcon = TelegramUiIcon::query()->where('key', 'message.crypto')->sole();
+        $usdtIcon->update(['custom_emoji_id' => '5368324170671202289']);
+        $this->assertTrue(app(TelegramUiIcons::class)->messageCopyIcons()->contains('id', $usdtIcon->id));
         $product = $this->availableProduct();
         $product->update(['icon' => '🧩', 'custom_emoji_id' => '5368324170671202286', 'usdt_price_amount' => $oldUsdt]);
         $this->updatePrice($product, $newPrice, $newUsdt)->assertRedirect();
@@ -84,6 +87,7 @@ class ProductPriceChangeNotificationTest extends TestCase
         $icons = array_column($request['entities'] ?? [], 'custom_emoji_id');
         $this->assertContains('5368324170671202286', $icons);
         $this->assertContains('5368324170671202288', $icons);
+        $this->assertSame(str_contains($changedPrices, 'USDT:'), in_array('5368324170671202289', $icons, true));
         $button = $request['reply_markup']['inline_keyboard'][0][0];
         $this->assertSame('primary', $button['style']);
         $this->assertStringContainsString('start=product_'.$product->id, $button['url']);
@@ -92,13 +96,14 @@ class ProductPriceChangeNotificationTest extends TestCase
 
     public static function priceChanges(): iterable
     {
-        yield 'IDR and USDT decrease' => [25000, '2.00', 'Price Drop', "💵 QRIS: Rp30.000 → Rp25.000\n💎 Binance Pay: 2.5 USDT → 2 USDT"];
-        yield 'USDT-only decrease' => [30000, '2.00', 'Price Drop', '💎 Binance Pay: 2.5 USDT → 2 USDT'];
+        yield 'IDR and USDT decrease' => [25000, '2.00', 'Price Drop', "💵 QRIS: Rp30.000 → Rp25.000\n💎 USDT: 2.5 USDT → 2 USDT"];
+        yield 'USDT-only decrease' => [30000, '2.00', 'Price Drop', '💎 USDT: 2.5 USDT → 2 USDT'];
         yield 'IDR-only increase' => [35000, '2.50', 'Price Increase', '💵 QRIS: Rp30.000 → Rp35.000'];
-        yield 'both increase' => [35000, '3.00', 'Price Increase', "💵 QRIS: Rp30.000 → Rp35.000\n💎 Binance Pay: 2.5 USDT → 3 USDT"];
-        yield 'unequal directions' => [25000, '3.00', 'Price Update', "💵 QRIS: Rp30.000 → Rp25.000\n💎 Binance Pay: 2.5 USDT → 3 USDT"];
-        yield 'Binance Pay enabled' => [30000, '2.00', 'Price Update', '💎 Binance Pay: Now available at 2 USDT', null];
-        yield 'Binance Pay disabled' => [30000, null, 'Price Update', '💎 Binance Pay: No longer available.'];
+        yield 'IDR-only decrease' => [25000, '2.50', 'Price Drop', '💵 QRIS: Rp30.000 → Rp25.000'];
+        yield 'both increase' => [35000, '3.00', 'Price Increase', "💵 QRIS: Rp30.000 → Rp35.000\n💎 USDT: 2.5 USDT → 3 USDT"];
+        yield 'unequal directions' => [25000, '3.00', 'Price Update', "💵 QRIS: Rp30.000 → Rp25.000\n💎 USDT: 2.5 USDT → 3 USDT"];
+        yield 'USDT enabled' => [30000, '2.00', 'Price Update', '💎 USDT: Now available at 2 USDT', null];
+        yield 'USDT disabled' => [30000, null, 'Price Update', '💎 USDT: No longer available.'];
     }
 
     public function test_price_update_without_a_log_group_does_not_fall_back_or_backfill_after_activation(): void

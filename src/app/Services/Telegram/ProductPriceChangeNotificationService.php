@@ -227,7 +227,7 @@ class ProductPriceChangeNotificationService
 
         $usdtLine = $this->usdtLine($event, $locale, $arrow);
         if ($usdtLine !== null) {
-            $label = $this->uiIcons->renderLegacyIcons($text('binance.label'), $scope);
+            $label = $this->uiIcons->renderTextIcon('message.crypto', $scope).' '.$text('usdt.label');
             $lines[] = $label.': '.$usdtLine;
         }
 

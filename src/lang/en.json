@@ -897,7 +897,7 @@
   "notification.price.title.increase": "Price Increase",
   "notification.price.title.update": "Price Update",
   "notification.price.qris.label": "💵 QRIS",
-  "notification.price.binance.label": "💎 Binance Pay",
+  "notification.price.usdt.label": "USDT",
   "notification.price.existing_orders": "Existing orders keep their previous price.",
   "notification.price.usdt.now_available": "Now available at :amount",
   "notification.price.usdt.unavailable": "No longer available.",

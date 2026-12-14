@@ -897,7 +897,7 @@
   "notification.price.title.increase": "Harga Naik",
   "notification.price.title.update": "Perubahan Harga",
   "notification.price.qris.label": "💵 QRIS",
-  "notification.price.binance.label": "💎 Binance Pay",
+  "notification.price.usdt.label": "USDT",
   "notification.price.existing_orders": "Order yang sudah dibuat tetap memakai harga sebelumnya.",
   "notification.price.usdt.now_available": "Sekarang tersedia di :amount",
   "notification.price.usdt.unavailable": "Tidak tersedia lagi.",

@@ -744,6 +744,21 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         $this->assertSame(TelegramOutboundEffectState::Pending, $effect->fresh()->state);
     }
 
+    public function test_overdue_supplier_order_with_no_receipt_ack_links_to_the_order_instead_of_supplier_sync(): void
+    {
+        [$order, $fulfillment] = $this->paidSupplierOrder();
+        $effect = $this->adminEffect($order);
+        $this->completeSupplierAndReceipts($order, $fulfillment, 1, deliverReceipts: false);
+        $this->travel(120)->seconds();
+        app(AdminOrderNotificationDeliveryPipeline::class)->deliver($effect);
+
+        $request = Http::recorded(fn ($request) => (string) ($request['chat_id'] ?? '') === '123456')->sole()[0];
+        $this->assertStringContainsString('pembelian berhasil', $request['text']);
+        $this->assertStringContainsString('pengiriman belum terkonfirmasi', $request['text']);
+        $this->assertSame([route('admin.orders.show', $order)], array_column(array_merge(...$request['reply_markup']['inline_keyboard']), 'url'));
+        $this->assertSame(1, SupplierPurchase::count());
+    }
+
     public function test_admin_result_waits_for_all_receipts_and_deadline_recovery_emits_only_one_update(): void
     {
         [$order, $fulfillment] = $this->paidSupplierOrder(3);
@@ -759,6 +774,7 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         $pipeline->deliver($effect);
         $this->assertSame(TelegramOutboundEffectState::Sent, $effect->fresh()->state);
         $this->assertFalse($effect->fresh()->outcome_metadata['paid_outcome']['resolved']);
+        $oldMessageId = (int) $effect->fresh()->telegram_message_id;
         $this->completeSupplierAndReceipts($order, $fulfillment, 3);
         $pipeline->recoverPaidOutcomeUpdates();
         $pipeline->recoverPaidOutcomeUpdates();
@@ -767,8 +783,11 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         $pipeline->deliver($updates->sole());
         $pipeline->deliver($updates->sole());
         $this->assertTrue($updates->sole()->fresh()->outcome_metadata['paid_outcome']['resolved']);
-        $adminRequests = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendMessage') && (string) $request['chat_id'] === '123456');
+        $adminRequests = Http::recorded(fn ($request) => str_ends_with($request->url(), '/editMessageText') && (string) $request['chat_id'] === '123456');
         $this->assertCount(1, $adminRequests);
+        $this->assertSame($oldMessageId, (int) $adminRequests->sole()[0]['message_id']);
+        Http::assertNotSent(fn ($request) => (string) ($request['chat_id'] ?? '') === '123456'
+            && (str_ends_with($request->url(), '/sendMessage') || str_ends_with($request->url(), '/deleteMessage')));
         $text = (string) $adminRequests->sole()[0]['text'];
         $this->assertStringContainsString('3/3 unit terkirim', $text);
         $this->assertStringContainsString($order->invoice_number, $text);
@@ -777,25 +796,74 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         $this->assertSame(1, SupplierPurchase::count());
     }
 
+    public function test_a_rejected_admin_edit_posts_the_result_before_deleting_the_stale_alert(): void
+    {
+        [$order, $fulfillment] = $this->paidSupplierOrder();
+        $notice = $this->adminEffect($order);
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        $this->travel(120)->seconds();
+        $pipeline->deliver($notice);
+        $this->completeSupplierAndReceipts($order, $fulfillment, 1);
+        $update = TelegramOutboundEffect::where('supersedes_effect_id', $notice->id)->sole();
+
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.telegram.org/*/editMessageText' => Http::response(['ok' => false, 'description' => "Bad Request: message can't be edited"], 400),
+            'https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 9003]]),
+            'https://api.telegram.org/*/deleteMessage' => Http::response(['ok' => true, 'result' => true]),
+        ]);
+        $pipeline->deliver($update);
+        $pipeline->recoverLocalReviewCleanup(100);
+
+        $requests = Http::recorded()->map(fn ($pair) => $pair[0]);
+        $this->assertSame(['editMessageText', 'sendMessage', 'deleteMessage'], $requests->map(fn ($request) => basename($request->url()))->all());
+        $this->assertStringContainsString('1/1 unit terkirim', $requests[1]['text']);
+        $this->assertSame((int) $notice->fresh()->telegram_message_id, (int) $requests[2]['message_id']);
+        $this->assertSame(1, SupplierPurchase::count());
+    }
+
+    public function test_legacy_acknowledged_result_recovery_only_deletes_its_stale_alert(): void
+    {
+        [$order, $fulfillment] = $this->paidSupplierOrder();
+        $notice = $this->adminEffect($order);
+        $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
+        $this->travel(120)->seconds();
+        $pipeline->deliver($notice);
+        $this->completeSupplierAndReceipts($order, $fulfillment, 1);
+        $update = TelegramOutboundEffect::where('supersedes_effect_id', $notice->id)->sole();
+        $ledger = app(TelegramOutboundEffectLedgerProtocol::class);
+        $claim = $ledger->claim($update->id);
+        $ledger->finalizeSent($claim->id, $claim->claim_token, '9003');
+        $update->refresh()->update(['outcome_metadata' => ['paid_outcome' => ['resolved' => true]]]);
+
+        (require database_path('migrations/2026_12_14_000001_queue_cleanup_for_stale_paid_order_alerts.php'))->up();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.telegram.org/*/deleteMessage' => Http::response(['ok' => true, 'result' => true])]);
+        $pipeline->recoverLocalReviewCleanup(10);
+        $pipeline->recoverLocalReviewCleanup(10);
+
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('deleteMessage', basename($request->url()));
+        $this->assertSame((int) $notice->fresh()->telegram_message_id, (int) $request['message_id']);
+    }
+
     public function test_success_without_escalation_never_precedes_receipt_acknowledgement(): void
     {
         [$order, $fulfillment] = $this->paidSupplierOrder(3);
         $effect = $this->adminEffect($order);
         $this->completeSupplierAndReceipts($order, $fulfillment, 3, $effect);
-        $purchasedSupplier = Supplier::sole();
-        $nextSupplier = $purchasedSupplier->replicate();
-        $nextSupplier->name = 'Supplier berikutnya';
-        $nextSupplier->save();
-        $fulfillment->update(['reserved_supplier_id' => $nextSupplier->id]);
         $pipeline = app(AdminOrderNotificationDeliveryPipeline::class);
         $pipeline->deliver($effect);
         $pipeline->deliver($effect);
         $this->assertTrue($effect->fresh()->outcome_metadata['paid_outcome']['resolved']);
         $this->assertSame(1, $effect->fresh()->attempts);
         $this->assertSame(0, TelegramOutboundEffect::where('supersedes_effect_id', $effect->id)->count());
-        $text = implode("\n", $effect->fresh()->outcome_metadata['paid_outcome']['lines']);
-        $this->assertStringContainsString($purchasedSupplier->name, $text);
-        $this->assertStringNotContainsString($nextSupplier->name, $text);
+        $text = Http::recorded(fn ($request) => (string) ($request['chat_id'] ?? '') === '123456')->sole()[0]['text'];
+        $this->assertStringContainsString('Pembayaran diterima', $text);
+        $this->assertStringContainsString($order->invoice_number, $text);
+        $this->assertStringNotContainsString('kode order:', $text);
     }
 
     public function test_acknowledged_buyer_delivery_does_not_hide_supplier_evidence_review(): void
@@ -898,6 +966,7 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake([
+            'https://api.telegram.org/*/editMessageText' => fn ($request) => Http::response(['ok' => true, 'result' => ['message_id' => (int) $request['message_id']]]),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 9002]]),
             '*' => Http::response(['status' => 'delivered', 'order_id' => 'exact-disposable-order',
                 'service_id' => 'review-sku', 'quantity' => $quantity, 'total_cost' => (string) $quantity,

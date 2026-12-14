@@ -44,7 +44,7 @@ class TelegramAdminPaidOrderNotifier
      *
      * @return array<string, mixed>
      */
-    public function sendEffect(Order $order, string $chatId, bool $reviewNotice = false, ?array $outcome = null, ?string $reviewId = null, bool $fixedReview = false, ?int $replaceMessageId = null): array
+    public function sendEffect(Order $order, string $chatId, bool $reviewNotice = false, ?array $outcome = null, ?string $reviewId = null, bool $fixedReview = false, ?int $replaceMessageId = null, bool $compact = false): array
     {
         if (blank(config('services.telegram.token'))
             || preg_match('/^[1-9][0-9]*$/', $chatId) !== 1) {
@@ -52,6 +52,21 @@ class TelegramAdminPaidOrderNotifier
         }
 
         $claimed = $order->fresh(['customer', 'orderItems', 'payments']) ?? $order;
+        if ($compact) {
+            $payment = $this->relevantPayment($claimed);
+            $message = implode("\n", [
+                $this->uiIcons->renderTextIcon('message.notification').' Pembayaran diterima',
+                'Invoice: '.$claimed->invoice_number,
+                'Pembeli: '.$this->buyerLabel($claimed),
+                'Sumber: '.$this->sourceLabel($claimed),
+                'Metode: '.$this->paymentLabel($payment),
+                'Produk:',
+                ...$this->itemLines($claimed),
+            ]);
+
+            return $this->sendNotice($claimed, $chatId, $message, ['inline_keyboard' => [[$this->invoiceButton($claimed)]]], null);
+        }
+
         $fulfillments = SupplierFulfillment::query()->with(['currentPurchase', 'purchases.supplier', 'manualHandoffs'])
             ->where('order_id', $claimed->getKey())->orderBy('id')->get();
         $review = $this->fulfillmentLink->reviewFor($claimed, includeManualUnlimited: true);
@@ -69,17 +84,20 @@ class TelegramAdminPaidOrderNotifier
             ->oldest('id')->first();
         $monitorUrl = $monitor === null ? null : $this->fulfillmentLink->reviewUrl($monitor);
 
+        return $this->sendNotice(
+            $claimed, $chatId, $this->paidMessage($claimed, $reviewNotice, $outcome, $fulfillments, $missingAccounts),
+            $this->dashboardReplyMarkup($claimed, $fulfillments, $fulfillmentUrl, $monitorUrl), $replaceMessageId,
+        );
+    }
+
+    private function sendNotice(Order $order, string $chatId, string $message, array $markup, ?int $replaceMessageId): array
+    {
         return DogfoodTiming::time('dogfood.telegram.checkout_step', [
             'step' => 'admin_paid_order_notification',
-            'payment_mode' => $this->paymentMode($claimed),
-            'order_correlation_id' => DogfoodTiming::correlation($claimed->id),
-            'customer_correlation_id' => DogfoodTiming::correlation($claimed->customer?->telegram_id ?: $claimed->customer_id),
-        ], fn () => $this->bot->editMessageTextOrSend(
-            $chatId,
-            $this->truncateMessage($this->paidMessage($claimed, $reviewNotice, $outcome, $fulfillments, $missingAccounts)),
-            $this->dashboardReplyMarkup($claimed, $fulfillments, $fulfillmentUrl, $monitorUrl),
-            $replaceMessageId,
-        ));
+            'payment_mode' => $this->paymentMode($order),
+            'order_correlation_id' => DogfoodTiming::correlation($order->id),
+            'customer_correlation_id' => DogfoodTiming::correlation($order->customer?->telegram_id ?: $order->customer_id),
+        ], fn () => $this->bot->editMessageTextOrSend($chatId, $this->truncateMessage($message), $markup, $replaceMessageId));
     }
 
     private function paidMessage(Order $order, bool $reviewNotice, ?array $outcome, Collection $fulfillments, int $missingAccounts): string
@@ -333,6 +351,7 @@ class TelegramAdminPaidOrderNotifier
         return match ($label) {
             'QR_MANUAL' => 'QR Manual',
             'api_qris', 'hosted' => 'QRIS',
+            'BINANCE_PAY_ID', 'BINANCE_PAY', 'binance_pay' => 'Binance Pay',
             'USDT_BEP20' => 'USDT BEP20 (BSC)',
             default => $label,
         };
@@ -369,7 +388,10 @@ class TelegramAdminPaidOrderNotifier
 
     private function dashboardReplyMarkup(Order $order, Collection $fulfillments, ?string $fulfillmentUrl, ?string $monitorUrl): array
     {
-        $rows = $fulfillmentUrl === null ? [] : [[['text' => '🔐 Isi akun pesanan', 'url' => $fulfillmentUrl, 'style' => 'primary']]];
+        $rows = $fulfillmentUrl === null ? [] : [[[
+            ...$this->uiIcons->apply('message.credentials', 'Isi akun pesanan', preserveFallbackOnRejection: true),
+            'url' => $fulfillmentUrl, 'style' => 'primary',
+        ]]];
         if ($order->payment_status === PaymentStatus::Paid) {
             foreach ($fulfillments->where('state', 'review') as $fulfillment) {
                 if ($order->orderItems->firstWhere('id', $fulfillment->order_item_id)?->manual_unlimited
@@ -389,13 +411,25 @@ class TelegramAdminPaidOrderNotifier
             }
         }
         if ($monitorUrl !== null) {
-            $rows[] = [['text' => '🔎 Monitor pembelian', 'url' => $monitorUrl, 'style' => 'primary']];
-        } elseif ($fulfillments->isNotEmpty()) {
+            $rows[] = [[
+                ...$this->uiIcons->apply('message.search', 'Monitor pembelian', preserveFallbackOnRejection: true),
+                'url' => $monitorUrl, 'style' => 'primary',
+            ]];
+        } elseif ($fulfillments->contains(fn (SupplierFulfillment $fulfillment): bool => $fulfillment->state !== 'delivered'
+            || $fulfillment->purchases->contains(fn ($purchase): bool => in_array($purchase->state, ['review', 'ambiguous'], true)))) {
             $rows[] = [['text' => 'Tangani invoice', 'url' => route('admin.suppliers.purchases', ['invoice' => $order->invoice_number]), 'style' => 'primary']];
         }
-        $rows[] = [['text' => '🧾 Buka detail invoice', 'url' => route('admin.orders.show', $order), 'style' => 'primary']];
+        $rows[] = [$this->invoiceButton($order)];
 
         return ['inline_keyboard' => $rows];
+    }
+
+    private function invoiceButton(Order $order): array
+    {
+        return [
+            ...$this->uiIcons->apply('message.receipt', 'Buka detail invoice', preserveFallbackOnRejection: true),
+            'url' => route('admin.orders.show', $order), 'style' => 'primary',
+        ];
     }
 
     private function truncateMessage(string $message): string

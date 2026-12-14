@@ -84,8 +84,8 @@ final class AdminOrderNotificationDeliveryPipeline
             }
 
             if ($this->isRoutineGroupOrderNotice($claimed, $order)) {
-                $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Routine order activity is not sent to the owner while Group Log is active.');
-                if ($claimed->effect_type !== TelegramOutboundEffectType::AdminOrderPendingNotification->value) {
+                $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Pending and expired order notices are not sent to the owner while Group Log is active.');
+                if ($claimed->effect_type === TelegramOutboundEffectType::AdminOrderExpiredNotification->value) {
                     $this->adminOrderNotifier->deletePending($order, (string) $claimed->telegram_chat_id);
                 }
 
@@ -110,7 +110,8 @@ final class AdminOrderNotificationDeliveryPipeline
                     outcome: $claimed->outcome_metadata['paid_outcome'] ?? null,
                     reviewId: $claimed->outcome_metadata['covered_review_id'] ?? null,
                     fixedReview: true,
-                    replaceMessageId: $this->resellerResultMessageId($claimed),
+                    replaceMessageId: $this->previousOutcomeMessageId($claimed),
+                    compact: $claimed->outcome_metadata['compact_paid_notice'] ?? false,
                 ),
                 TelegramOutboundEffectType::AdminOrderReviewNotification->value => $this->adminPaidOrderNotifier->sendEffect(
                     $order,
@@ -241,10 +242,9 @@ final class AdminOrderNotificationDeliveryPipeline
         return DB::transaction(function () use ($effect): bool {
             $order = Order::query()->with(['customer', 'orderItems', 'payments'])->lockForUpdate()->findOrFail($effect->source_id);
             $locked = TelegramOutboundEffect::query()->lockForUpdate()->findOrFail($effect->id);
-            if (! $this->eligible($order, (string) $locked->effect_type)) {
-                return true;
-            }
-            if (isset($locked->outcome_metadata['paid_notice_prepared']) || isset($locked->outcome_metadata['paid_outcome'])) {
+            if (! $this->eligible($order, (string) $locked->effect_type)
+                || ! in_array($locked->state, [TelegramOutboundEffectState::Pending, TelegramOutboundEffectState::Failed], true)
+                || $this->ledger->isTerminalFailure($locked)) {
                 return true;
             }
             $reader = app(AdminPaidOrderOutcome::class);
@@ -267,20 +267,27 @@ final class AdminOrderNotificationDeliveryPipeline
             if ($outcome !== null && (! $outcome['ready'] || ($locked->supersedes_effect_id !== null && ! $outcome['resolved']))) {
                 return false;
             }
-            if (in_array($locked->state, [TelegramOutboundEffectState::Pending, TelegramOutboundEffectState::Failed], true)) {
-                $review = $this->activeFulfillmentReview($order);
-                $locked->outcome_metadata = array_merge($locked->outcome_metadata ?? [], [
-                    'paid_notice_prepared' => true,
-                    'covered_review_id' => $review === null ? null : (string) $review->getKey(),
-                    ...($outcome === null ? [] : ['paid_outcome' => $outcome]),
-                    'clean_up_local_review' => $resellerResult
-                        || (($outcome['resolved'] ?? false) && $order->order_status === OrderStatus::Completed
-                            && ManualFulfillmentReview::query()->where('order_id', $order->id)
-                                ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
-                                ->where(fn ($review) => $review->where('reason', ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)
-                                    ->orWhereHas('order.orderItems', fn ($item) => $item->where('manual_unlimited', true)))
-                                ->where('state', ManualFulfillmentReview::STATE_FULFILLED)->exists()),
-                ]);
+            $review = $this->activeFulfillmentReview($order);
+            $compact = $locked->supersedes_effect_id === null && $review === null
+                && ($outcome === null
+                    ? $order->order_status === OrderStatus::Completed
+                    : $outcome['resolved'] && ! $outcome['intervention']);
+            $metadata = $locked->outcome_metadata ?? [];
+            unset($metadata['paid_outcome'], $metadata['paid_notice_prepared']);
+            $locked->outcome_metadata = [
+                ...$metadata,
+                'covered_review_id' => $review === null ? null : (string) $review->getKey(),
+                'compact_paid_notice' => $compact,
+                ...($outcome === null ? [] : ['paid_outcome' => $compact ? ['resolved' => true] : $outcome]),
+                'clean_up_local_review' => $resellerResult || $this->isPaidOutcomeUpdate($locked)
+                    || (($outcome['resolved'] ?? false) && $order->order_status === OrderStatus::Completed
+                        && ManualFulfillmentReview::query()->where('order_id', $order->id)
+                            ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
+                            ->where(fn ($review) => $review->where('reason', ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)
+                                ->orWhereHas('order.orderItems', fn ($item) => $item->where('manual_unlimited', true)))
+                            ->where('state', ManualFulfillmentReview::STATE_FULFILLED)->exists()),
+            ];
+            if ($locked->isDirty('outcome_metadata')) {
                 $locked->save();
             }
 
@@ -469,13 +476,21 @@ final class AdminOrderNotificationDeliveryPipeline
             && app(SalesProofEligibility::class)->rejectionReason($order) === null;
     }
 
-    private function resellerResultMessageId(TelegramOutboundEffect $result): ?int
+    private function isPaidOutcomeUpdate(TelegramOutboundEffect $effect): bool
     {
-        if (! ($result->outcome_metadata['reseller_fulfillment_result'] ?? false)) {
+        return $effect->supersedes_effect_id !== null && str_ends_with($effect->effect_key, ':result');
+    }
+
+    private function previousOutcomeMessageId(TelegramOutboundEffect $result): ?int
+    {
+        if (! $this->isPaidOutcomeUpdate($result) && ! ($result->outcome_metadata['reseller_fulfillment_result'] ?? false)) {
             return null;
         }
 
-        $id = TelegramOutboundEffect::query()->whereKey($result->supersedes_effect_id)->value('telegram_message_id');
+        $id = TelegramOutboundEffect::query()->whereKey($result->supersedes_effect_id)
+            ->where('telegram_chat_id', $result->telegram_chat_id)
+            ->where('state', TelegramOutboundEffectState::Sent)
+            ->value('telegram_message_id');
 
         return $this->responseValidator->isValidMessageId((string) $id) ? (int) $id : null;
     }
@@ -501,7 +516,9 @@ final class AdminOrderNotificationDeliveryPipeline
     {
         try {
             $reviewIds = ManualFulfillmentReview::query()->where('order_id', $result->source_id)
-                ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)->pluck('id')->map(fn ($id) => (string) $id);
+                ->where('state', ManualFulfillmentReview::STATE_FULFILLED)
+                ->whereIn('reason', ManualFulfillmentReview::REASONS_COVERED_BY_PAID_NOTICE)
+                ->pluck('id')->map(fn ($id) => (string) $id);
             $notices = TelegramOutboundEffect::query()->where('state', TelegramOutboundEffectState::Sent)
                 ->where('telegram_chat_id', $result->telegram_chat_id)
                 ->whereNotNull('telegram_message_id')->where('telegram_message_id', '!=', $result->telegram_message_id)
@@ -566,21 +583,10 @@ final class AdminOrderNotificationDeliveryPipeline
 
     private function isRoutineGroupOrderNotice(TelegramOutboundEffect $effect, Order $order): bool
     {
-        if (StoreChannelSetting::current()->logGroupFor($order->created_at) === null) {
-            return false;
-        }
-
-        return match ($effect->effect_type) {
+        return in_array($effect->effect_type, [
             TelegramOutboundEffectType::AdminOrderPendingNotification->value,
-            TelegramOutboundEffectType::AdminOrderExpiredNotification->value => true,
-            TelegramOutboundEffectType::AdminOrderPaidNotification->value => $effect->supersedes_effect_id === null
-                && ! isset($effect->outcome_metadata['covered_review_id'])
-                && ($order->api_order_claim_id !== null
-                    ? $this->resellerFulfillmentCompleted($order)
-                    : (($effect->outcome_metadata['paid_outcome']['resolved'] ?? false)
-                        && ($effect->outcome_metadata['paid_outcome']['intervention'] ?? true) === false)),
-            default => false,
-        };
+            TelegramOutboundEffectType::AdminOrderExpiredNotification->value,
+        ], true) && StoreChannelSetting::current()->logGroupFor($order->created_at) !== null;
     }
 
     private function eligible(Order $order, string $effectType): bool

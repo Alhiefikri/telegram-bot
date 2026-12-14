@@ -101,7 +101,7 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         $this->assertSame(1, SalesProofPost::where('order_id', $order->id)->count());
     }
 
-    public function test_completed_api_order_posts_only_anonymous_proof_when_log_group_is_active(): void
+    public function test_completed_api_order_posts_anonymous_proof_and_a_private_purchase_notice_when_log_group_is_active(): void
     {
         $this->activateLogGroup();
         [$order] = $this->purchase();
@@ -113,8 +113,14 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         app(AdminOrderNotificationDeliveryPipeline::class)->deliver($paid);
         app(SalesProofDeliveryPipeline::class)->deliver($proof);
 
-        Http::assertSentCount(1);
-        $request = Http::recorded()->sole()[0];
+        Http::assertSentCount(2);
+        $owner = Http::recorded(fn ($request) => (string) $request['chat_id'] === '999123')->sole()[0];
+        $this->assertStringContainsString('@privatebuyer', $owner['text']);
+        $this->assertStringContainsString($order->invoice_number, $owner['text']);
+        $this->assertStringContainsString('Sumber: Customer API', $owner['text']);
+        $this->assertStringContainsString('Public plan x 1', $owner['text']);
+        $this->assertSafe((string) $owner['text'], public: false);
+        $request = Http::recorded(fn ($request) => (string) $request['chat_id'] === '-100555')->sole()[0];
         $this->assertSame('-100555', (string) $request['chat_id']);
         $text = (string) $request['text'];
         $this->assertStringContainsString('<b>Via:</b> API', $text);
@@ -122,7 +128,7 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         $this->assertStringNotContainsString($order->invoice_number, $text);
         $this->assertStringNotContainsString('765432109', $text);
         $this->assertSafe($text);
-        $this->assertSame('admin_notification_not_eligible', $paid->fresh()->last_error_code);
+        $this->assertSame(TelegramOutboundEffectState::Sent, $paid->fresh()->state);
         $this->assertSame(TelegramOutboundEffectState::Sent, $proof->fresh()->state);
     }
 
@@ -187,10 +193,11 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         Http::fake(fn () => Http::response(['ok' => true, 'result' => ['message_id' => 125]]));
         app(AdminOrderNotificationDeliveryPipeline::class)->deliver($paid->fresh());
         app(SalesProofDeliveryPipeline::class)->deliver($proof);
-        $request = Http::recorded()->sole()[0];
+        Http::assertSentCount(2);
+        $request = Http::recorded(fn ($request) => (string) $request['chat_id'] === '-100555')->sole()[0];
         $this->assertSame('-100555', (string) $request['chat_id']);
         $this->assertSafe((string) $request['text']);
-        $this->assertSame('admin_notification_not_eligible', $paid->fresh()->last_error_code);
+        $this->assertSame(TelegramOutboundEffectState::Sent, $paid->fresh()->state);
         $this->assertSame($economic, $this->economics($order));
     }
 
