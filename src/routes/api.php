@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AgentBalanceProposalController;
 use App\Http\Controllers\CustomerApiOrderController;
 use App\Http\Controllers\CustomerApiOrderReadController;
 use App\Http\Controllers\CustomerApiReadController;
@@ -17,6 +18,10 @@ Route::post('/webhook/sakurupiah', SakurupiahWebhookController::class)->middlewa
 Route::post('/webhook/wijayapay', WijayaPayWebhookController::class)->middleware('throttle:wijayapay-webhook')->name('wijayapay.webhook');
 Route::post('/webhook/pakasir', PakasirWebhookController::class)->middleware('throttle:pakasir-webhook');
 Route::post('/webhook/telegram', TelegramWebhookController::class)->middleware('throttle:telegram');
+
+Route::post('/agent/v1/balance-proposals', AgentBalanceProposalController::class)
+    ->middleware('throttle:30,1,agent-balance-proposals')
+    ->name('agent.balance-proposals.store');
 
 Route::prefix('v1')->name('customer-api.')->group(function (): void {
     Route::get('/balance', [CustomerApiReadController::class, 'balance'])->name('balance');

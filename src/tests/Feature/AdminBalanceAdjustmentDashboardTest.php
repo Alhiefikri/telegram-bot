@@ -207,7 +207,7 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
             'preview' => $preview->id,
         ]))
             ->assertOk()
-            ->assertSee('Riwayat penambahan dan reversal IDR')
+            ->assertSee('Riwayat koreksi, penambahan, dan reversal IDR')
             ->assertSee('Adjustment approved by the Owner.')
             ->assertSee('DITERAPKAN')
             ->assertSee('+Rp 25.000');
@@ -270,6 +270,57 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
             ->assertOk()->assertSee('+123456789.000001 USDT')->assertSee('Saldo USDT saat ini');
         $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
         $this->assertSame(123456789000001, (int) DB::table('customer_usdt_balance_accounts')->where('customer_id', $customer->id)->value('balance_micro'));
+    }
+
+    public function test_owner_reverses_manual_usdt_credit_with_exact_linked_debit(): void
+    {
+        Queue::fake();
+        config(['services.telegram.admin_telegram_chat_id' => '998877']);
+        $owner = User::factory()->create(['role' => UserRole::Owner, 'password' => 'owner-password']);
+        $customer = Customer::factory()->create(['telegram_id' => 7104769711]);
+        $lookup = ['telegram_id' => (string) $customer->telegram_id];
+        $creditResponse = $this->actingAs($owner)->post(route('admin.store-balance.adjustments.previews.store'), $lookup + [
+            'currency' => 'USDT', 'amount' => '26000.000001', 'reason' => 'Kredit keliru',
+        ])->assertRedirect();
+        $this->carrySessionCookie($creditResponse);
+        $credit = BalanceAdjustmentRequest::query()->sole();
+        $confirmation = static fn (BalanceAdjustmentRequest $preview, string $password): array => [
+            'fingerprint' => $preview->fingerprint, 'version' => $preview->version, 'password' => $password,
+        ];
+        $confirmRoute = static fn (BalanceAdjustmentRequest $preview): string => route('admin.store-balance.adjustments.previews.confirm', $preview);
+        $this->carrySessionCookie($this->post($confirmRoute($credit), $confirmation($credit, 'owner-password'))->assertRedirect());
+        $history = route('admin.store-balance.adjustments.index', $lookup);
+        $this->get($history)->assertOk()->assertSee('Alasan pembatalan kredit USDT');
+
+        $request = $lookup + ['source_id' => $credit->id, 'reason' => 'Batalkan kredit salah nominal'];
+        $reversals = route('admin.store-balance.adjustments.reversals.store');
+        $response = $this->post($reversals, $request)->assertRedirect();
+        $this->carrySessionCookie($response);
+        $reversal = BalanceAdjustmentRequest::query()->where('category', 'reversal')->sole();
+        $this->get($response->headers->get('Location'))->assertOk()
+            ->assertSee('Preview reversal USDT')->assertSee('26000.000001 USDT')->assertSee('Batalkan kredit salah nominal');
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
+
+        $this->carrySessionCookie($this->post($confirmRoute($reversal), $confirmation($reversal, 'wrong-password'))
+            ->assertRedirect()->assertSessionHasErrors('confirmation'));
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
+        $this->carrySessionCookie($this->post($confirmRoute($reversal), $confirmation($reversal, 'owner-password'))
+            ->assertRedirect()->assertSessionHas('status', fn (string $status): bool => str_contains($status, 'saldo USDT sekarang 0 USDT')));
+        $this->carrySessionCookie($this->post($confirmRoute($reversal), $confirmation($reversal, 'owner-password'))
+            ->assertRedirect()->assertSessionHas('status', fn (string $status): bool => str_contains($status, 'sudah diterapkan')));
+        $this->post($reversals, $request)->assertRedirect()->assertSessionHasErrors('reversal');
+
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 2);
+        $this->assertDatabaseHas('customer_usdt_balance_entries', [
+            'kind' => 'reversal_debit', 'original_entry_id' => $credit->fresh()->usdt_ledger_entry_id,
+            'amount_micro' => 26_000_000_001, 'balance_after_micro' => 0,
+        ]);
+        $this->assertDatabaseHas('customer_usdt_balance_accounting_events', [
+            'customer_usdt_balance_entry_id' => $reversal->fresh()->usdt_ledger_entry_id,
+            'debit_account' => 'customer_usdt_liability', 'credit_account' => 'owner_attested_adjustment_suspense',
+        ]);
+        $this->assertDatabaseHas('telegram_outbound_effects', ['source_id' => $reversal->id, 'target_type' => 'customer']);
+        $this->get($history)->assertOk()->assertDontSee('Alasan pembatalan kredit USDT')->assertSee('−26000.000001 USDT');
     }
 
     public function test_usdt_invalid_precision_and_projection_drift_are_visible_without_affecting_idr(): void
@@ -608,7 +659,7 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
         ]))
             ->assertOk()
             ->assertSee('Saldo Rupiah tidak dapat ditampilkan')
-            ->assertSee('Penambahan saldo dinonaktifkan')
+            ->assertSee('Penambahan saldo dan koreksi IDR dinonaktifkan')
             ->assertSee('Perlu rekonsiliasi')
             ->assertDontSee('Saldo Rupiah saat ini')
             ->assertDontSee('Rp 5.000')
@@ -632,6 +683,78 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
         $this->assertSame(0, (int) CustomerBalanceAccount::query()->where('customer_id', $customer->id)->value('balance'));
         $this->assertSame(1, StoreBalanceEntry::query()->count());
         $this->assertSame(0, DB::table('balance_adjustment_accounting_events')->count());
+    }
+
+    public function test_exact_idr_target_requires_passkey_even_with_correct_owner_password(): void
+    {
+        Queue::fake();
+        config(['services.telegram.admin_telegram_chat_id' => '998877']);
+        $owner = User::factory()->create(['role' => UserRole::Owner, 'password' => 'owner-password']);
+        $customer = Customer::factory()->create(['telegram_id' => 904101, 'locale' => 'en']);
+        app(StoreBalanceLedger::class)->creditTopUp($customer, 9007199254740993, 'target-idr-funding', 'target-idr-funding');
+
+        $this->actingAs($owner);
+        $preview = $this->createTargetPreview($customer, 'IDR', '9007199254740000');
+        $this->get(route('admin.store-balance.adjustments.index', ['preview' => $preview->id]))
+            ->assertOk()
+            ->assertSeeInOrder(['Saldo sebelum', 'Rp 9.007.199.254.740.993', 'Saldo akhir', 'Rp 9.007.199.254.740.000', 'Selisih saldo', '−Rp 993'])
+            ->assertDontSee('Password Owner untuk tindakan ini');
+
+        $confirm = route('admin.store-balance.adjustments.previews.confirm', ['adjustment' => $preview->id]);
+        $payload = ['fingerprint' => $preview->fingerprint, 'version' => $preview->version, 'password' => 'owner-password'];
+        $this->post($confirm, $payload)->assertRedirect()->assertSessionHasErrors([
+            'confirmation' => 'Konfirmasi koreksi saldo memerlukan passkey Owner yang aktif. Daftarkan passkey di Kelola passkey Owner.',
+        ]);
+        $this->assertSame('pending', $preview->fresh()->state);
+        $this->assertDatabaseCount('store_balance_entries', 1);
+
+        $this->assertSame(9007199254740993, app(StoreBalanceLedger::class)->snapshot($customer)->balance());
+        $this->assertDatabaseMissing('balance_adjustment_accounting_events', ['request_id' => $preview->id]);
+    }
+
+    public function test_target_requires_owner_and_disallows_negative_numeric_json_or_submicro_values(): void
+    {
+        $customer = Customer::factory()->create(['telegram_id' => 904104]);
+        $route = route('admin.store-balance.adjustments.targets.store');
+        $body = ['telegram_id' => (string) $customer->telegram_id, 'currency' => 'USDT', 'reason' => 'Saldo sebelum rekonsiliasi'];
+
+        $this->actingAs(User::factory()->create(['role' => UserRole::Finance]))
+            ->post($route, $body + ['desired_balance' => '1'])->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        foreach (['-1', 1, '0.0000001'] as $invalid) {
+            $this->postJson($route, $body + ['desired_balance' => $invalid])->assertRedirect()->assertSessionHasErrors('target');
+        }
+        $this->assertDatabaseCount('balance_adjustment_requests', 0);
+    }
+
+    public function test_confirmation_rejects_both_credentials_or_an_oversized_assertion(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner, 'password' => 'owner-password']));
+        $customer = Customer::factory()->create(['telegram_id' => 904105]);
+        $preview = $this->createTargetPreview($customer, 'IDR', '1000');
+        $route = route('admin.store-balance.adjustments.previews.confirm', ['adjustment' => $preview->id]);
+        $payload = ['fingerprint' => $preview->fingerprint, 'version' => $preview->version, 'passkey' => [
+            'id' => 'dGVzdA', 'clientDataJSON' => 'e30', 'authenticatorData' => 'dGVzdA', 'signature' => 'dGVzdA',
+        ]];
+
+        $this->postJson($route, $payload + ['password' => 'owner-password'])
+            ->assertUnprocessable()->assertJsonValidationErrors('password');
+        $payload['passkey']['signature'] = str_repeat('A', 2049);
+        $this->postJson($route, $payload)->assertUnprocessable()->assertJsonValidationErrors('passkey.signature');
+        $this->assertSame('pending', $preview->fresh()->state);
+        $this->assertDatabaseCount('store_balance_entries', 0);
+    }
+
+    private function createTargetPreview(Customer $customer, string $currency, string $target): BalanceAdjustmentRequest
+    {
+        $response = $this->post(route('admin.store-balance.adjustments.targets.store'), [
+            'telegram_id' => (string) $customer->telegram_id, 'currency' => $currency,
+            'desired_balance' => $target, 'reason' => 'Koreksi setelah rekonsiliasi',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->carrySessionCookie($response);
+        parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $query);
+
+        return BalanceAdjustmentRequest::query()->findOrFail($query['preview']);
     }
 
     private function carrySessionCookie(TestResponse $response): void

@@ -74,7 +74,14 @@ return [
         'newer' => 'Aktivitas lebih baru',
         'older' => 'Aktivitas lebih lama',
         'amount' => 'Nominal :amount',
-        'kinds' => ['top_up' => 'Top-up', 'compensation' => 'Kompensasi', 'adjustment' => 'Penyesuaian', 'adjustment_reversal' => 'Pembalikan penyesuaian', 'purchase' => 'Pembelian', 'refund' => 'Pengembalian', 'funding_credit' => 'Saldo masuk', 'owner_adjustment_credit' => 'Penyesuaian saldo oleh Owner', 'purchase_debit' => 'Pembelian', 'refund_credit' => 'Pengembalian', 'reversal_debit' => 'Pembalikan', 'unknown' => 'Aktivitas saldo'],
+        'kinds' => [
+            'top_up' => 'Top-up', 'compensation' => 'Kompensasi', 'adjustment' => 'Penyesuaian',
+            'adjustment_reversal' => 'Pembalikan penyesuaian', 'balance_correction' => 'Koreksi saldo',
+            'purchase' => 'Pembelian', 'refund' => 'Pengembalian', 'funding_credit' => 'Saldo masuk',
+            'owner_adjustment_credit' => 'Penyesuaian saldo oleh Owner', 'owner_balance_correction_credit' => 'Koreksi saldo',
+            'owner_balance_correction_debit' => 'Koreksi saldo', 'purchase_debit' => 'Pembelian',
+            'refund_credit' => 'Pengembalian', 'reversal_debit' => 'Pembalikan', 'unknown' => 'Aktivitas saldo',
+        ],
         'states' => ['credited' => 'Dikreditkan', 'recovered' => 'Dipulihkan', 'compensated' => 'Dikompensasi', 'pending' => 'Menunggu', 'uncertain' => 'Perlu pemeriksaan', 'expired' => 'Kedaluwarsa', 'review' => 'Sedang ditinjau', 'failed' => 'Gagal', 'debited' => 'Didebit', 'refunded' => 'Dikembalikan', 'reversed' => 'Dibalik', 'unknown' => 'Status tidak diketahui'],
     ],
     'claim_page' => [

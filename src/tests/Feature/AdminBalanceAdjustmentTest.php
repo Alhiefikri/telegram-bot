@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Enums\OrderStatus;
+use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceEntryKind;
 use App\Enums\UsdtBalanceEntryKind;
 use App\Enums\UserRole;
@@ -12,6 +14,8 @@ use App\Jobs\SendBalanceAdjustmentNotice;
 use App\Jobs\SendStoreBalanceOwnerCompensationNotification;
 use App\Models\Customer;
 use App\Models\CustomerBalanceAccount;
+use App\Models\Order;
+use App\Models\Payment;
 use App\Models\StoreBalanceEntry;
 use App\Models\TelegramOutboundEffect;
 use App\Models\User;
@@ -28,6 +32,8 @@ use App\Services\Telegram\BalanceAdjustmentNoticeDeliveryPipeline;
 use App\Services\Telegram\TelegramBotClient;
 use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
 use App\Services\UsdtBalance\UsdtBalanceReconciliation;
+use App\Services\UsdtBalance\UsdtMicroAmount;
+use App\Services\UsdtBalance\UsdtPurchase;
 use App\Services\UsdtBalance\UsdtReceiptReconciliation;
 use App\Services\Warranty\WarrantySettlementService;
 use Illuminate\Database\QueryException;
@@ -494,6 +500,31 @@ final class AdminBalanceAdjustmentTest extends NonTransactionalDatabaseTestCase
         $closed = $service->close($owner, $reversal->id, $reversal->fingerprint, 1, 'cancelled');
         $this->assertSame('cancelled', $closed->state);
         $this->assertSame(2, StoreBalanceEntry::query()->count());
+    }
+
+    public function test_usdt_reversal_after_spending_requires_review_without_partial_debit(): void
+    {
+        [$owner, $customer, $service] = $this->fixture();
+        $credit = $service->request($owner, (string) $customer->telegram_id, '2.5', 'Kredit salah', currency: 'USDT');
+        $service->confirm($owner, $credit->id, $credit->fingerprint, 1, 'owner-password');
+        $order = Order::factory()->create(['customer_id' => $customer->id, 'currency' => 'USDT',
+            'order_status' => OrderStatus::Completed, 'payment_status' => PaymentStatus::Paid]);
+        $payment = Payment::factory()->create(['order_id' => $order->id, 'provider' => 'usdt_balance',
+            'method' => 'USDT_BALANCE', 'amount' => 1_000_000, 'currency' => 'USDT',
+            'status' => PaymentStatus::Paid, 'paid_at' => now()]);
+        $ledger = app(CustomerUsdtBalanceLedger::class);
+        $ledger->debitPurchase($customer, new UsdtPurchase((int) $customer->id, UsdtMicroAmount::fromUnits(1_000_000),
+            (string) $order->id, (string) $payment->id), 'order:'.$order->id.':debit');
+        $this->rejects('invalid_reversal_reason', fn () => $service->requestReversal($owner, (string) $customer->telegram_id, $credit->id));
+        $reversal = $service->requestReversal($owner, (string) $customer->telegram_id, $credit->id, 'Koreksi kredit salah nominal');
+
+        $this->rejects('reversal_insufficient_funds', fn () => $service->confirm($owner, $reversal->id, $reversal->fingerprint, 1, 'owner-password'));
+
+        $this->assertSame(1_500_000, $ledger->snapshot($customer)->balanceMicro());
+        $this->assertSame('pending', $reversal->fresh()->state);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 2);
+        $this->assertDatabaseCount('customer_usdt_balance_accounting_events', 2);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'balance.adjustment.reversal_review', 'subject_id' => $reversal->id]);
     }
 
     public function test_reversal_of_top_up_recovery_does_not_reopen_the_original_source(): void

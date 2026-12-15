@@ -6,6 +6,8 @@ enum UsdtBalanceEntryKind: string
 {
     case FundingCredit = 'funding_credit';
     case OwnerAdjustmentCredit = 'owner_adjustment_credit';
+    case OwnerBalanceCorrectionCredit = 'owner_balance_correction_credit';
+    case OwnerBalanceCorrectionDebit = 'owner_balance_correction_debit';
     case PurchaseDebit = 'purchase_debit';
     case RefundCredit = 'refund_credit';
     case ReversalDebit = 'reversal_debit';
@@ -13,8 +15,8 @@ enum UsdtBalanceEntryKind: string
     public function direction(): int
     {
         return match ($this) {
-            self::FundingCredit, self::RefundCredit, self::OwnerAdjustmentCredit => 1,
-            self::PurchaseDebit, self::ReversalDebit => -1,
+            self::FundingCredit, self::RefundCredit, self::OwnerAdjustmentCredit, self::OwnerBalanceCorrectionCredit => 1,
+            self::PurchaseDebit, self::ReversalDebit, self::OwnerBalanceCorrectionDebit => -1,
         };
     }
 

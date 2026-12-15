@@ -8,11 +8,12 @@ final class UsdtBalanceSnapshot
         private readonly bool $available,
         private readonly int $balanceMicro,
         private readonly ?string $frozenReason,
+        public readonly int $cursor,
     ) {}
 
-    public static function available(int $balanceMicro, ?string $frozenReason = null): self
+    public static function available(int $balanceMicro, ?string $frozenReason = null, int $cursor = 0): self
     {
-        return new self(true, max(0, $balanceMicro), $frozenReason);
+        return new self(true, max(0, $balanceMicro), $frozenReason, $cursor);
     }
 
     /**
@@ -21,7 +22,7 @@ final class UsdtBalanceSnapshot
      */
     public static function unavailable(?string $frozenReason = null): self
     {
-        return new self(false, 0, $frozenReason);
+        return new self(false, 0, $frozenReason, 0);
     }
 
     public function isAvailable(): bool

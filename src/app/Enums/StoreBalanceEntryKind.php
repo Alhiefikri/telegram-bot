@@ -6,6 +6,8 @@ enum StoreBalanceEntryKind: string
 {
     case AdminAdjustmentCredit = 'admin_adjustment_credit';
     case AdminAdjustmentReversal = 'admin_adjustment_reversal';
+    case AdminBalanceCorrectionCredit = 'admin_balance_correction_credit';
+    case AdminBalanceCorrectionDebit = 'admin_balance_correction_debit';
     case TopUpCredit = 'top_up_credit';
     case PurchaseDebit = 'purchase_debit';
     case RefundCredit = 'refund_credit';
@@ -18,8 +20,8 @@ enum StoreBalanceEntryKind: string
     public function direction(): int
     {
         return match ($this) {
-            self::AdminAdjustmentCredit, self::TopUpCredit, self::RefundCredit, self::OwnerCompensationCredit => 1,
-            self::AdminAdjustmentReversal, self::PurchaseDebit => -1,
+            self::AdminAdjustmentCredit, self::AdminBalanceCorrectionCredit, self::TopUpCredit, self::RefundCredit, self::OwnerCompensationCredit => 1,
+            self::AdminAdjustmentReversal, self::AdminBalanceCorrectionDebit, self::PurchaseDebit => -1,
         };
     }
 

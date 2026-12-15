@@ -14,18 +14,25 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
-/** Durable per-Owner sliding window and bounded KDF lease, outside money locks. */
+/** Durable per-Owner failure window and request-bound verification lease, outside money locks. */
 final class BalanceAdjustmentPasswordConfirmation
 {
-    public function __construct(private readonly TelegramOutboundEffectService $outbound, private readonly AuditLogger $audit) {}
+    public function __construct(
+        private readonly TelegramOutboundEffectService $outbound,
+        private readonly AuditLogger $audit,
+        private readonly OwnerPasskeys $passkeys,
+    ) {}
 
-    public function verify(User $actor, string $password, BalanceAdjustmentRequest|UsdtTopUpReviewRequest|UsdtReorgRecoveryRequest|UsdtTransferRecoveryRequest $request): ApprovedBalanceAdjustment
+    public function verify(User $actor, #[\SensitiveParameter] string|array $password, BalanceAdjustmentRequest|UsdtTopUpReviewRequest|UsdtReorgRecoveryRequest|UsdtTransferRecoveryRequest $request): ApprovedBalanceAdjustment
     {
         if (DB::transactionLevel() !== 0) {
             throw new BalanceAdjustmentRejected('authentication_requires_independent_transaction');
         }
         if (preg_match('/^[1-9][0-9]{0,18}$/D', trim((string) config('services.telegram.admin_telegram_chat_id'))) !== 1) {
             throw new BalanceAdjustmentRejected('owner_notification_unavailable');
+        }
+        if (is_array($password) && ! $request instanceof BalanceAdjustmentRequest) {
+            throw new BalanceAdjustmentRejected('invalid_passkey');
         }
         $token = (string) Str::uuid();
         DB::transaction(function () use ($actor, $token): void {
@@ -43,7 +50,15 @@ final class BalanceAdjustmentPasswordConfirmation
                 'lease_token' => $token, 'lease_until' => now()->addSeconds(30), 'verified_request_id' => null, 'verified_fingerprint' => null,
             ]);
         }, 5);
-        $valid = strlen($password) <= 1024 && Hash::check($password, $actor->password);
+        try {
+            $valid = is_string($password)
+                ? strlen($password) <= 1024 && Hash::check($password, $actor->password)
+                : $this->passkeys->verifyForAdjustment($actor, $request, $password);
+        } catch (BalanceAdjustmentRejected $error) {
+            $this->release($actor, $token);
+
+            throw $error;
+        }
         $accepted = DB::transaction(function () use ($actor, $token, $valid, $request): bool {
             $state = DB::table('balance_adjustment_auth_states')->where('user_id', $actor->id)->lockForUpdate()->first();
             if ($state->lease_token !== $token || now()->gte($state->lease_until)) {
@@ -66,14 +81,14 @@ final class BalanceAdjustmentPasswordConfirmation
                 $changes += ['locked_until' => now()->addMinutes(15), 'episode' => $episode];
                 $this->audit->logWithResolvedContext('balance.adjustment.lockout', new: ['episode' => $episode, 'locked_until' => $changes['locked_until']->toISOString()], user: $actor);
                 $this->outbound->recordBalanceAdjustmentNotice('lockout:'.$episode, 'owner',
-                    'Konfirmasi saldo Owner dikunci selama 15 menit setelah lima password salah.');
+                    'Konfirmasi saldo Owner dikunci selama 15 menit setelah lima verifikasi gagal.');
             }
             DB::table('balance_adjustment_auth_states')->where('user_id', $actor->id)->update($changes);
 
             return $valid;
         }, 5);
         if (! $accepted) {
-            throw new BalanceAdjustmentRejected('invalid_password');
+            throw new BalanceAdjustmentRejected(is_string($password) ? 'invalid_password' : 'invalid_passkey');
         }
 
         return ApprovedBalanceAdjustment::fromVerifiedLease($actor, $request, $token);

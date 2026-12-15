@@ -74,7 +74,14 @@ return [
         'newer' => 'Aktiviti lebih baharu',
         'older' => 'Aktiviti lebih lama',
         'amount' => 'Amaun :amount',
-        'kinds' => ['top_up' => 'Tambah nilai', 'compensation' => 'Pampasan', 'adjustment' => 'Pelarasan', 'adjustment_reversal' => 'Pembalikan pelarasan', 'purchase' => 'Pembelian', 'refund' => 'Bayaran balik', 'funding_credit' => 'Dana diterima', 'owner_adjustment_credit' => 'Pelarasan baki oleh pemilik', 'purchase_debit' => 'Pembelian', 'refund_credit' => 'Bayaran balik', 'reversal_debit' => 'Pembalikan', 'unknown' => 'Aktiviti baki'],
+        'kinds' => [
+            'top_up' => 'Tambah nilai', 'compensation' => 'Pampasan', 'adjustment' => 'Pelarasan',
+            'adjustment_reversal' => 'Pembalikan pelarasan', 'balance_correction' => 'Pelarasan baki',
+            'purchase' => 'Pembelian', 'refund' => 'Bayaran balik', 'funding_credit' => 'Dana diterima',
+            'owner_adjustment_credit' => 'Pelarasan baki oleh pemilik', 'owner_balance_correction_credit' => 'Pelarasan baki',
+            'owner_balance_correction_debit' => 'Pelarasan baki', 'purchase_debit' => 'Pembelian',
+            'refund_credit' => 'Bayaran balik', 'reversal_debit' => 'Pembalikan', 'unknown' => 'Aktiviti baki',
+        ],
         'states' => ['credited' => 'Dikreditkan', 'recovered' => 'Dipulihkan', 'compensated' => 'Diberi pampasan', 'pending' => 'Menunggu', 'uncertain' => 'Perlu semakan', 'expired' => 'Tamat tempoh', 'review' => 'Dalam semakan', 'failed' => 'Gagal', 'debited' => 'Didebitkan', 'refunded' => 'Dibayar balik', 'reversed' => 'Dibalikkan', 'unknown' => 'Status tidak diketahui'],
     ],
     'claim_page' => [

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Admin\AdminAgentBalanceProposalController;
 use App\Http\Controllers\Admin\AdminBalanceAdjustmentController;
 use App\Http\Controllers\Admin\AdminBalanceReportController;
 use App\Http\Controllers\Admin\AdminBroadcastController;
@@ -271,10 +272,19 @@ Route::middleware('admin.no-cache')->group(function (): void {
             Route::prefix('store-balance/adjustments')->name('store-balance.adjustments.')->middleware('admin.store-balance-owner')->group(function (): void {
                 Route::get('/', [AdminBalanceAdjustmentController::class, 'index'])->name('index');
                 Route::post('previews', [AdminBalanceAdjustmentController::class, 'preview'])->name('previews.store');
-                Route::post('previews/{adjustment}/confirm', [AdminBalanceAdjustmentController::class, 'confirm'])->name('previews.confirm');
-                Route::post('previews/{adjustment}/cancel', [AdminBalanceAdjustmentController::class, 'cancel'])->name('previews.cancel');
+                Route::post('targets', [AdminBalanceAdjustmentController::class, 'target'])->name('targets.store');
+                Route::post('previews/{adjustment}/confirm', [AdminBalanceAdjustmentController::class, 'confirm'])->whereUuid('adjustment')->name('previews.confirm');
+                Route::post('previews/{adjustment}/cancel', [AdminBalanceAdjustmentController::class, 'cancel'])->whereUuid('adjustment')->name('previews.cancel');
                 Route::post('reversals', [AdminBalanceAdjustmentController::class, 'reversal'])->name('reversals.store');
             });
+            require __DIR__.'/owner-passkeys.php';
+            Route::prefix('store-balance/agent-proposals')->name('store-balance.agent-proposals.')
+                ->middleware('admin.store-balance-owner')->controller(AdminAgentBalanceProposalController::class)->group(function (): void {
+                    Route::get('/', 'index')->name('index');
+                    Route::post('credentials', 'issue')->name('credentials.store');
+                    Route::delete('credentials/{credential}', 'revoke')->whereNumber('credential')->name('credentials.revoke');
+                    Route::post('{proposal}/preview', 'preview')->whereUuid('proposal')->name('preview');
+                });
             Route::prefix('store-balance/usdt-review')->name('store-balance.usdt-review.')->middleware('admin.store-balance-owner')->group(function (): void {
                 Route::get('/', [AdminUsdtTopUpReviewController::class, 'index'])->name('index');
                 Route::post('previews', [AdminUsdtTopUpReviewController::class, 'preview'])->name('previews.store');

@@ -4,6 +4,7 @@ namespace App\Services\UsdtBalance;
 
 use App\Enums\BalanceOperationMetric;
 use App\Enums\UsdtBalanceEntryKind;
+use App\Exceptions\BalanceAdjustmentRejected;
 use App\Exceptions\InsufficientUsdtBalance;
 use App\Exceptions\UsdtBalanceFrozenException;
 use App\Exceptions\UsdtBalanceProjectionMismatchException;
@@ -15,6 +16,7 @@ use App\Models\UsdtTopUpReviewRequest;
 use App\Models\UsdtTransferRecoveryRequest;
 use App\Services\Operations\BalanceOperationEventRecorder;
 use App\Services\Operations\BalanceOperationRetry;
+use App\Services\StoreBalance\ApprovedBalanceAdjustment;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -73,7 +75,7 @@ final class CustomerUsdtBalanceLedger
             return UsdtBalanceSnapshot::unavailable($account->frozen_reason);
         }
 
-        return UsdtBalanceSnapshot::available((int) $account->balance_micro, $account->frozen_reason);
+        return UsdtBalanceSnapshot::available((int) $account->balance_micro, $account->frozen_reason, (int) $account->version);
     }
 
     /**
@@ -152,6 +154,26 @@ final class CustomerUsdtBalanceLedger
                 || ! hash_equals($request->fingerprint, $source->requestFingerprint)
                 || now()->gte($request->expires_at)) {
                 throw new InvalidArgumentException('USDT adjustment requires its exact approved owner request.');
+            }
+        });
+    }
+
+    public function postApprovedBalanceCorrection(Customer $customer, BalanceAdjustmentRequest $request, ApprovedBalanceAdjustment $approval): UsdtBalanceMutationResult
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new InvalidArgumentException('Balance correction requires its approval transaction.');
+        }
+        $approved = BalanceAdjustmentRequest::query()->whereKey($request->id)->lockForUpdate()->firstOrFail();
+        $approval->assertMatches($approved);
+        if ($approved->state !== 'approved' || $approved->category !== 'set_balance' || $approved->currency !== 'USDT'
+            || (int) $approved->customer_id !== (int) $customer->id) {
+            throw new InvalidArgumentException('USDT balance correction requires its approved owner request.');
+        }
+        $source = new OwnerUsdtBalanceCorrection($approved);
+
+        return $this->apply($customer, $source, 'owner-adjustment:'.$approved->id, function (CustomerUsdtBalanceAccount $account) use ($approved): void {
+            if (! $approved->matchesBalancePosition((int) $account->balance_micro, (int) $account->version)) {
+                throw new BalanceAdjustmentRejected('stale_balance_preview');
             }
         });
     }
@@ -425,6 +447,8 @@ final class CustomerUsdtBalanceLedger
             [$debit, $credit] = match ($source->kind()) {
                 UsdtBalanceEntryKind::FundingCredit => ['usdt_settlement_asset', 'customer_usdt_liability'],
                 UsdtBalanceEntryKind::OwnerAdjustmentCredit => ['owner_attested_adjustment_suspense', 'customer_usdt_liability'],
+                UsdtBalanceEntryKind::OwnerBalanceCorrectionCredit => ['correction_suspense', 'customer_usdt_liability'],
+                UsdtBalanceEntryKind::OwnerBalanceCorrectionDebit => ['customer_usdt_liability', 'correction_suspense'],
                 UsdtBalanceEntryKind::PurchaseDebit => ['customer_usdt_liability', 'usdt_sale'],
                 UsdtBalanceEntryKind::RefundCredit => ['usdt_sale_refund', 'customer_usdt_liability'],
                 UsdtBalanceEntryKind::ReversalDebit => throw new InvalidArgumentException('USDT reversal requires its original accounting event.'),

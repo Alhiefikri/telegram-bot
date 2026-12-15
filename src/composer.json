@@ -15,6 +15,7 @@
     "guzzlehttp/guzzle": "^7.17.4",
     "kornrunner/keccak": "^1.1",
     "laravel/framework": "^13.46.0",
+    "lbuchs/webauthn": "2.2.0",
     "league/commonmark": "^2.10.9"
   },
   "require-dev": {

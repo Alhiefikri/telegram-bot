@@ -4,6 +4,7 @@ namespace App\Services\StoreBalance;
 
 use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceEntryKind;
+use App\Exceptions\BalanceAdjustmentRejected;
 use App\Exceptions\InsufficientStoreBalance;
 use App\Exceptions\StoreBalanceProjectionMismatchException;
 use App\Models\BalanceAdjustmentRequest;
@@ -44,6 +45,13 @@ final class StoreBalanceLedger
                     ->orderByDesc('id')
                     ->limit(1);
             }, 'latest_balance_after')
+            ->selectSub(function ($query): void {
+                $query->from('store_balance_entries')
+                    ->select('id')
+                    ->whereColumn('store_balance_entries.customer_balance_account_id', 'accounts.id')
+                    ->orderByDesc('id')
+                    ->limit(1);
+            }, 'latest_entry_id')
             ->first();
 
         if ($account === null) {
@@ -57,7 +65,7 @@ final class StoreBalanceLedger
         }
 
         return (int) $account->latest_balance_after === (int) $account->balance
-            ? StoreBalanceSnapshot::available((int) $account->balance)
+            ? StoreBalanceSnapshot::available((int) $account->balance, (int) $account->latest_entry_id)
             : StoreBalanceSnapshot::unavailable();
     }
 
@@ -140,13 +148,37 @@ final class StoreBalanceLedger
         }
         $approved = BalanceAdjustmentRequest::query()->whereKey($request->id)->lockForUpdate()->firstOrFail();
         if ($approved->state !== 'approved' || $approved->currency !== 'IDR'
-            || $approved->fingerprint !== $request->fingerprint || in_array($approved->category, ['top_up_recovery', 'refund_recovery', 'reversal'], true)) {
+            || $approved->fingerprint !== $request->fingerprint || in_array($approved->category, ['top_up_recovery', 'refund_recovery', 'reversal', 'set_balance'], true)) {
             throw new InvalidArgumentException('Adjustment request is not approved for a new credit.');
         }
 
         return $this->apply(Customer::findOrFail($approved->customer_id), StoreBalanceEntryKind::AdminAdjustmentCredit,
             $approved->amount, 'balance_adjustment', $approved->id, 'balance-adjustment:'.$approved->id.':v1',
             validateProjectionHistory: false);
+    }
+
+    public function postApprovedBalanceCorrection(Customer $customer, BalanceAdjustmentRequest $request, ApprovedBalanceAdjustment $approval): StoreBalanceMutationResult
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new InvalidArgumentException('Balance correction requires its approval transaction.');
+        }
+        $approved = BalanceAdjustmentRequest::query()->whereKey($request->id)->lockForUpdate()->firstOrFail();
+        $approval->assertMatches($approved);
+        if ($approved->state !== 'approved' || $approved->category !== 'set_balance' || $approved->currency !== 'IDR'
+            || (int) $approved->customer_id !== (int) $customer->id) {
+            throw new InvalidArgumentException('IDR balance correction requires its approved owner request.');
+        }
+
+        return $this->apply(
+            $customer,
+            $approved->decreasesBalance() ? StoreBalanceEntryKind::AdminBalanceCorrectionDebit : StoreBalanceEntryKind::AdminBalanceCorrectionCredit,
+            $approved->amount,
+            'balance_adjustment',
+            $approved->id,
+            'balance-adjustment:'.$approved->id.':v1',
+            validateProjectionHistory: false,
+            balanceTarget: $approved,
+        );
     }
 
     public function creditApprovedRefundAdjustment(BalanceAdjustmentRequest $request, OrderRefund $refund, ApprovedBalanceAdjustment $approval): StoreBalanceMutationResult
@@ -296,6 +328,7 @@ final class StoreBalanceLedger
         bool $requiresPurchaseDebit = false,
         bool $validateProjectionHistory = true,
         ?string $refundOrderId = null,
+        ?BalanceAdjustmentRequest $balanceTarget = null,
     ): StoreBalanceMutationResult {
         $this->assertPositiveAmount($amount);
         $this->assertIdentity('source type', $sourceType, 64);
@@ -303,12 +336,15 @@ final class StoreBalanceLedger
         $this->assertIdentity('idempotency key', $idempotencyKey, 191);
 
         try {
-            return DB::transaction(function () use ($customer, $kind, $amount, $sourceType, $sourceId, $idempotencyKey, $requiresPurchaseDebit, $validateProjectionHistory, $refundOrderId): StoreBalanceMutationResult {
+            return DB::transaction(function () use ($customer, $kind, $amount, $sourceType, $sourceId, $idempotencyKey, $requiresPurchaseDebit, $validateProjectionHistory, $refundOrderId, $balanceTarget): StoreBalanceMutationResult {
                 $account = $this->lockAccount($customer);
                 if ($validateProjectionHistory) {
                     $this->assertProjectionIsConsistent($account, $customer);
                 } else {
-                    $this->assertProjectionCursorIsConsistent($account, $customer);
+                    $cursor = $this->assertProjectionCursorIsConsistent($account, $customer);
+                    if ($balanceTarget !== null && ! $balanceTarget->matchesBalancePosition((int) $account->balance, $cursor)) {
+                        throw new BalanceAdjustmentRejected('stale_balance_preview');
+                    }
                 }
                 $existing = $this->findEntry($account, $kind, $amount, $sourceType, $sourceId, $idempotencyKey);
                 if ($existing !== null) {
@@ -425,13 +461,13 @@ final class StoreBalanceLedger
         return $byIdempotency ?? $bySource;
     }
 
-    private function assertProjectionCursorIsConsistent(CustomerBalanceAccount $account, Customer $customer): void
+    private function assertProjectionCursorIsConsistent(CustomerBalanceAccount $account, Customer $customer): int
     {
-        $latestBalance = StoreBalanceEntry::query()
+        $latest = StoreBalanceEntry::query()
             ->where('customer_balance_account_id', $account->id)
             ->latest('id')
-            ->value('balance_after');
-        $ledgerBalance = $latestBalance === null ? 0 : (int) $latestBalance;
+            ->first(['id', 'balance_after']);
+        $ledgerBalance = (int) ($latest?->balance_after ?? 0);
 
         if ((int) $account->balance !== $ledgerBalance) {
             throw new StoreBalanceProjectionMismatchException(
@@ -440,6 +476,8 @@ final class StoreBalanceLedger
                 ledgerBalance: $ledgerBalance,
             );
         }
+
+        return (int) ($latest?->id ?? 0);
     }
 
     private function assertProjectionIsConsistent(CustomerBalanceAccount $account, Customer $customer): void

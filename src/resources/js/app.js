@@ -8,6 +8,7 @@ import dashboardNavigation from "./admin-dashboard/navigation";
 import modalFocus from "./admin-dashboard/modal-focus";
 import productWorkspace, { workspaceStock } from "./product-workspace.js";
 import productCatalog from "./admin-dashboard/product-catalog.js";
+import "./owner-passkeys.js";
 import "../css/product-workspace.css";
 
 window.Alpine = Alpine;

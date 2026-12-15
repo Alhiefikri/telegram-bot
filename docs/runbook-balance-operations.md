@@ -6,7 +6,7 @@ Roles used below: **Owner** (all operational controls, Admin Dashboard + per-act
 
 ## 1. Pause scopes
 
-Pause state is one row per scope in `customer_usdt_funding_pauses` (presence = paused), owned by `CustomerUsdtFundingPolicyManager` and audited (`customer_usdt.funding_pause.created` / `.deleted`). The sanctioned write path is the Admin Dashboard → **Stats** tab → *Kebijakan Top-up USDT* card (`admin.store-balance.usdt-pauses.store` / `.destroy`, Owner only).
+Pause state is one row per scope in `customer_usdt_funding_pauses` (presence = paused), owned by `CustomerUsdtFundingPolicyManager` and audited (`customer_usdt.funding_pause.created` / `.deleted`). In the Owner Dashboard, open **Pengaturan toko → Saldo & top-up → Top-up saldo USDT → Jeda layanan saat ada masalah**.
 
 | Scope | Blocks | Never blocks |
 | --- | --- | --- |
@@ -101,6 +101,28 @@ php artisan usdt-balance:unfreeze --customer=<id> --reason="drift repaired" --ac
 ```
 
 The command locks the account row and re-inspects it: a remaining drift (`status=drift_remains`) or any receiver reorg marker/evidence or incident (`status=reorg_hold`) keeps the freeze. Only recognized `reconciliation_drift:<issue>` reasons are eligible; every other reason stays held (`status=unsupported_freeze`). Dry-run applies the same checks. A successful unfreeze clears only `frozen_reason` and writes audit action `usdt_balance.account_unfrozen`; projection balances, entries and receipts are never written.
+
+### 4.5 Mistaken manual USDT credit
+
+In **Kelola saldo**, find the Customer by Telegram ID and select **Reversal penuh** next to the original manual credit. Enter the reason, check the original credit and exact amount in the preview, then confirm with the Owner password. A reversal posts one debit linked to that credit. It does not delete history, cancel a funding invoice or return money to Binance or a blockchain address.
+
+If the Customer has already spent enough that the full amount is unavailable, no partial debit is posted. Review the purchases and balance before any further action. When using the global **Belanja USDT** pause to contain a mistaken credit, leave the pause in place until the linked reversal and resulting balance are verified.
+
+For delegated work, open **Kelola saldo → Usulan saldo dari agen**. Issue a short-lived token and pass it through the agent's secret store, not chat or a URL. A token submits proposals only; it does not grant a dashboard session, customer lookup, or permission to post. Revoke it when the agent no longer needs access. The Owner opens each proposal and confirms the exact transaction with the Owner password.
+
+Agents submit `POST /api/agent/v1/balance-proposals` with `Authorization: Bearer <token>` and a UUID `Idempotency-Key`. Send `operation`, `telegram_id`, `currency` and `reason` as strings. For `credit`, also send an exact decimal string `amount` (integer for IDR). For `reversal`, send `source_id`, the **Referensi kredit asal** UUID from the Owner's adjustment history, not the numeric ledger entry. An identical retry returns the original proposal ID; reuse of the key for a different payload returns a conflict. A proposal ID confirms receipt of a proposal, not a balance change.
+
+### 4.6 Customer balance corrections and Owner passkeys
+
+Use **Kelola saldo** to enter a target balance for one currency. Before confirming, check the Customer, currency, existing balance, target, debit or credit, and reason. The correction records the difference in the ledger; it does not replace the existing balance history. If another transaction changes the balance after preview, review a new preview instead of confirming a stale one. Reverse a specific mistaken credit from its history when possible; a general correction does not mark that original credit as reversed.
+
+Confirming a target-balance correction requires a registered Owner passkey. The Owner password still works for reversing a specific credit or adding credit; it cannot authorize a target-balance correction. A passkey approves that preview only; it does not replace the admin login or grant agents approval permissions. Open **Kelola saldo → Kelola passkey Owner** on the canonical HTTPS store domain:
+
+1. On a computer with the Bitwarden extension unlocked, name the first passkey **Bitwarden** and select Bitwarden when the browser asks where to save it.
+2. Open the same dashboard domain in Chrome on the phone. Name the second passkey **Google Password Manager** and select Google Password Manager in the credential picker. If prompted by Bitwarden, choose the browser or device option instead.
+3. Verify each passkey separately. Either one can approve a correction; both are not required. If a device is missing, revoke its passkey from the dashboard. The Owner password lets you register a replacement, but does not bypass the correction requirement.
+
+Provider names are labels. The browser controls where each private key is stored; register two credentials instead of importing or syncing the same credential into both providers.
 
 ## 5. Scheduled cadence (owner: this ticket)
 

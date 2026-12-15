@@ -12,7 +12,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
-/** Short-lived authority minted only from a successful request-bound KDF lease. */
+/** Short-lived authority minted only from a successful request-bound verification lease. */
 final readonly class ApprovedBalanceAdjustment
 {
     private function __construct(

@@ -17,7 +17,20 @@ final class BalanceAdjustmentRequest extends Model
 
     protected function casts(): array
     {
-        return ['amount' => 'integer', 'version' => 'integer', 'expires_at' => 'immutable_datetime', 'resolved_at' => 'immutable_datetime'];
+        return [
+            'amount' => 'integer', 'balance_before' => 'integer', 'target_balance' => 'integer', 'balance_cursor' => 'integer',
+            'version' => 'integer', 'expires_at' => 'immutable_datetime', 'resolved_at' => 'immutable_datetime',
+        ];
+    }
+
+    public function matchesBalancePosition(int $balance, int $cursor): bool
+    {
+        return $this->balance_before === $balance && $this->balance_cursor === $cursor;
+    }
+
+    public function decreasesBalance(): bool
+    {
+        return $this->target_balance < $this->balance_before;
     }
 
     public function ledgerEntry()

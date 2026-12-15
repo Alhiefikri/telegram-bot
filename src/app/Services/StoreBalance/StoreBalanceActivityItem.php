@@ -14,6 +14,8 @@ final class StoreBalanceActivityItem
 
     public const KIND_ADJUSTMENT_REVERSAL = 'adjustment_reversal';
 
+    public const KIND_BALANCE_CORRECTION = 'balance_correction';
+
     public const KIND_TOP_UP = 'top_up';
 
     public const KIND_COMPENSATION = 'compensation';

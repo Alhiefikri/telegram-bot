@@ -7,11 +7,12 @@ final class StoreBalanceSnapshot
     private function __construct(
         private readonly bool $available,
         private readonly int $balance,
+        public readonly int $cursor,
     ) {}
 
-    public static function available(int $balance): self
+    public static function available(int $balance, int $cursor = 0): self
     {
-        return new self(true, max(0, $balance));
+        return new self(true, max(0, $balance), $cursor);
     }
 
     /**
@@ -20,7 +21,7 @@ final class StoreBalanceSnapshot
      */
     public static function unavailable(): self
     {
-        return new self(false, 0);
+        return new self(false, 0, 0);
     }
 
     public function isAvailable(): bool

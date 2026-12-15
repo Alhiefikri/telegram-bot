@@ -515,6 +515,7 @@ final class StoreBalanceActivityService
     ): StoreBalanceActivityItem {
         $kind = match ($entry->kind) {
             StoreBalanceEntryKind::AdminAdjustmentCredit => StoreBalanceActivityItem::KIND_ADJUSTMENT,
+            StoreBalanceEntryKind::AdminBalanceCorrectionCredit, StoreBalanceEntryKind::AdminBalanceCorrectionDebit => StoreBalanceActivityItem::KIND_BALANCE_CORRECTION,
             StoreBalanceEntryKind::AdminAdjustmentReversal => StoreBalanceActivityItem::KIND_ADJUSTMENT_REVERSAL,
             StoreBalanceEntryKind::TopUpCredit => StoreBalanceActivityItem::KIND_TOP_UP,
             StoreBalanceEntryKind::OwnerCompensationCredit => StoreBalanceActivityItem::KIND_COMPENSATION,
@@ -523,6 +524,8 @@ final class StoreBalanceActivityService
         };
         $state = match ($entry->kind) {
             StoreBalanceEntryKind::AdminAdjustmentCredit => StoreBalanceActivityItem::STATE_CREDITED,
+            StoreBalanceEntryKind::AdminBalanceCorrectionCredit => StoreBalanceActivityItem::STATE_CREDITED,
+            StoreBalanceEntryKind::AdminBalanceCorrectionDebit => StoreBalanceActivityItem::STATE_DEBITED,
             StoreBalanceEntryKind::AdminAdjustmentReversal => StoreBalanceActivityItem::STATE_DEBITED,
             StoreBalanceEntryKind::TopUpCredit => StoreBalanceActivityItem::STATE_CREDITED,
             StoreBalanceEntryKind::OwnerCompensationCredit => StoreBalanceActivityItem::STATE_COMPENSATED,

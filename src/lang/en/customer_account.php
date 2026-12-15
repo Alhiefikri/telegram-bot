@@ -74,7 +74,14 @@ return [
         'newer' => 'Newer activity',
         'older' => 'Older activity',
         'amount' => 'Amount :amount',
-        'kinds' => ['top_up' => 'Top-up', 'compensation' => 'Compensation', 'adjustment' => 'Adjustment', 'adjustment_reversal' => 'Adjustment reversal', 'purchase' => 'Purchase', 'refund' => 'Refund', 'funding_credit' => 'Funds received', 'owner_adjustment_credit' => 'Owner balance adjustment', 'purchase_debit' => 'Purchase', 'refund_credit' => 'Refund', 'reversal_debit' => 'Reversal', 'unknown' => 'Balance activity'],
+        'kinds' => [
+            'top_up' => 'Top-up', 'compensation' => 'Compensation', 'adjustment' => 'Adjustment',
+            'adjustment_reversal' => 'Adjustment reversal', 'balance_correction' => 'Balance correction',
+            'purchase' => 'Purchase', 'refund' => 'Refund', 'funding_credit' => 'Funds received',
+            'owner_adjustment_credit' => 'Owner balance adjustment', 'owner_balance_correction_credit' => 'Balance correction',
+            'owner_balance_correction_debit' => 'Balance correction', 'purchase_debit' => 'Purchase',
+            'refund_credit' => 'Refund', 'reversal_debit' => 'Reversal', 'unknown' => 'Balance activity',
+        ],
         'states' => ['credited' => 'Credited', 'recovered' => 'Recovered', 'compensated' => 'Compensated', 'pending' => 'Pending', 'uncertain' => 'Needs review', 'expired' => 'Expired', 'review' => 'Under review', 'failed' => 'Failed', 'debited' => 'Debited', 'refunded' => 'Refunded', 'reversed' => 'Reversed', 'unknown' => 'Unknown status'],
     ],
     'claim_page' => [

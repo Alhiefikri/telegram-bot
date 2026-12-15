@@ -4,12 +4,15 @@ namespace App\Services\StoreBalance;
 
 use App\Enums\ExternalMoneyReceiptTargetType;
 use App\Enums\StoreBalanceEntryKind;
+use App\Enums\UsdtBalanceEntryKind;
 use App\Enums\UserRole;
 use App\Exceptions\BalanceAdjustmentRejected;
 use App\Exceptions\InsufficientStoreBalance;
+use App\Exceptions\InsufficientUsdtBalance;
 use App\Models\BalanceAdjustmentRequest;
 use App\Models\Customer;
 use App\Models\CustomerBalanceAccount;
+use App\Models\CustomerUsdtBalanceAccount;
 use App\Models\CustomerUsdtBalanceEntry;
 use App\Models\OrderRefund;
 use App\Models\StoreBalanceEntry;
@@ -22,6 +25,7 @@ use App\Services\MoneyReceipts\MoneyReceiptTarget;
 use App\Services\MoneyReceipts\VerifiedMoneyReceipt;
 use App\Services\Telegram\TelegramLocale;
 use App\Services\Telegram\TelegramOutboundEffectService;
+use App\Services\UsdtBalance\ApprovedUsdtReversal;
 use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
 use App\Services\UsdtBalance\OwnerUsdtAdjustment;
 use App\Services\UsdtBalance\UsdtBalanceMutationResult;
@@ -130,12 +134,69 @@ final class BalanceAdjustmentService
         return $this->persistPreview($actor, $attributes);
     }
 
+    public function requestBalanceTarget(User $actor, mixed $telegramId, mixed $target, string $reason, string $currency): BalanceAdjustmentRequest
+    {
+        $actor = $this->owner($actor);
+        if (! in_array($currency, ['IDR', 'USDT'], true)) {
+            throw new BalanceAdjustmentRejected('invalid_currency');
+        }
+        $target = $this->exactTarget($target, $currency);
+        $reason = trim($reason);
+        if ($reason === '' || mb_strlen($reason) > 500 || preg_match('/[\x00-\x1F\x7F]/u', $reason)) {
+            throw new BalanceAdjustmentRejected('invalid_target_or_reason');
+        }
+        $customer = $this->registeredCustomer($telegramId);
+        if ($customer === null) {
+            throw new BalanceAdjustmentRejected('customer_not_registered');
+        }
+
+        if ($currency === 'USDT') {
+            $snapshot = $this->usdtLedger->snapshot($customer);
+            if (! $snapshot->isAvailable() || $snapshot->isFrozen()) {
+                throw new BalanceAdjustmentRejected('balance_target_unavailable');
+            }
+            $before = $snapshot->balanceMicro();
+        } else {
+            $snapshot = $this->ledger->snapshot($customer);
+            if (! $snapshot->isAvailable()) {
+                throw new BalanceAdjustmentRejected('balance_target_unavailable');
+            }
+            $before = $snapshot->balance();
+        }
+        if ($before === $target) {
+            throw new BalanceAdjustmentRejected('balance_target_unchanged');
+        }
+
+        $attributes = [
+            'id' => (string) Str::uuid(), 'customer_id' => $customer->id, 'telegram_id' => (string) $customer->telegram_id,
+            'username' => $customer->username, 'owner_user_id' => $actor->id,
+            'session_binding' => $this->sessionBinding(), 'credential_binding' => hash('sha256', $actor->password),
+            'mode' => 'single_owner', 'currency' => $currency, 'amount' => abs($target - $before), 'reason' => $reason,
+            'category' => 'set_balance', 'source_id' => null, 'receipt_fingerprint' => null,
+            'balance_before' => $before, 'target_balance' => $target, 'balance_cursor' => $snapshot->cursor,
+            'version' => 1, 'state' => 'pending', 'expires_at' => now()->addMinutes(5),
+        ];
+        $attributes['fingerprint'] = hash('sha256', json_encode($attributes, JSON_THROW_ON_ERROR));
+
+        return $this->persistPreview($actor, $attributes);
+    }
+
+    public function passkeyPreview(User $actor, string $id, string $fingerprint, int $version): BalanceAdjustmentRequest
+    {
+        $preview = $this->boundRequest($this->owner($actor), $id, $fingerprint, $version);
+        if ($preview->state !== 'pending' || now()->gte($preview->expires_at)) {
+            throw new BalanceAdjustmentRejected('preview_unavailable');
+        }
+
+        return $preview;
+    }
+
     /**
      * Canonical full reversal request for one applied adjustment. The original
      * entry, customer, currency and exact amount are verified server-side; the
      * Owner never supplies the reversed amount.
      */
-    public function requestReversal(User $actor, mixed $telegramId, string $originalRequestId): BalanceAdjustmentRequest
+    public function requestReversal(User $actor, mixed $telegramId, string $originalRequestId, ?string $reason = null): BalanceAdjustmentRequest
     {
         $actor = $this->owner($actor);
         $customer = $this->registeredCustomer($telegramId);
@@ -149,19 +210,25 @@ final class BalanceAdjustmentService
         if ($original === null || (int) $original->customer_id !== (int) $customer->id || ! self::isReversibleOriginal($original)) {
             throw new BalanceAdjustmentRejected('invalid_original_adjustment');
         }
-        if (StoreBalanceEntry::query()->where('source_type', 'balance_adjustment')->where('source_id', $original->id)
-            ->where('kind', StoreBalanceEntryKind::AdminAdjustmentReversal)->exists()) {
+        if ($this->hasPostedReversal($original)) {
             throw new BalanceAdjustmentRejected('original_already_reversed');
         }
         if ($this->openReversalSourceIds([$original->id]) !== []) {
             throw new BalanceAdjustmentRejected('reversal_already_open');
         }
+        if ($original->currency === 'USDT' && $reason === null) {
+            throw new BalanceAdjustmentRejected('invalid_reversal_reason');
+        }
+        $reason = $reason === null ? mb_substr('Reversal penuh: '.$original->reason, 0, 500) : trim($reason);
+        if ($reason === '' || mb_strlen($reason) > 500 || preg_match('/[\x00-\x1F\x7F]/u', $reason)) {
+            throw new BalanceAdjustmentRejected('invalid_reversal_reason');
+        }
         $attributes = [
             'id' => (string) Str::uuid(), 'customer_id' => $customer->id, 'telegram_id' => (string) $customer->telegram_id,
             'username' => $customer->username, 'owner_user_id' => $actor->id,
             'session_binding' => $this->sessionBinding(), 'credential_binding' => hash('sha256', $actor->password),
-            'mode' => 'single_owner', 'currency' => 'IDR', 'amount' => $original->amount,
-            'reason' => mb_substr('Reversal penuh: '.$original->reason, 0, 500),
+            'mode' => 'single_owner', 'currency' => $original->currency, 'amount' => $original->amount,
+            'reason' => $reason,
             'category' => 'reversal', 'source_id' => $original->id, 'receipt_fingerprint' => null,
             'version' => 1, 'state' => 'pending', 'expires_at' => now()->addMinutes(5),
         ];
@@ -170,15 +237,19 @@ final class BalanceAdjustmentService
         return $this->persistPreview($actor, $attributes);
     }
 
-    public function confirm(User $actor, string $id, string $fingerprint, int $version, string $password,
+    public function confirm(User $actor, string $id, string $fingerprint, int $version, #[\SensitiveParameter] string|array $password,
         ?VerifiedMoneyReceipt $receipt = null): StoreBalanceMutationResult|UsdtBalanceMutationResult
     {
         $actor = $this->owner($actor);
         $identity = $this->boundRequest($actor, $id, $fingerprint, $version);
+        if ($identity->category === 'set_balance' && is_string($password)) {
+            throw new BalanceAdjustmentRejected('passkey_required');
+        }
         $approval = $this->passwords->verify($actor, $password, $identity);
         $token = $approval->token;
+        $confirmationMethod = is_array($password) ? 'passkey' : 'password';
         try {
-            $result = DB::transaction(function () use ($actor, $identity, $fingerprint, $version, $token, $receipt, $approval): StoreBalanceMutationResult|UsdtBalanceMutationResult|BalanceAdjustmentRejected {
+            $result = DB::transaction(function () use ($actor, $identity, $fingerprint, $version, $token, $receipt, $approval, $confirmationMethod): StoreBalanceMutationResult|UsdtBalanceMutationResult|BalanceAdjustmentRejected {
                 // Recheck persisted authority and password rotation under a shared lock.
                 $freshActor = User::query()->whereKey($actor->id)->sharedLock()->firstOrFail();
                 $this->owner($freshActor);
@@ -237,17 +308,31 @@ final class BalanceAdjustmentService
                     $mutation = $this->refunds->apply($customer, $preview, $approval);
                 } elseif ($preview->category === 'reversal') {
                     $reversalOriginal = BalanceAdjustmentRequest::query()->whereKey($preview->source_id)->lockForUpdate()->first();
-                    if ($reversalOriginal === null || ! self::isReversibleOriginal($reversalOriginal)) {
+                    if ($reversalOriginal === null || $reversalOriginal->currency !== $preview->currency
+                        || (int) $reversalOriginal->customer_id !== (int) $customer->id
+                        || $reversalOriginal->amount !== $preview->amount || ! self::isReversibleOriginal($reversalOriginal)) {
                         throw new BalanceAdjustmentRejected('invalid_original_adjustment');
                     }
+                    if ($preview->currency === 'USDT' && $this->hasPostedReversal($reversalOriginal)) {
+                        throw new BalanceAdjustmentRejected('original_already_reversed');
+                    }
                     try {
-                        $mutation = $this->ledger->reverseApprovedAdjustment($preview, $reversalOriginal, $approval);
-                    } catch (InsufficientStoreBalance) {
+                        $mutation = $preview->currency === 'USDT'
+                            ? $this->usdtLedger->reverseApprovedEntry($customer, new ApprovedUsdtReversal(
+                                (int) $customer->id, UsdtMicroAmount::fromUnits($preview->amount),
+                                (int) $reversalOriginal->usdt_ledger_entry_id, $preview->id,
+                            ), 'balance-adjustment-reversal:'.$preview->id)
+                            : $this->ledger->reverseApprovedAdjustment($preview, $reversalOriginal, $approval);
+                    } catch (InsufficientStoreBalance|InsufficientUsdtBalance) {
                         throw new BalanceAdjustmentRejected('reversal_insufficient_funds');
                     }
                     if (! $mutation->applied) {
                         throw new BalanceAdjustmentRejected('original_already_reversed');
                     }
+                } elseif ($preview->category === 'set_balance') {
+                    $mutation = $preview->currency === 'USDT'
+                        ? $this->usdtLedger->postApprovedBalanceCorrection($customer, $preview, $approval)
+                        : $this->ledger->postApprovedBalanceCorrection($customer, $preview, $approval);
                 } elseif ($preview->currency === 'USDT') {
                     $mutation = $this->usdtLedger->creditOwnerAdjustment($customer, new OwnerUsdtAdjustment(
                         (int) $customer->id, UsdtMicroAmount::fromUnits($preview->amount), $preview->id, $preview->fingerprint, $approval,
@@ -261,34 +346,47 @@ final class BalanceAdjustmentService
                     'resolved_at' => now(),
                 ])->save();
                 if ($preview->currency === 'IDR') {
+                    $isDebit = $preview->category === 'reversal' || ($preview->category === 'set_balance' && $preview->decreasesBalance());
+                    $counterpart = match ($preview->category) {
+                        'reversal' => $this->reversalCounterpartAccount($reversalOriginal),
+                        'funded_transfer' => 'verified_settlement_asset',
+                        'promotional_grant' => 'promotional_expense',
+                        'refund_recovery' => 'sale_refund',
+                        'correction', 'set_balance' => 'correction_suspense',
+                        default => 'owner_attested_adjustment_suspense',
+                    };
                     DB::table('balance_adjustment_accounting_events')->insert([
                         'request_id' => $preview->id, 'ledger_entry_id' => $mutation->entryId, 'currency' => 'IDR', 'amount' => $preview->amount,
-                        'debit_account' => $preview->category === 'reversal'
-                            ? 'customer_idr_liability'
-                            : match ($preview->category) {
-                                'funded_transfer' => 'verified_settlement_asset', 'promotional_grant' => 'promotional_expense',
-                                'refund_recovery' => 'sale_refund', 'correction' => 'correction_suspense', default => 'owner_attested_adjustment_suspense',
-                            },
-                        'credit_account' => $preview->category === 'reversal'
-                            ? $this->reversalCounterpartAccount($reversalOriginal)
-                            : 'customer_idr_liability',
+                        'debit_account' => $isDebit ? 'customer_idr_liability' : $counterpart,
+                        'credit_account' => $isDebit ? $counterpart : 'customer_idr_liability',
                         'source_fingerprint' => $preview->fingerprint, 'created_at' => now(),
                     ]);
                 }
-                $this->audit->logWithResolvedContext('balance.adjustment.applied', $preview, new: $this->auditValues($preview), user: $freshActor);
-                $displayAmount = $preview->currency === 'USDT'
-                    ? UsdtMicroAmount::formatUnits($preview->amount).' USDT'
-                    : 'Rp '.number_format($preview->amount, 0, ',', '.');
+                $this->audit->logWithResolvedContext('balance.adjustment.applied', $preview,
+                    new: $this->auditValues($preview) + ['confirmation_method' => $confirmationMethod], user: $freshActor);
+                $displayAmount = self::displayAmount($preview->currency, $preview->amount);
                 if ($preview->category === 'reversal') {
-                    $this->outbound->recordBalanceAdjustmentNotice($preview->id, 'customer', $this->locale->translate($customer, 'balance.adjustment.reversal', ['amount' => $displayAmount]), $customer);
+                    $key = $preview->currency === 'USDT' ? 'balance.adjustment.usdt_reversal' : 'balance.adjustment.reversal';
+                    $this->outbound->recordBalanceAdjustmentNotice($preview->id, 'customer', $this->locale->translate($customer, $key, ['amount' => $displayAmount]), $customer);
+                } elseif ($preview->category === 'set_balance') {
+                    $change = ($preview->decreasesBalance() ? '−' : '+').$displayAmount;
+                    $balance = self::displayAmount($preview->currency, $preview->target_balance);
+                    $text = $this->locale->translate($customer, 'balance.adjustment.set_balance', ['change' => $change, 'balance' => $balance]);
+                    $this->outbound->recordBalanceAdjustmentNotice($preview->id, 'customer', $text, $customer);
                 } elseif ($preview->category !== 'top_up_recovery') {
                     $key = $preview->currency === 'USDT' ? 'balance.adjustment.usdt_credit' : 'balance.adjustment.credit';
                     $this->outbound->recordBalanceAdjustmentNotice($preview->id, 'customer', $this->locale->translate($customer, $key, ['amount' => $displayAmount]), $customer);
                 }
                 $this->outbound->recordBalanceAdjustmentNotice($preview->id, 'owner', implode("\n", [
-                    $preview->category === 'reversal' ? 'Reversal saldo berhasil diterapkan.' : 'Penambahan saldo berhasil diterapkan.',
+                    match ($preview->category) {
+                        'reversal' => 'Reversal saldo berhasil diterapkan.',
+                        'set_balance' => 'Koreksi saldo berhasil diterapkan.',
+                        default => 'Penambahan saldo berhasil diterapkan.',
+                    },
                     'Pelanggan: '.(trim((string) $customer->first_name) ?: 'Tanpa nama').' (Telegram ID: '.$preview->telegram_id.')',
-                    'Jumlah: '.$displayAmount,
+                    $preview->category === 'set_balance'
+                        ? 'Perubahan: '.$change.'; saldo akhir: '.$balance
+                        : 'Jumlah: '.$displayAmount,
                     'Alasan: '.$preview->reason,
                 ]));
 
@@ -304,7 +402,7 @@ final class BalanceAdjustmentService
                 $reversal = BalanceAdjustmentRequest::query()->find($identity->id);
                 if ($reversal !== null) {
                     $this->audit->logWithResolvedContext('balance.adjustment.reversal_review', $reversal,
-                        new: ['reason' => $error->reason, 'amount' => $reversal->amount], user: $actor);
+                        new: ['reason' => $error->reason, 'currency' => $reversal->currency, 'amount' => $reversal->amount], user: $actor);
                 }
             }
 
@@ -407,8 +505,26 @@ final class BalanceAdjustmentService
      */
     public static function isReversibleOriginal(BalanceAdjustmentRequest $original): bool
     {
+        if ($original->state !== 'applied') {
+            return false;
+        }
+        if ($original->currency === 'USDT') {
+            if ($original->category !== 'owner_attested' || $original->usdt_ledger_entry_id === null) {
+                return false;
+            }
+
+            return CustomerUsdtBalanceEntry::query()
+                ->whereKey($original->usdt_ledger_entry_id)
+                ->where('kind', UsdtBalanceEntryKind::OwnerAdjustmentCredit)
+                ->where('amount_micro', $original->amount)
+                ->where('source_type', 'balance_adjustment')
+                ->where('source_id', $original->id)
+                ->whereIn('customer_usdt_balance_account_id', CustomerUsdtBalanceAccount::query()->select('id')->where('customer_id', $original->customer_id))
+                ->exists();
+        }
+
         $expectedKind = StoreBalanceEntryKind::forAdjustmentCategory($original->category);
-        if ($original->state !== 'applied' || $original->currency !== 'IDR' || $original->ledger_entry_id === null || $expectedKind === null) {
+        if ($original->currency !== 'IDR' || $original->ledger_entry_id === null || $expectedKind === null) {
             return false;
         }
         $entry = StoreBalanceEntry::query()->whereKey($original->ledger_entry_id)->first();
@@ -416,6 +532,14 @@ final class BalanceAdjustmentService
 
         return $entry !== null && $entry->kind === $expectedKind && (int) $entry->amount === (int) $original->amount
             && $accountId !== null && (int) $entry->customer_balance_account_id === (int) $accountId;
+    }
+
+    private function hasPostedReversal(BalanceAdjustmentRequest $original): bool
+    {
+        return $original->currency === 'USDT'
+            ? CustomerUsdtBalanceEntry::query()->where('original_entry_id', $original->usdt_ledger_entry_id)->where('kind', UsdtBalanceEntryKind::ReversalDebit)->exists()
+            : StoreBalanceEntry::query()->where('source_type', 'balance_adjustment')->where('source_id', $original->id)
+                ->where('kind', StoreBalanceEntryKind::AdminAdjustmentReversal)->exists();
     }
 
     /**
@@ -458,6 +582,32 @@ final class BalanceAdjustmentService
             ?? 'owner_attested_adjustment_suspense';
     }
 
+    public static function displayAmount(string $currency, int $amount): string
+    {
+        return $currency === 'USDT'
+            ? UsdtMicroAmount::formatUnits($amount).' USDT'
+            : 'Rp '.preg_replace('/\B(?=(?:\d{3})+(?!\d))/', '.', (string) $amount);
+    }
+
+    private function exactTarget(mixed $target, string $currency): int
+    {
+        if (! is_string($target)) {
+            throw new BalanceAdjustmentRejected('invalid_target_or_reason');
+        }
+        try {
+            if ($currency === 'IDR') {
+                return $target === '0' ? 0 : $this->exactAmount($target);
+            }
+            if (preg_match('/\A(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,6})?\z/', $target) === 1) {
+                return preg_match('/\A0(?:\.0+)?\z/', $target) === 1 ? 0 : UsdtMicroAmount::fromDecimalString($target)->units();
+            }
+        } catch (BalanceAdjustmentRejected|InvalidArgumentException) {
+            throw new BalanceAdjustmentRejected('invalid_target_or_reason');
+        }
+
+        throw new BalanceAdjustmentRejected('invalid_target_or_reason');
+    }
+
     private function exactAmount(mixed $amount): int
     {
         if ((! is_int($amount) && ! is_string($amount)) || preg_match('/^[1-9][0-9]{0,18}$/D', (string) $amount) !== 1
@@ -482,6 +632,10 @@ final class BalanceAdjustmentService
 
     private function auditValues(BalanceAdjustmentRequest $preview): array
     {
-        return $preview->only(['customer_id', 'owner_user_id', 'currency', 'amount', 'reason', 'category', 'source_id', 'fingerprint', 'state', 'ledger_entry_id', 'usdt_ledger_entry_id']);
+        return $preview->only(['customer_id', 'owner_user_id', 'currency', 'amount', 'reason', 'category', 'source_id', 'fingerprint', 'state', 'ledger_entry_id', 'usdt_ledger_entry_id'])
+            + ($preview->category === 'set_balance'
+                ? ['balance_before' => $preview->balance_before, 'target_balance' => $preview->target_balance, 'balance_cursor' => $preview->balance_cursor,
+                    'delta' => $preview->target_balance - $preview->balance_before]
+                : []);
     }
 }
