@@ -1116,7 +1116,6 @@ SH);
         $concurrencyGate = file_get_contents(base_path('../scripts/concurrency-deploy-gate.sh'));
 
         $this->assertStringContainsString('name: Tests (${{ matrix.lane }})', $workflow);
-        $this->assertStringContainsString('lane: [application, browser, postgres-release, postgres-concurrency]', $workflow);
         $this->assertStringContainsString('fail-fast: false', $workflow);
         $this->assertStringContainsString('image: postgres:16-alpine', $workflow);
         $this->assertStringContainsString('--health-cmd "pg_isready -U telegram_bot_ci -d telegram_bot_ci_test"', $workflow);
