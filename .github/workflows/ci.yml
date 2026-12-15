@@ -52,7 +52,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [application, browser, postgres-release, postgres-concurrency]
+        lane: [application-1, application-2, application-3, application-4, browser, postgres-release, postgres-concurrency]
+        include:
+          - lane: application-1
+            shard: 1
+          - lane: application-2
+            shard: 2
+          - lane: application-3
+            shard: 3
+          - lane: application-4
+            shard: 4
     services:
       postgres:
         image: postgres:16-alpine
@@ -141,14 +150,14 @@ jobs:
           composer install --no-interaction --prefer-dist --no-progress
 
       - name: Check PHP code style with Pint
-        if: matrix.lane == 'application'
+        if: matrix.lane == 'application-1'
         run: ./vendor/bin/pint --test
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Run JavaScript unit tests
-        if: matrix.lane == 'application'
+        if: matrix.lane == 'application-1'
         run: npm run test:js
 
       - name: Build and verify admin assets
@@ -162,12 +171,19 @@ jobs:
           php artisan key:generate --ansi
           mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views bootstrap/cache
 
-      - name: Run parallel SQLite PHPUnit suite
-        if: matrix.lane == 'application'
-        run: composer test -- --parallel --log-junit junit.xml
+      - name: Run parallel SQLite PHPUnit shard
+        if: startsWith(matrix.lane, 'application-')
+        env:
+          PHPUNIT_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          config="$PWD/phpunit-ci-shard.xml"
+          trap 'rm -f "$config"' EXIT
+          php ../scripts/phpunit-shard-config.php "$config" "$PHPUNIT_SHARD" 4
+          composer test -- --parallel --configuration="$config" --log-junit junit.xml
 
       - name: Exercise production release and rollback paths
-        if: matrix.lane == 'application'
+        if: matrix.lane == 'application-1'
         working-directory: .
         run: |
           ./scripts/test-deploy-production-release.sh

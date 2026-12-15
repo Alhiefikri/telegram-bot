@@ -346,7 +346,7 @@ final class AdminBalanceAdjustmentDashboardTest extends NonTransactionalDatabase
         $this->actingAs($owner)->get(route('admin.store-balance.adjustments.index', ['telegram_id' => '901550', 'preview' => $preview->id]))
             ->assertOk()
             ->assertSee('Saldo USDT tidak dapat ditampilkan')
-            ->assertSee('Penambahan saldo USDT dinonaktifkan')
+            ->assertSee('Penambahan saldo dan koreksi USDT dinonaktifkan')
             ->assertSee('Saldo Rupiah saat ini')
             ->assertSee('Konfirmasi ditahan')
             ->assertDontSee('Konfirmasi penambahan')
