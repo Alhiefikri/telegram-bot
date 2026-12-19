@@ -520,7 +520,7 @@ final class StoreBalanceActivityService
             StoreBalanceEntryKind::TopUpCredit => StoreBalanceActivityItem::KIND_TOP_UP,
             StoreBalanceEntryKind::OwnerCompensationCredit => StoreBalanceActivityItem::KIND_COMPENSATION,
             StoreBalanceEntryKind::PurchaseDebit => StoreBalanceActivityItem::KIND_PURCHASE,
-            StoreBalanceEntryKind::RefundCredit => StoreBalanceActivityItem::KIND_REFUND,
+            StoreBalanceEntryKind::RefundCredit, StoreBalanceEntryKind::LatePaymentCredit => StoreBalanceActivityItem::KIND_REFUND,
         };
         $state = match ($entry->kind) {
             StoreBalanceEntryKind::AdminAdjustmentCredit => StoreBalanceActivityItem::STATE_CREDITED,
@@ -530,7 +530,7 @@ final class StoreBalanceActivityService
             StoreBalanceEntryKind::TopUpCredit => StoreBalanceActivityItem::STATE_CREDITED,
             StoreBalanceEntryKind::OwnerCompensationCredit => StoreBalanceActivityItem::STATE_COMPENSATED,
             StoreBalanceEntryKind::PurchaseDebit => StoreBalanceActivityItem::STATE_DEBITED,
-            StoreBalanceEntryKind::RefundCredit => StoreBalanceActivityItem::STATE_REFUNDED,
+            StoreBalanceEntryKind::RefundCredit, StoreBalanceEntryKind::LatePaymentCredit => StoreBalanceActivityItem::STATE_REFUNDED,
         };
         $amount = (int) $entry->amount;
         $order = $this->orderIdForEntry($entry) !== null

@@ -17,6 +17,7 @@ use App\Models\StoreBalanceTopUp;
 use App\Models\StoreBalanceTopUpEvent;
 use App\Models\TelegramNavigationRoot;
 use App\Models\User;
+use App\Services\Sakurupiah\SakurupiahCallback;
 use App\Services\Sakurupiah\SakurupiahCallbackProcessor;
 use App\Services\Sakurupiah\SakurupiahCreateInvoice;
 use App\Services\Sakurupiah\SakurupiahCreatePreRequestException;
@@ -31,6 +32,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -290,6 +292,42 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $this->assertDatabaseCount('store_balance_entries', 0);
     }
 
+    public function test_qrismu_paid_webhook_verifies_provider_and_credits_only_the_original_amount_once(): void
+    {
+        $topUp = $this->topUp();
+        $topUp->update([
+            'status' => StoreBalanceTopUpStatus::Payable,
+            'sakurupiah_channel' => 'QRISMU',
+            'provider_reference' => 'trx-'.$topUp->id,
+            'provider_total_payment' => 5290,
+            'provider_fee' => 290,
+            'provider_expires_at' => now()->addHours(12),
+        ]);
+        Http::fake([
+            '*/status-transaction.php' => Http::response(['status' => '200', 'data' => [['status' => 'berhasil']]]),
+            '*/transaction.php' => Http::response(['status' => '200', 'data' => [[
+                'trx_id' => $topUp->provider_reference,
+                'merchant_ref' => $topUp->merchant_ref,
+                'payment_kode' => 'QRISMU',
+                'amount' => '5290',
+                'status' => 'berhasil',
+            ]]]),
+        ]);
+
+        $this->postPaidCallback($topUp, 'invalid-signature')->assertUnauthorized();
+        $this->postPaidCallback($topUp, trxId: 'another-transaction')->assertOk();
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('store_balance_entries', 0);
+
+        $this->postPaidCallback($topUp)->assertOk();
+        $this->postPaidCallback($topUp)->assertOk();
+
+        $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
+        $this->assertSame(5000, StoreBalanceEntry::query()->sole()->amount);
+        $this->assertSame(5000, StoreBalanceEntry::query()->sole()->balance_after);
+        Http::assertSentCount(2);
+    }
+
     public function test_partial_success_with_bound_history_credits_original_amount_not_fee_once(): void
     {
         $topUp = $this->topUp();
@@ -448,8 +486,14 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $topUp->update(['provider_reference' => 'trx-'.$topUp->id, 'status' => StoreBalanceTopUpStatus::InvalidProviderResult]);
         app(StoreBalanceTopUpService::class)->reconcile($topUp);
         $this->assertSame(StoreBalanceTopUpStatus::InvalidProviderResult, $topUp->fresh()->status);
-        $topUp->update(['status' => StoreBalanceTopUpStatus::Expired]);
+        $topUp->update([
+            'status' => StoreBalanceTopUpStatus::Expired,
+            'provider_total_payment' => 5000,
+            'expires_at' => now()->subMinute(),
+            'provider_expires_at' => now()->addHours(12),
+        ]);
         app(StoreBalanceTopUpService::class)->reconcile($topUp);
+        $this->artisan('sakurupiah:reconcile-balance-top-ups')->assertSuccessful();
         $this->assertSame(StoreBalanceTopUpStatus::Expired, $topUp->fresh()->status);
         Http::assertNothingSent();
         $this->assertDatabaseCount('store_balance_entries', 0);
@@ -543,6 +587,22 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $this->assertSame(StoreBalanceTopUpStatus::Compensated, $topUp->fresh()->status);
         $this->assertSame(5000, StoreBalanceEntry::query()->sole()->amount);
         $this->assertDatabaseCount('store_balance_compensations', 1);
+    }
+
+    private function postPaidCallback(StoreBalanceTopUp $topUp, ?string $signature = null, ?string $trxId = null): TestResponse
+    {
+        $body = json_encode([
+            'trx_id' => $trxId ?? $topUp->provider_reference,
+            'merchant_ref' => $topUp->merchant_ref,
+            'status' => 'berhasil',
+            'status_kode' => 1,
+        ], JSON_THROW_ON_ERROR);
+
+        return $this->call('POST', '/api/webhook/sakurupiah', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_CALLBACK_EVENT' => SakurupiahCallback::EVENT_PAYMENT_STATUS,
+            'HTTP_X_CALLBACK_SIGNATURE' => $signature ?? hash_hmac('sha256', $body, 'secret-key'),
+        ], $body);
     }
 
     private function topUp(): StoreBalanceTopUp

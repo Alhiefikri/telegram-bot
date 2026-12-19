@@ -16,6 +16,7 @@ use App\Services\Telegram\TelegramPaymentInstruction;
 use App\Services\Telegram\TelegramPaymentInstructionRenderer;
 use App\Services\Telegram\TelegramProductNameRenderer;
 use App\Services\Telegram\TelegramQrCodeRenderer;
+use App\Services\Telegram\TelegramTopUpSupport;
 use App\Services\Telegram\TelegramTranslationCatalog;
 use App\Services\Telegram\TelegramUiIcons;
 use App\Services\WijayaPay\WijayaPayPayableInvoice;
@@ -344,6 +345,7 @@ class TelegramPaymentInstructionRendererTest extends TestCase
             $this->qrCodes,
             new TelegramTranslationCatalog($translator, app(TelegramUiIcons::class)),
             app(TelegramProductNameRenderer::class),
+            app(TelegramTopUpSupport::class),
         );
         $order = $this->orderWithItems(CarbonImmutable::parse('2026-08-04 16:30:00', 'Asia/Jakarta'));
 

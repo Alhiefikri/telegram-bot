@@ -7,6 +7,7 @@ use App\Services\Sakurupiah\SakurupiahCallback;
 use App\Services\Sakurupiah\SakurupiahCallbackProcessor;
 use App\Services\Sakurupiah\SakurupiahProviderReadiness;
 use App\Services\Sakurupiah\SakurupiahSchemaException;
+use App\Services\Sakurupiah\SakurupiahStoreBalanceTopUpCallbackProcessor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use JsonException;
@@ -25,6 +26,7 @@ final class SakurupiahWebhookController
     public function __invoke(
         Request $request,
         SakurupiahCallbackProcessor $processor,
+        SakurupiahStoreBalanceTopUpCallbackProcessor $topUpProcessor,
         SakurupiahProviderReadiness $readiness,
     ): JsonResponse {
         $environment = SakurupiahEnvironment::runtime();
@@ -79,7 +81,9 @@ final class SakurupiahWebhookController
             throw new UnprocessableEntityHttpException('Invalid Sakurupiah callback payload.', previous: $exception);
         }
 
-        $processor->processCallback($callback);
+        if (! $topUpProcessor->processCallback($callback)) {
+            $processor->processCallback($callback);
+        }
 
         return response()->json(['success' => true]);
     }

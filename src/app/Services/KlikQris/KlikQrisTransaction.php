@@ -7,6 +7,7 @@ use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceTopUpStatus;
 use App\Models\Payment;
 use App\Models\StoreBalanceTopUp;
+use App\Services\MoneyReceipts\ProviderPaymentTimestamp;
 use App\Support\PaymentProvider;
 use Carbon\CarbonImmutable;
 use RuntimeException;
@@ -286,7 +287,7 @@ final readonly class KlikQrisTransaction
             $qrisImage,
             self::optionalString($data['signature'] ?? null),
             self::optionalDate($data, 'expired_at'),
-            self::optionalDate($data, 'paid_at'),
+            ProviderPaymentTimestamp::parse($data['paid_at'] ?? null, 'Asia/Jakarta'),
             self::optionalNonNegativeAmount($data, [
                 'fee',
                 'provider_fee',
@@ -568,10 +569,11 @@ final readonly class KlikQrisTransaction
     /** @param array<mixed> $data */
     private static function optionalDate(array $data, string $key): ?CarbonImmutable
     {
-        if (! array_key_exists($key, $data) || $data[$key] === null) {
+        if (! isset($data[$key])) {
             return null;
         }
 
-        return KlikQrisTimestamp::parse($data[$key]);
+        return ProviderPaymentTimestamp::parse($data[$key], 'Asia/Jakarta')
+            ?? throw new UnexpectedValueException('KlikQRIS timestamp is invalid.');
     }
 }

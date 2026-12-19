@@ -60,6 +60,14 @@ After all stock workers and recovery processes run a release that honors the mar
 
 Keep the event, movement and delivery identities. After sealing, do not roll back to code that ignores the marker. The marker does not grant purge authority or replace the archive and restore gates below.
 
+For the reviewed early-August legacy cohort with no outbound effects, use a separate preview:
+
+```bash
+php artisan telegram:retire-legacy-stock-events /path/to/reviewed-manifest.json --sha256=<independently-verified-file-sha256>
+```
+
+The checksum pins the reviewed file; it does not establish provenance by itself. This path reads only the listed events, at most 13 with two recipients each, and accepts only unchanged pre-cutoff snapshots of sent recipients with no effect or legacy claim. `--apply` requires separate approval. It rechecks under the event locks, rejects the entire batch if any entry is protected, and stores the manifest checksum with `retired_at`. Keep the reviewed file. This path does not create effects, strip payloads, or delete anything.
+
 ## Proposed replay-safe retention (not implemented)
 
 The first deployable reduction should retain compact identity/state records and remove only bulky payload after archive qualification, rather than delete dedupe roots. A future closure record must be durable and authoritative before removing anything recovery can recreate.

@@ -538,18 +538,11 @@ final class TelegramBalanceFundingCallbackHandler implements TelegramCallbackHan
             && $root !== null
             && (int) $topUp->telegram_navigation_root_id === (int) $root->getKey()
             && (int) $topUp->canonical_message_id === (int) $root->message_id;
-        $messageMatches = $context->messageId !== null
-            && $rootMatches
-            && (int) $context->messageId === (int) $root->message_id;
-        $instructionMatches = $context->messageId !== null
-            && $topUp !== null
-            && $this->topUpOutbound->hasSentInstructionFor(
-                $topUp,
-                $context->chatId,
-                $context->messageId,
-            );
 
-        if (! $rootMatches || (! $messageMatches && ! $instructionMatches)) {
+        if ($topUp === null || $root === null || $context->messageId === null
+            || ($action !== 'check' && ! $rootMatches)
+            || ($context->messageId !== (int) $root->message_id
+                && ! $this->topUpOutbound->hasSentInstructionFor($topUp, $context->chatId, $context->messageId))) {
             $this->bot->answerCallbackQuery(
                 $context->callbackQueryId,
                 $this->locale->translate($context->customer, 'callback.navigation_stale'),
@@ -560,10 +553,6 @@ final class TelegramBalanceFundingCallbackHandler implements TelegramCallbackHan
 
         $this->session->forgetWithLock($context->customer);
         $this->catalogQueries->forget($context->customer);
-
-        if ($topUp === null || $root === null) {
-            return true;
-        }
 
         if ($action === 'manual') {
             $eligible = $this->topUps->requestManualAlternative($context->customer, $context->chatId, $topUp);

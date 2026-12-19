@@ -27,6 +27,7 @@ class TelegramPaymentInstructionRenderer
         private TelegramQrCodeRenderer $qrCodes,
         private TelegramTranslationCatalog $catalog,
         private TelegramProductNameRenderer $productNames,
+        private TelegramTopUpSupport $topUpSupport,
     ) {}
 
     /**
@@ -312,6 +313,12 @@ class TelegramPaymentInstructionRenderer
                 'text' => $this->text($locale, 'balance.topup.manual_alternative.button'),
                 'callback_data' => StoreBalanceTopUpService::actionCallback('manual', $topUp->getKey()),
             ]];
+        }
+        $reference = '#'.$topUp->getKey();
+        $support = $this->topUpSupport->button($locale, $reference, $payable->creditAmount());
+        if ($support !== null) {
+            $lines[] = $this->text($locale, 'balance.activity.detail.reference', ['reference' => $reference]);
+            $keyboard[] = [$support];
         }
 
         return new TelegramPaymentInstruction(

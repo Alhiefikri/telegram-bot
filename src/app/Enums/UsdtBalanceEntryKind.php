@@ -11,11 +11,13 @@ enum UsdtBalanceEntryKind: string
     case PurchaseDebit = 'purchase_debit';
     case RefundCredit = 'refund_credit';
     case ReversalDebit = 'reversal_debit';
+    case LatePaymentCredit = 'late_payment_credit';
 
     public function direction(): int
     {
         return match ($this) {
-            self::FundingCredit, self::RefundCredit, self::OwnerAdjustmentCredit, self::OwnerBalanceCorrectionCredit => 1,
+            self::FundingCredit, self::RefundCredit, self::OwnerAdjustmentCredit,
+            self::OwnerBalanceCorrectionCredit, self::LatePaymentCredit => 1,
             self::PurchaseDebit, self::ReversalDebit, self::OwnerBalanceCorrectionDebit => -1,
         };
     }

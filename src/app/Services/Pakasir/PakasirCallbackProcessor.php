@@ -9,6 +9,7 @@ use App\Models\Payment;
 use App\Models\PaymentEvent;
 use App\Services\MoneyReceipts\ExternalMoneyReceiptWriter;
 use App\Services\OrderLifecycle;
+use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Throwable;
@@ -35,6 +36,7 @@ class PakasirCallbackProcessor
 
         $this->validatePayload($transaction, $payment);
         $verifiedTransaction = $this->verifyWithPakasir($payment);
+        $originalExpiry = $payment->provider_expires_at;
         $this->syncProviderExpiry($payment, $verifiedTransaction);
 
         if ($payment->fresh()->status === PaymentStatus::Paid) {
@@ -43,7 +45,7 @@ class PakasirCallbackProcessor
             return $event->fresh();
         }
 
-        $this->applyPaid($event);
+        $this->applyPaid($event, $verifiedTransaction, $originalExpiry);
 
         return $event->fresh();
     }
@@ -61,13 +63,14 @@ class PakasirCallbackProcessor
             return $event;
         }
 
+        $originalExpiry = $payment->provider_expires_at;
         $this->syncProviderExpiry($payment, $transaction);
 
         if (! $transaction->isCompleted()) {
             return $event;
         }
 
-        $this->applyPaid($event);
+        $this->applyPaid($event, $transaction, $originalExpiry);
 
         return $event->fresh();
     }
@@ -120,18 +123,42 @@ class PakasirCallbackProcessor
         return $transaction;
     }
 
-    private function applyPaid(PaymentEvent $event): void
+    private function applyPaid(PaymentEvent $event, PakasirTransaction $transaction, ?DateTimeInterface $originalExpiry): void
     {
         $payment = Payment::query()->whereKey($event->payment_id)->firstOrFail();
 
-        DB::transaction(function () use ($payment, $event): void {
-            // The global receipt registry owns the physical money identity; an
-            // already claimed or held receipt never marks this payment paid.
-            if ($this->receipts->claimProviderPayment($payment)->isHeld()) {
+        DB::transaction(function () use ($payment, $event, $transaction, $originalExpiry): void {
+            Order::query()->whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
+            $lockedPayment = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+
+            if (! $this->transactionMatchesPayment($transaction, $lockedPayment)) {
                 return;
             }
 
-            $this->orders->applyPaymentPaid($payment);
+            if ($lockedPayment->status === PaymentStatus::Paid) {
+                $event->update(['processed_at' => now()]);
+
+                return;
+            }
+
+            $settledPrincipal = $transaction->amount();
+            // Transaction Detail omits gross; only the principal of a no-fee invoice is the verified gross.
+            $verifiedGross = $settledPrincipal === $lockedPayment->provider_total_payment
+                && $lockedPayment->provider_fee === 0 ? $settledPrincipal : null;
+            $providerExpiry = $transaction->expiresAt();
+
+            // The global receipt registry owns the physical money identity; an
+            // already claimed or held receipt never marks this payment paid.
+            if ($this->receipts->claimProviderPayment(
+                $lockedPayment,
+                verifiedPaidAt: $transaction->paymentMethod() === 'qris' ? $transaction->completedAt() : null,
+                verifiedExpiresAt: $originalExpiry > $providerExpiry ? $originalExpiry : $providerExpiry,
+                verifiedGrossAmount: $verifiedGross,
+            )->isHeld()) {
+                return;
+            }
+
+            $this->orders->applyPaymentPaid($lockedPayment);
 
             $event->update(['processed_at' => now()]);
         }, 5);

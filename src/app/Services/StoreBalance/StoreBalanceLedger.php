@@ -123,6 +123,19 @@ final class StoreBalanceLedger
         );
     }
 
+    public function creditLatePayment(Customer $customer, string $paymentId, int $amount): StoreBalanceMutationResult
+    {
+        return $this->apply(
+            $customer,
+            StoreBalanceEntryKind::LatePaymentCredit,
+            $amount,
+            'late_payment_balance',
+            $paymentId,
+            'late-payment-balance:'.$paymentId,
+            validateProjectionHistory: false,
+        );
+    }
+
     public function creditOwnerCompensation(
         Customer $customer,
         int $amount,

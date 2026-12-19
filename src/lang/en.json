@@ -268,6 +268,8 @@
   "balance.compensation.resolved_at": "Processed at: :date",
   "balance.compensation.support": "Need help? Open Support.",
   "balance.topup.check": "Check payment",
+  "balance.topup.support_button": "Contact Support",
+  "balance.topup.support_draft": "Hi, please check top-up :reference for :amount. I paid but my balance has not been credited.",
   "balance.topup.retry": "Retry setup",
   "balance.topup.help": "Need help? Open Support and never send secret data.",
   "balance.topup.awaiting_confirmation": "After paying, reply to this message with a screenshot photo.",

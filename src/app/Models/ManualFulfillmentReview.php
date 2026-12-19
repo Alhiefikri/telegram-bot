@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
-#[Fillable(['order_id', 'payment_id', 'amount', 'currency', 'reason', 'resolution_reason', 'state', 'provider_reference', 'refund_provider_reference', 'refund_provider_result', 'refund_requested_at', 'actor_user_id', 'resolved_at'])]
+#[Fillable(['order_id', 'payment_id', 'amount', 'currency', 'reason', 'resolution_reason', 'state', 'provider_reference', 'refund_provider_reference', 'refund_provider_result', 'refund_requested_at', 'actor_user_id', 'resolved_at', 'balance_credit_reference'])]
 class ManualFulfillmentReview extends Model
 {
     use HasFactory;
@@ -17,6 +17,8 @@ class ManualFulfillmentReview extends Model
     public const STATE_FULFILLED = 'fulfilled';
 
     public const STATE_REFUNDED = 'refunded';
+
+    public const STATE_CREDITED_TO_BALANCE = 'credited_to_balance';
 
     public const STATE_REJECTED = 'rejected';
 

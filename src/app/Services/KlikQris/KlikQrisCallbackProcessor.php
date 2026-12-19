@@ -4,6 +4,7 @@ namespace App\Services\KlikQris;
 
 use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceTopUpStatus;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Models\PaymentEvent;
 use App\Models\StoreBalanceTopUp;
@@ -289,7 +290,9 @@ class KlikQrisCallbackProcessor
             return $event->fresh();
         }
 
-        return DB::transaction(function () use ($payment, $event): PaymentEvent {
+        return DB::transaction(function () use ($payment, $transaction, $event): PaymentEvent {
+            Order::query()->whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
+            $lockedPayment = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $lockedEvent = PaymentEvent::query()
                 ->whereKey($event->id)
                 ->lockForUpdate()
@@ -299,7 +302,7 @@ class KlikQrisCallbackProcessor
                 return $lockedEvent->fresh();
             }
 
-            if ($payment->fresh()->status === PaymentStatus::Paid) {
+            if ($lockedPayment->status === PaymentStatus::Paid) {
                 $lockedEvent->update(['processed_at' => now()]);
 
                 return $lockedEvent->fresh();
@@ -307,11 +310,18 @@ class KlikQrisCallbackProcessor
 
             // The global receipt registry owns the physical money identity:
             // an already claimed or held receipt never marks this payment paid.
-            if ($this->receipts->claimProviderPayment($payment)->isHeld()) {
+            $transaction->assertMatches($lockedPayment);
+            if ($this->receipts->claimProviderPayment(
+                $lockedPayment,
+                verifiedPaidAt: $transaction->paidAt(),
+                verifiedExpiresAt: $transaction->expiresAt(),
+                environment: $transaction->environment(),
+                verifiedGrossAmount: $transaction->totalAmount(),
+            )->isHeld()) {
                 return $lockedEvent->fresh();
             }
 
-            $this->orders->applyPaymentPaid($payment);
+            $this->orders->applyPaymentPaid($lockedPayment);
 
             $lockedEvent->update(['processed_at' => now()]);
 

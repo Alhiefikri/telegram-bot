@@ -120,6 +120,11 @@ final class CustomerUsdtBalanceLedger
         });
     }
 
+    public function creditLatePayment(Customer $customer, LatePaymentUsdtCredit $source): UsdtBalanceMutationResult
+    {
+        return $this->apply($customer, $source, 'late-payment-balance:'.$source->sourceId());
+    }
+
     public function creditVerifiedRecovery(Customer $customer, VerifiedUsdtRecovery $source): UsdtBalanceMutationResult
     {
         return $this->apply($customer, $source, 'usdt-recovery:'.$source->requestId, function () use ($customer, $source): void {
@@ -445,7 +450,7 @@ final class CustomerUsdtBalanceLedger
             $credit = $original->debit_account;
         } else {
             [$debit, $credit] = match ($source->kind()) {
-                UsdtBalanceEntryKind::FundingCredit => ['usdt_settlement_asset', 'customer_usdt_liability'],
+                UsdtBalanceEntryKind::FundingCredit, UsdtBalanceEntryKind::LatePaymentCredit => ['usdt_settlement_asset', 'customer_usdt_liability'],
                 UsdtBalanceEntryKind::OwnerAdjustmentCredit => ['owner_attested_adjustment_suspense', 'customer_usdt_liability'],
                 UsdtBalanceEntryKind::OwnerBalanceCorrectionCredit => ['correction_suspense', 'customer_usdt_liability'],
                 UsdtBalanceEntryKind::OwnerBalanceCorrectionDebit => ['customer_usdt_liability', 'correction_suspense'],

@@ -12,6 +12,7 @@ enum StoreBalanceEntryKind: string
     case PurchaseDebit = 'purchase_debit';
     case RefundCredit = 'refund_credit';
     case OwnerCompensationCredit = 'owner_compensation_credit';
+    case LatePaymentCredit = 'late_payment_credit';
 
     /**
      * Every ledger entry stores a positive amount; the kind owns the
@@ -20,7 +21,8 @@ enum StoreBalanceEntryKind: string
     public function direction(): int
     {
         return match ($this) {
-            self::AdminAdjustmentCredit, self::AdminBalanceCorrectionCredit, self::TopUpCredit, self::RefundCredit, self::OwnerCompensationCredit => 1,
+            self::AdminAdjustmentCredit, self::AdminBalanceCorrectionCredit, self::TopUpCredit,
+            self::RefundCredit, self::OwnerCompensationCredit, self::LatePaymentCredit => 1,
             self::AdminAdjustmentReversal, self::AdminBalanceCorrectionDebit, self::PurchaseDebit => -1,
         };
     }

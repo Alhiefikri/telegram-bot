@@ -12,6 +12,7 @@ use App\Models\StoreBalanceFundingIntent;
 use App\Models\StoreBalanceTopUp;
 use App\Models\TelegramNavigationRoot;
 use App\Models\TelegramOutboundEffect;
+use App\Models\TelegramUiIcon;
 use App\Models\TelegramUpdate;
 use App\Services\Sakurupiah\SakurupiahCreateInvoice;
 use App\Services\Sakurupiah\SakurupiahInvoice;
@@ -51,6 +52,7 @@ final class StoreBalanceTopUpSakurupiahRailTest extends TelegramBotTestSupport
             'sakurupiah_channel' => 'QRISC',
             'is_active' => true,
             'whatsapp_support_number' => '081234567890',
+            'admin_username' => 'owner_support',
         ]);
     }
 
@@ -63,6 +65,8 @@ final class StoreBalanceTopUpSakurupiahRailTest extends TelegramBotTestSupport
 
     public function test_confirmation_creates_a_sakurupiah_qris_top_up_and_delivers_a_rendered_qr(): void
     {
+        TelegramUiIcon::query()->where('key', 'menu.support')->sole()->update(['custom_emoji_id' => '5368324170671202286']);
+
         $adapter = Mockery::mock(SakurupiahProviderAdapter::class);
         $adapter->shouldReceive('createInvoice')
             ->once()
@@ -79,6 +83,14 @@ final class StoreBalanceTopUpSakurupiahRailTest extends TelegramBotTestSupport
                 'qr' => QrisTestPayload::forAmount(5000),
                 'expired' => 24,
             ], $request));
+        $adapter->shouldReceive('transactionStatus')->once()->with('TRX-TOPUP-1')
+            ->andReturnUsing(fn (string $trxId): SakurupiahStatus => SakurupiahStatus::fromPayload([
+                'trx_id' => $trxId,
+                'merchant_ref' => StoreBalanceTopUp::query()->sole()->merchant_ref,
+                'payment_kode' => 'QRISC',
+                'status' => 'berhasil',
+                'total' => 5000,
+            ], $trxId));
         $this->app->instance(SakurupiahProviderAdapter::class, $adapter);
 
         Customer::factory()->create(['telegram_id' => self::BUYER_CHAT_ID, 'locale' => 'en']);
@@ -102,6 +114,37 @@ final class StoreBalanceTopUpSakurupiahRailTest extends TelegramBotTestSupport
         $caption = (string) $this->telegramRequestField($photo, 'caption');
         $this->assertStringContainsString('Balance credit after payment confirmation: Rp5.000', $caption);
         $this->assertNotEmpty($this->telegramRequestField($photo, 'photo'));
+
+        $markup = json_decode((string) $this->telegramRequestField($photo, 'reply_markup'), true, flags: JSON_THROW_ON_ERROR);
+        $support = $markup['inline_keyboard'][array_key_last($markup['inline_keyboard'])][0];
+        $this->assertSame('Contact Support', $support['text']);
+        $this->assertSame('primary', $support['style']);
+        $this->assertSame('5368324170671202286', $support['icon_custom_emoji_id']);
+        $this->assertStringContainsString('Reference: #'.$topUp->id, $caption);
+        $this->assertSame(
+            'https://t.me/owner_support?text='.rawurlencode('Hi, please check top-up #'.$topUp->id.' for Rp 5.000. I paid but my balance has not been credited.'),
+            $support['url'],
+        );
+
+        // A newer navigation message does not replace the separate QR message.
+        $root->update(['message_id' => 123458]);
+        $check = $markup['inline_keyboard'][0][0]['callback_data'];
+        $this->postTelegramUpdate($this->callbackUpdate(
+            46706, 'check-on-unrelated-message', $check, [], self::BUYER_CHAT_ID, 'private', 123459,
+        ));
+        $this->assertSame(StoreBalanceTopUpStatus::Payable, $topUp->fresh()->status);
+        $this->postTelegramUpdate($this->callbackUpdate(
+            46707, 'check-on-sent-qr', $check, [], self::BUYER_CHAT_ID, 'private', $effect->telegram_message_id,
+        ));
+        $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
+        $this->assertSame(5000, StoreBalanceEntry::query()->sole()->amount);
+        $edits = Http::recorded(fn (Request $request): bool => (str_ends_with($request->url(), '/editMessageCaption')
+            || str_ends_with($request->url(), '/editMessageText'))
+            && (string) $this->telegramRequestField($request, 'message_id') === '123458');
+        $this->assertNotEmpty($edits);
+        $edit = $edits->last()[0];
+        $this->assertStringContainsString('credited: Rp 5.000', (string) ($this->telegramRequestField($edit, 'caption')
+            ?? $this->telegramRequestField($edit, 'text')));
     }
 
     public function test_authoritative_status_credits_the_requested_amount_exactly_once(): void

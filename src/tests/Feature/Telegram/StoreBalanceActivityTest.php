@@ -449,6 +449,32 @@ final class StoreBalanceActivityTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString('Store Balance activity details', $detailCaption);
     }
 
+    public function test_expired_top_up_details_link_to_support_without_provider_lookup(): void
+    {
+        $this->fakeTelegramHttp();
+        config()->set('services.telegram.admin_contact_url', 'https://t.me/owner_support');
+        $customer = Customer::factory()->create(['telegram_id' => 46342, 'locale' => 'en']);
+        $topUp = $this->makeTopUp($customer, StoreBalanceTopUpStatus::Expired, 'provider_expired', now()->subHour());
+        $this->postTelegramWebhook($this->messageUpdate(46342, '/start', [], 46342))->assertOk();
+        $root = app(TelegramNavigationRootService::class)->currentForChat($customer, '46342');
+        $token = app(TelegramBalanceActivityToken::class)->detailToken($customer->id, StoreBalanceActivityCursor::TYPE_TOP_UP, $topUp->id);
+
+        $this->postTelegramWebhook($this->callbackUpdate(
+            46343, 'activity-expired-support', 'balance:a:d:'.$token, [], 46342, 'private', $root->message_id,
+        ))->assertOk();
+
+        $edit = $this->lastCanonicalEdit(46342);
+        $support = $edit['reply_markup']['inline_keyboard'][0][0];
+        $this->assertSame('💬 Contact Support', $support['text']);
+        $this->assertSame('primary', $support['style']);
+        $this->assertSame(
+            'https://t.me/owner_support?text='.rawurlencode('Hi, please check top-up #'.$topUp->id.' for Rp 5.000. I paid but my balance has not been credited.'),
+            $support['url'],
+        );
+        $this->assertStringNotContainsString('balance:topup:'.$topUp->id.':check', json_encode($edit['reply_markup'], JSON_THROW_ON_ERROR));
+        Http::assertNotSent(fn (Request $request): bool => ! str_starts_with($request->url(), 'https://api.telegram.org/'));
+    }
+
     public function test_paid_webhook_and_refund_activity_keep_exact_balance_and_recovered_state(): void
     {
         $this->travelTo('2026-07-28 10:10:00 UTC');

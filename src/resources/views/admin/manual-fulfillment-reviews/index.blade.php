@@ -23,12 +23,16 @@
                         <div class="flex flex-wrap items-start justify-between gap-2">
                             <div>
                                 <p class="font-semibold text-admin-ink">{{ $review->order->invoice_number }}</p>
-                                <p class="mt-1 text-sm font-medium text-admin-muted">{{ strtoupper($review->payment->provider) }} · {{ $review->payment->method }} · {{ $review->currency }} {{ number_format($review->amount, 0, ',', '.') }}</p>
+                                <p class="mt-1 text-sm font-medium text-admin-muted">{{ strtoupper($review->payment->provider) }} · {{ $review->payment->method }} · {{ $review->currency === 'USDT' ? \App\Support\Money::usdt($review->amount) : $review->currency.' '.number_format($review->amount, 0, ',', '.') }}</p>
                                 @if ($review->reason === \App\Models\ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE)
                                     <p class="mt-1 text-sm font-medium text-admin-ink">Menunggu akun lokal dengan email baru untuk pelanggan</p>
                                 @endif
                             </div>
-                            <x-admin-dashboard.badge tone="{{ $review->state === \App\Models\ManualFulfillmentReview::STATE_PENDING ? 'amber' : 'emerald' }}">{{ $review->state === \App\Models\ManualFulfillmentReview::STATE_PENDING ? 'Menunggu review' : $review->state }}</x-admin-dashboard.badge>
+                            <x-admin-dashboard.badge tone="{{ $review->state === \App\Models\ManualFulfillmentReview::STATE_PENDING ? 'amber' : 'emerald' }}">{{ match ($review->state) {
+                                \App\Models\ManualFulfillmentReview::STATE_PENDING => 'Menunggu review',
+                                \App\Models\ManualFulfillmentReview::STATE_CREDITED_TO_BALANCE => 'Dialihkan ke saldo',
+                                default => $review->state,
+                            } }}</x-admin-dashboard.badge>
                         </div>
                     </a>
                 @empty

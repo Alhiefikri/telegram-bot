@@ -3,9 +3,12 @@
 namespace App\Services\MoneyReceipts;
 
 use App\Enums\ExternalMoneyReceiptClaimOutcome;
+use App\Enums\KlikQrisEnvironment;
 use App\Models\ExternalMoneyReceiptReservation;
 use App\Models\Payment;
 use App\Models\StoreBalanceTopUp;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
 use InvalidArgumentException;
 
 /**
@@ -80,10 +83,18 @@ final class ExternalMoneyReceiptWriter
         );
     }
 
-    public function claimProviderPayment(Payment $payment, ?string $reference = null): ExternalMoneyReceiptClaimOutcome
-    {
+    public function claimProviderPayment(
+        Payment $payment,
+        ?string $reference = null,
+        ?DateTimeInterface $verifiedPaidAt = null,
+        ?DateTimeInterface $verifiedExpiresAt = null,
+        ?KlikQrisEnvironment $environment = null,
+        ?int $verifiedGrossAmount = null,
+    ): ExternalMoneyReceiptClaimOutcome {
         try {
-            $receipt = $this->receiptForProviderPayment($payment, $reference);
+            $receipt = $this->receiptForProviderPayment(
+                $payment, $reference, $verifiedPaidAt, $verifiedExpiresAt, $environment, $verifiedGrossAmount,
+            );
         } catch (InvalidArgumentException $exception) {
             $this->reservePayment($payment, ExternalMoneyReceiptReservation::REASON_UNNORMALIZABLE_IDENTITY, [
                 'identity_error' => $exception->getMessage(),
@@ -198,6 +209,8 @@ final class ExternalMoneyReceiptWriter
         string $receiverAddress,
         string $amountUnits,
         ?int $decimals,
+        ?DateTimeInterface $verifiedPaidAt = null,
+        ?DateTimeInterface $verifiedExpiresAt = null,
     ): VerifiedMoneyReceipt {
         $identity = MoneyReceiptIdentity::bscLog($chainId, $txHash, $logIndex);
 
@@ -212,6 +225,7 @@ final class ExternalMoneyReceiptWriter
                 'provider' => 'bsc',
                 'chain_id' => $chainId,
                 'log_index' => $logIndex,
+                ...$this->verifiedTiming($verifiedPaidAt, $verifiedExpiresAt),
             ],
             parentClaim: MoneyReceiptParentClaim::for($chainId, $txHash),
         );
@@ -223,10 +237,22 @@ final class ExternalMoneyReceiptWriter
      * fallback is the unique merchant reference, so the same payment always
      * maps to one identity.
      */
-    public function receiptForProviderPayment(Payment $payment, ?string $reference = null): VerifiedMoneyReceipt
-    {
+    public function receiptForProviderPayment(
+        Payment $payment,
+        ?string $reference = null,
+        ?DateTimeInterface $verifiedPaidAt = null,
+        ?DateTimeInterface $verifiedExpiresAt = null,
+        ?KlikQrisEnvironment $environment = null,
+        ?int $verifiedGrossAmount = null,
+    ): VerifiedMoneyReceipt {
         $provider = strtolower(trim((string) $payment->provider));
         $reference = $this->paymentReference($payment, $reference);
+        if ($verifiedPaidAt !== null) {
+            $storedExpiry = $payment->provider_expires_at;
+            if ($storedExpiry !== null && ($verifiedExpiresAt === null || $storedExpiry > $verifiedExpiresAt)) {
+                $verifiedExpiresAt = $storedExpiry;
+            }
+        }
 
         return new VerifiedMoneyReceipt(
             identity: MoneyReceiptIdentity::providerReference($provider, self::NAMESPACE_DEFAULT, $this->referenceSegment($reference)),
@@ -238,6 +264,9 @@ final class ExternalMoneyReceiptWriter
             evidence: [
                 'provider' => $provider,
                 'identity' => 'provider_reference',
+                ...$this->verifiedTiming($verifiedPaidAt, $verifiedExpiresAt),
+                ...($environment === null ? [] : ['environment' => $environment->value]),
+                ...($verifiedGrossAmount === null ? [] : ['verified_total_amount' => $verifiedGrossAmount]),
             ],
         );
     }
@@ -417,5 +446,17 @@ final class ExternalMoneyReceiptWriter
         }
 
         return hash('sha256', $reference);
+    }
+
+    private function verifiedTiming(?DateTimeInterface $paidAt, ?DateTimeInterface $expiresAt): array
+    {
+        if ($paidAt === null || $paidAt > now()) {
+            return [];
+        }
+
+        return [
+            'verified_paid_at' => CarbonImmutable::instance($paidAt)->toISOString(),
+            'verified_expires_at' => $expiresAt === null ? null : CarbonImmutable::instance($expiresAt)->toISOString(),
+        ];
     }
 }

@@ -838,7 +838,12 @@ final class BscPaymentVerification
                 );
             }
 
-            return $this->recordLatePayment($payment, $evidence, $submissionVersion);
+            return $this->recordLatePayment(
+                $payment,
+                $evidence,
+                $submissionVersion,
+                $this->verifiedLateBlockTime($detail, $evidence, $receipt, $blockHash),
+            );
         } catch (BscRpcException $exception) {
             report($exception);
             $this->persistStatus($payment, $detail, PaymentBscDetail::STATUS_PROVIDER_ERROR, $submissionVersion, $hash, [
@@ -1085,7 +1090,12 @@ final class BscPaymentVerification
 
                 $payment->refresh();
 
-                return $this->recordLatePayment($payment, $evidence, $submissionVersion);
+                return $this->recordLatePayment(
+                    $payment,
+                    $evidence,
+                    $submissionVersion,
+                    $this->verifiedLateBlockTime($detail, $evidence, $receipt, $blockHash),
+                );
             }
 
             return $this->flagForManualReview(
@@ -1255,6 +1265,36 @@ final class BscPaymentVerification
         return $finalizedNumber !== null && $finalizedNumber >= $evidence->blockNumber;
     }
 
+    private function verifiedLateBlockTime(
+        PaymentBscDetail $detail,
+        BscTransferEvidence $evidence,
+        array $receipt,
+        ?string $blockHash,
+    ): ?Carbon {
+        // The late-review lifecycle also accepts observations that are not safe to credit.
+        if ($blockHash === null || BscChainFacts::hash($receipt['blockHash'] ?? null) !== $blockHash
+            || BscChainFacts::hash($receipt['transactionHash'] ?? null) !== $evidence->txHash
+            || $evidence->amountUnits !== $detail->expected_token_units) {
+            return null;
+        }
+
+        $found = false;
+        foreach ($receipt['logs'] as $log) {
+            if (! is_array($log) || BscChainFacts::quantity($log['logIndex'] ?? null) !== $evidence->logIndex) {
+                continue;
+            }
+            if ($found || BscChainFacts::hash($log['blockHash'] ?? null) !== $blockHash
+                || ($log['topics'][0] ?? null) !== BscRpcClient::TRANSFER_TOPIC
+                || strtolower((string) ($log['address'] ?? '')) !== $evidence->tokenContract
+                || ($log['removed'] ?? false) !== false) {
+                return null;
+            }
+            $found = true;
+        }
+
+        return $found && $this->readyForAttributionReview($detail, $evidence) ? $evidence->blockTimestamp : null;
+    }
+
     private function applyPendingExpiryForSubmission(Payment $payment, int $submissionVersion): bool
     {
         return DB::transaction(function () use ($payment, $submissionVersion): bool {
@@ -1274,9 +1314,10 @@ final class BscPaymentVerification
         Payment $payment,
         BscTransferEvidence $evidence,
         int $submissionVersion,
+        ?Carbon $verifiedPaidAt,
     ): BscVerificationResult {
         try {
-            $outcome = DB::transaction(function () use ($payment, $evidence, $submissionVersion): BscVerificationOutcome {
+            $outcome = DB::transaction(function () use ($payment, $evidence, $submissionVersion, $verifiedPaidAt): BscVerificationOutcome {
                 $order = Order::query()->whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
                 $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
                 $lockedDetail = PaymentBscDetail::query()->whereKey($locked->id)->lockForUpdate()->firstOrFail();
@@ -1316,7 +1357,7 @@ final class BscPaymentVerification
                     return BscVerificationOutcome::TransactionAlreadyUsed;
                 }
 
-                $held = $this->claimBscReceipt($locked, $lockedDetail, $evidence);
+                $held = $this->claimBscReceipt($locked, $lockedDetail, $evidence, verifiedPaidAt: $verifiedPaidAt);
                 if ($held !== null) {
                     return $held;
                 }
@@ -1424,6 +1465,7 @@ final class BscPaymentVerification
         PaymentBscDetail $lockedDetail,
         BscTransferEvidence $evidence,
         bool $checkoutHint = false,
+        ?Carbon $verifiedPaidAt = null,
     ): ?BscVerificationOutcome {
         $receipt = $this->receipts->receiptForBscPayment(
             $locked,
@@ -1433,6 +1475,8 @@ final class BscPaymentVerification
             $evidence->receiverAddress,
             $evidence->amountUnits,
             $lockedDetail->token_decimals === null ? null : (int) $lockedDetail->token_decimals,
+            verifiedPaidAt: $verifiedPaidAt,
+            verifiedExpiresAt: $locked->expired_at,
         );
 
         $claim = $this->receipts->claim(

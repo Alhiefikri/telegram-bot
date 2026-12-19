@@ -62,6 +62,7 @@ class TelegramMenuIntents
         private StoreBalanceActivityService $storeActivities,
         private CustomerUsdtActivityService $usdtActivities,
         private TelegramStockUpdatesButton $stockUpdates,
+        private TelegramTopUpSupport $topUpSupport,
     ) {}
 
     public function sendLanguagePicker(string $chatId, ?Customer $customer = null, bool $isPrivateChat = true): void
@@ -253,6 +254,12 @@ class TelegramMenuIntents
         }
         if ($item->isTopUp() && $item->signedAmount === null) {
             $lines[] = $this->locale->translate($customer, 'balance.activity.detail.support');
+            if ($item->requestedAmount !== null) {
+                $support = $this->topUpSupport->button($this->locale->code($customer), $item->reference, $item->requestedAmount);
+                if ($support !== null) {
+                    $keyboard[] = [$support];
+                }
+            }
         }
         $keyboard[] = [[
             'text' => $this->locale->translate($customer, 'balance.activity.detail.back'),

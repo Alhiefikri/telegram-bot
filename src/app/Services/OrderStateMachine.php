@@ -247,6 +247,10 @@ class OrderStateMachine implements OrderLifecycle
                 if ($lockedPayment->isTelegramStars()) {
                     throw new InvalidOrderTransition('Telegram Stars refunds require verified Telegram refund evidence.');
                 }
+                if (ManualFulfillmentReview::query()->where('payment_id', $lockedPayment->id)
+                    ->where('state', ManualFulfillmentReview::STATE_CREDITED_TO_BALANCE)->exists()) {
+                    throw new InvalidOrderTransition('Pembayaran sudah dialihkan ke saldo pelanggan.');
+                }
                 if ($lockedPayment->manual_alternative_at !== null) {
                     if (! in_array($lockedPayment->status, [PaymentStatus::Paid, PaymentStatus::Refunded], true)) {
                         throw new InvalidOrderTransition('Only received alternative-rail money can be refunded.');

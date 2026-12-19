@@ -267,6 +267,8 @@
   "balance.compensation.resolved_at": "Diproses pada: :date",
   "balance.compensation.support": "Butuh bantuan? Buka Support.",
   "balance.topup.check": "Cek pembayaran",
+  "balance.topup.support_button": "Hubungi Support",
+  "balance.topup.support_draft": "Halo, mohon cek top-up :reference senilai :amount. Saya sudah bayar, tetapi saldo belum masuk.",
   "balance.topup.retry": "Coba siapkan lagi",
   "balance.topup.help": "Butuh bantuan? Buka menu Support dan jangan kirim data rahasia.",
   "balance.topup.awaiting_confirmation": "Setelah bayar, balas pesan ini dengan foto screenshot bukti pembayaran.",

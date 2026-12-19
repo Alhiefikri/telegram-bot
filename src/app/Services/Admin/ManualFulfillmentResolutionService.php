@@ -78,6 +78,9 @@ class ManualFulfillmentResolutionService
             Payment::query()->where('order_id', $initial->order_id)->orderBy('id')->lockForUpdate()->get();
             app(SupplierFulfillmentService::class)->lockForReview(Order::findOrFail($initial->order_id));
             $locked = ManualFulfillmentReview::query()->lockForUpdate()->findOrFail($review->id);
+            if ($locked->state === ManualFulfillmentReview::STATE_CREDITED_TO_BALANCE) {
+                throw new InvalidOrderTransition('Pembayaran sudah dialihkan ke saldo pelanggan.');
+            }
             if ($locked->state !== ManualFulfillmentReview::STATE_PENDING) {
                 return $locked;
             }

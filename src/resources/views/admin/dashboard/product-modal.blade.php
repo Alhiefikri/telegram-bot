@@ -75,7 +75,7 @@
                                     class="mt-1.5"
                                     x-model="productTelegramPlanButtonLabel"
                                 />
-                                <p class="mt-1 text-xs leading-5 text-admin-muted">Maks. 20 karakter, misalnya 2B atau Plus 3 bulan. Hanya untuk tombol pilihan dalam family. Kosongkan untuk memakai nomor.</p>
+                                <p class="mt-1 text-xs leading-5 text-admin-muted">Hanya mengubah tulisan pada tombol, bukan nama di daftar Plan. Maksimal 20 karakter. Kosongkan untuk memakai nomor.</p>
                                 @error('telegram_plan_button_label', 'productCreate')
                                     <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error>
                                 @enderror

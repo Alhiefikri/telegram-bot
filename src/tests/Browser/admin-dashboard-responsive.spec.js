@@ -6310,7 +6310,18 @@ test("workspace saves product detail and appearance independently without losing
   await expect(detail.locator('[name="manual_unlimited"]')).not.toBeChecked();
   await detail.locator('[name="manual_unlimited"]').check();
   await detail.locator('[name="name"]').fill("Browser QA Produk A Edited");
-  await page.locator("#workspace-trigger-appearance").click();
+  const planName = page.getByRole("textbox", {
+    name: /Nama Plan di daftar Family/,
+  });
+  const originalPlanName = await planName.inputValue();
+  await page
+    .getByRole("button", { name: "Ubah label tombol Plan Telegram" })
+    .click();
+  const planButtonLabel = page.getByRole("textbox", {
+    name: /Label tombol Plan Telegram/,
+  });
+  await expect(planButtonLabel).toBeFocused();
+  await planButtonLabel.fill("Plus 12 bulan");
   const appearance = page.locator('[data-workspace-form="appearance"]');
   await appearance.locator('[name="icon"]').fill("🛠️");
   await Promise.all([
@@ -6328,6 +6339,7 @@ test("workspace saves product detail and appearance independently without losing
   await expect(detail.locator('[name="name"]')).toHaveValue(
     "Browser QA Produk A Edited"
   );
+  await expect(planName).toHaveValue(originalPlanName);
   await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -6345,6 +6357,7 @@ test("workspace saves product detail and appearance independently without losing
   );
   await page.locator("#workspace-trigger-appearance").click();
   await expect(appearance.locator('[name="icon"]')).toHaveValue("🛠️");
+  await expect(planButtonLabel).toHaveValue("Plus 12 bulan");
 });
 
 test("workspace quantity tiers remain bounded and persist at narrow mobile width", async ({

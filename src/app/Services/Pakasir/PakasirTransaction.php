@@ -2,6 +2,7 @@
 
 namespace App\Services\Pakasir;
 
+use App\Services\MoneyReceipts\ProviderPaymentTimestamp;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Arr;
 
@@ -54,22 +55,16 @@ class PakasirTransaction
 
     public function expiresAt(): ?CarbonImmutable
     {
-        $value = Arr::get($this->payload, 'expired_at');
+        return ProviderPaymentTimestamp::parse(Arr::get($this->payload, 'expired_at'));
+    }
 
-        if (! is_string($value) || trim($value) === '') {
-            return null;
-        }
-
-        return CarbonImmutable::parse($this->normalizeTimestamp($value));
+    public function completedAt(): ?CarbonImmutable
+    {
+        return ProviderPaymentTimestamp::parse(Arr::get($this->payload, 'completed_at'));
     }
 
     public function isCompleted(): bool
     {
         return strcasecmp((string) $this->status(), 'completed') === 0;
-    }
-
-    private function normalizeTimestamp(string $value): string
-    {
-        return preg_replace('/\.(\d{6})\d+(Z|[+-]\d{2}:\d{2})$/', '.$1$2', $value) ?? $value;
     }
 }

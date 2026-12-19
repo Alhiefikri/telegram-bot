@@ -1003,8 +1003,21 @@ the exact requested amount through the shared Store Balance ledger
 is not operationally ready fails closed to `provider_unavailable` before any
 provider request.
 
-Top-up settlement currently converges through the scheduled reconciliation
-command:
+The Telegram top-up QRIS card and unresolved top-up details link to the
+configured support contact for manual checks. Opening the link does not
+contact the provider, notify the Owner automatically, or change a balance.
+
+**Check Payment** on a sent QR message still works if the bot has replaced the
+menu message in the same chat. The result appears in the current menu.
+
+An authenticated `berhasil` callback for a Sakurupiah top-up triggers
+reconciliation when both its merchant reference and provider transaction ID
+match the stored invoice. The callback itself cannot credit balance: the
+authoritative status and, when necessary, transaction history must still
+verify the payment.
+
+When a callback is missed or verification is temporarily unavailable, the
+scheduled reconciliation command remains the recovery path for eligible top-ups:
 
 ```bash
 php artisan sakurupiah:reconcile-balance-top-ups --chunk=100 --max-top-ups=10
@@ -1012,17 +1025,13 @@ php artisan sakurupiah:reconcile-balance-top-ups --chunk=100 --max-top-ups=10
 
 It runs every minute only when the Sakurupiah readiness scheduling gate is open —
 the same `SakurupiahProviderReadiness::scheduleRegistrationEnabledFor()` gate that
-registers `sakurupiah:reconcile`. It performs authoritative status lookups (never a
-create request) under a per-top-up single-flight lock and reports only aggregate
-counts and redacted identifiers.
+registers `sakurupiah:reconcile`. It performs authoritative status lookups
+(never a create request) and reports aggregate counts.
 
-There is currently no Sakurupiah **top-up webhook fast path**: unlike an Order
-Payment, a paid Sakurupiah top-up is not advanced by a dedicated top-up callback,
-so it settles on the next scheduled reconciliation sweep. Adding that fast path is
-a follow-up; until then, a top-up that looks paid in the provider portal but is
-still pending locally is expected to settle on the next sweep. Verify
-`sakurupiah:check-readiness --json` and `schedule:list` before expecting top-up
-reconciliation to run.
+If a top-up looks paid in the provider portal but is still pending locally,
+verify `sakurupiah:check-readiness --json` and `schedule:list`. An expired top-up
+or one in provider review still follows the Owner verification and compensation
+policy described above.
 
 ## Sandbox validation
 
@@ -1253,6 +1262,12 @@ paid through `OrderLifecycle`, the Order stays terminal, a pending
 auto-issued. Owners resolve the review through the existing Manual Fulfillment
 Review flow (fulfill, refund, or reject). Do not auto-fulfill a late payment
 and do not re-reserve stock for it.
+
+**Alihkan ke saldo** is not available for Sakurupiah payments. The status
+contract does not identify when the buyer paid. The callback receipt time and
+local `paid_at` cannot distinguish a late payment from a delayed callback.
+Keep these invoices in manual review; do not use a provider callback time as
+proof that the buyer paid after the deadline.
 
 ## Stop-new-checkout
 

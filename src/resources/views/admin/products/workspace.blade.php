@@ -72,7 +72,15 @@
                     </form>
                     <form data-workspace-form="family" class="workspace-fieldset" x-on:submit.prevent="save('family')"><h4>Family / pengelompokan</h4><p class="workspace-muted">Grouping hanya mengatur tampilan. Harga dan stok tetap milik produk ini; kategori harus sesuai family.</p><div class="workspace-grid">
                         <label>Family<select name="product_family_id" x-model="draft.family.family_id" x-bind:aria-invalid="Boolean(error('family', 'product_family_id'))"><option value="">Tanpa family</option>@foreach($workspace['family_options'] as $family)<option value="{{ $family['id'] }}">{{ $family['name'] }}</option>@endforeach</select></label>
-                        <label>Label pilihan di family<input name="family_option_label" maxlength="255" x-model="draft.family.family_option_label" x-bind:aria-invalid="Boolean(error('family', 'family_option_label'))"></label><label>Urutan dalam family<input name="family_sort_order" type="number" step="1" min="0" x-model="draft.family.family_sort_order" x-bind:aria-invalid="Boolean(error('family', 'family_sort_order'))"></label>
+                        <label for="workspace-family-option-label">Nama Plan di daftar Family (opsional)
+                            <input id="workspace-family-option-label" name="family_option_label" maxlength="160" x-model="draft.family.family_option_label" x-bind:aria-invalid="Boolean(error('family', 'family_option_label'))" aria-describedby="workspace-family-option-label-help workspace-family-option-label-error">
+                            <span id="workspace-family-option-label-help" class="workspace-muted">Tampil setelah nomor pada daftar Plan. Kosongkan untuk memakai nama produk.</span>
+                            <span id="workspace-family-option-label-error" class="workspace-field-error" x-text="error('family', 'family_option_label')"></span>
+                        </label>
+                        <label>Urutan dalam family<input name="family_sort_order" type="number" step="1" min="0" x-model="draft.family.family_sort_order" x-bind:aria-invalid="Boolean(error('family', 'family_sort_order'))"></label>
+                        <div class="workspace-full">
+                            <button class="workspace-button" type="button" x-on:click="openSection = 'appearance'; $nextTick(() => document.getElementById('workspace-plan-button-label').focus())">Ubah label tombol Plan Telegram</button>
+                        </div>
                     </div>@include('admin.products.workspace-feedback', ['formKey' => 'family', 'saveLabel' => 'Simpan grouping'])</form>
                 @elseif($section === 'stock')
                     <p class="workspace-info">Akun milik toko sendiri. Kapasitas supplier tidak dimasukkan ke daftar akun lokal. Akun paid, retired, dan repair tetap mengikuti batasan lama.</p>
@@ -145,7 +153,11 @@
                     <form data-workspace-form="appearance" x-on:submit.prevent="save('appearance')">
                         <div class="workspace-grid">
                             <label>Ikon katalog (emoji/karakter)<input name="icon" maxlength="32" autocomplete="off" x-model="draft.appearance.icon" x-bind:aria-invalid="Boolean(error('appearance', 'icon'))"><span class="workspace-muted">Kosongkan untuk memakai ikon family atau default. Emoji Premium diatur melalui menu ikon produk di bot.</span><span class="workspace-field-error" x-text="error('appearance', 'icon')"></span></label>
-                            <label>Label tombol Plan Telegram (opsional)<input name="telegram_plan_button_label" maxlength="20" placeholder="Plus 12 bulan" x-model="draft.appearance.telegram_plan_button_label" x-bind:aria-invalid="Boolean(error('appearance', 'telegram_plan_button_label'))"><span class="workspace-muted">Maks. 20 karakter, misalnya 2B atau Plus 3 bulan. Hanya untuk tombol pilihan dalam family. Kosongkan untuk memakai nomor.</span><span class="workspace-field-error" x-text="error('appearance', 'telegram_plan_button_label')"></span></label>
+                            <label for="workspace-plan-button-label">Label tombol Plan Telegram (opsional)
+                                <input id="workspace-plan-button-label" name="telegram_plan_button_label" maxlength="20" placeholder="Plus 12 bulan" x-model="draft.appearance.telegram_plan_button_label" x-bind:aria-invalid="Boolean(error('appearance', 'telegram_plan_button_label'))" aria-describedby="workspace-plan-button-label-help workspace-plan-button-label-error">
+                                <span id="workspace-plan-button-label-help" class="workspace-muted">Hanya mengubah tulisan pada tombol, bukan nama di daftar Plan. Maksimal 20 karakter. Kosongkan untuk memakai nomor.</span>
+                                <span id="workspace-plan-button-label-error" class="workspace-field-error" x-text="error('appearance', 'telegram_plan_button_label')"></span>
+                            </label>
                             <label>Status katalog<select name="is_active" x-model.boolean="draft.appearance.is_active"><option value="true">Aktif / tampil di katalog</option><option value="false">Tidak aktif / tidak tampil</option></select><span class="workspace-muted">Aktif bukan jaminan stok tersedia.</span></label>
                             <label>Urutan unggulan<input name="featured_rank" type="number" min="0" step="1" x-model="draft.appearance.featured_rank" x-bind:aria-invalid="Boolean(error('appearance', 'featured_rank'))"><span class="workspace-field-error" x-text="error('appearance', 'featured_rank')"></span></label>
                         </div>

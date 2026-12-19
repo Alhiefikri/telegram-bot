@@ -6,11 +6,15 @@ use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\UserRole;
 use App\Exceptions\InvalidOrderTransition;
+use App\Exceptions\StoreBalanceProjectionMismatchException;
+use App\Exceptions\UsdtBalanceFrozenException;
+use App\Exceptions\UsdtBalanceProjectionMismatchException;
 use App\Http\Controllers\Controller;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
 use App\Models\SupplierFulfillment;
 use App\Models\TelegramOutboundEffect;
+use App\Services\Admin\LatePaymentBalanceConversion;
 use App\Services\Admin\ManualFulfillmentResolutionService;
 use App\Services\Admin\SupplierOperationConfirmation;
 use App\Services\Credentials\UniqueCredentialEmailPolicy;
@@ -41,7 +45,7 @@ class AdminManualFulfillmentReviewController extends Controller
         return view('admin.manual-fulfillment-reviews.index', compact('reviews'));
     }
 
-    public function show(Request $request, ManualFulfillmentReview $review, UniqueCredentialEmailPolicy $emailPolicy, SupplierFulfillmentService $suppliers): View
+    public function show(Request $request, ManualFulfillmentReview $review, UniqueCredentialEmailPolicy $emailPolicy, SupplierFulfillmentService $suppliers, LatePaymentBalanceConversion $conversion): View
     {
         Gate::authorize('view', $review);
 
@@ -87,6 +91,11 @@ class AdminManualFulfillmentReviewController extends Controller
             ->where('effect_type', TelegramOutboundEffectService::TYPE_RECEIPT_CREDENTIALS)
             ->orderByDesc('sequence')->first();
 
+        $showBalanceConversion = $request->attributes->get('adminUser')?->role === UserRole::Owner
+            && $review->state === ManualFulfillmentReview::STATE_PENDING
+            && $review->reason === ManualFulfillmentReview::REASON_LATE_PAYMENT;
+        $balanceQuote = $showBalanceConversion ? $conversion->preview($review) : null;
+
         return view('admin.manual-fulfillment-reviews.show', [
             'review' => $review,
             'amount' => $this->amount($review->amount, $review->currency),
@@ -100,6 +109,9 @@ class AdminManualFulfillmentReviewController extends Controller
             'localCredentialItems' => $localCredentialItems,
             'credentialEmailHistory' => $credentialEmailHistory,
             'receiptEffect' => $receiptEffect,
+            'showBalanceConversion' => $showBalanceConversion,
+            'balanceQuote' => $balanceQuote,
+            'balanceAmount' => $balanceQuote === null ? null : $this->amount($balanceQuote['amount'], $balanceQuote['currency']),
         ]);
     }
 
@@ -165,6 +177,35 @@ class AdminManualFulfillmentReviewController extends Controller
         }
 
         return redirect()->route('admin.manual-fulfillment-reviews.show', $resolved)->with('status', 'Review resolved as '.$resolved->state.'.');
+    }
+
+    public function convertToBalance(Request $request, ManualFulfillmentReview $review, LatePaymentBalanceConversion $conversion): RedirectResponse
+    {
+        Gate::authorize('resolve', $review);
+        $actor = $request->attributes->get('adminUser');
+        abort_unless($actor?->role === UserRole::Owner, 403);
+        $redirect = to_route('admin.manual-fulfillment-reviews.show', $review);
+        $validator = Validator::make($request->only('password', 'balance_reason', 'balance_confirm'), [
+            'password' => ['required', 'string', 'max:1024'],
+            'balance_reason' => ['required', 'string', 'max:2000'],
+            'balance_confirm' => ['accepted'],
+        ]);
+        if ($validator->fails()) {
+            return $redirect->withErrors($validator);
+        }
+
+        $data = $validator->validated();
+        try {
+            $conversion->convert($review, $actor, $data['password'], $data['balance_reason'], $request->ip());
+        } catch (ValidationException $exception) {
+            return $redirect->withErrors($exception->errors());
+        } catch (InvalidOrderTransition $exception) {
+            return $redirect->withErrors(['balance_conversion' => $exception->getMessage()]);
+        } catch (StoreBalanceProjectionMismatchException|UsdtBalanceProjectionMismatchException|UsdtBalanceFrozenException) {
+            return $redirect->withErrors(['balance_conversion' => 'Saldo pelanggan belum bisa dikreditkan. Periksa pembekuan atau rekonsiliasi saldo.']);
+        }
+
+        return $redirect->with('status', 'Pembayaran dialihkan ke saldo pelanggan. Tidak ada transfer keluar.');
     }
 
     public function provideCredentials(Request $request, ManualFulfillmentReview $review, ManualFulfillmentResolutionService $resolutions): RedirectResponse

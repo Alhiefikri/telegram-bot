@@ -27,7 +27,9 @@
         <x-admin-dashboard.card as="section" padding="compact" shadow="sm" class="mt-4">
             <p class="text-xs font-medium text-admin-muted">Manual Fulfillment Review</p>
             <h1 class="mt-1 text-2xl font-semibold tracking-tight text-admin-ink">{{ $review->order->invoice_number }}</h1>
-            @if ($review->reason === \App\Models\ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE)
+            @if ($review->state === \App\Models\ManualFulfillmentReview::STATE_CREDITED_TO_BALANCE)
+                <x-admin-dashboard.notice tone="success" class="mt-4">Pembayaran sudah menjadi saldo pelanggan. Invoice ini tidak bisa dipenuhi atau direfund lagi.</x-admin-dashboard.notice>
+            @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE)
                 <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran sudah diterima. Lengkapi akun lokal dengan email yang belum pernah dialokasikan kepada pelanggan ini untuk Product yang sama. Password berbeda tetap dihitung sebagai email yang sama.</x-admin-dashboard.notice>
             @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_MANUAL_UNLIMITED)
                 <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran dan pengiriman adalah status terpisah. Lengkapi seluruh akun lokal yang kurang; bot mengirim setelah semua unit siap.</x-admin-dashboard.notice>
@@ -44,7 +46,7 @@
             @endif
             <dl class="mt-5 grid gap-3 sm:grid-cols-2">
                 <div><dt class="text-xs font-medium text-admin-muted">Pembeli</dt><dd class="text-sm font-semibold text-admin-ink">{{ $review->order->customer?->first_name ?: 'Pelanggan' }} @if ($review->order->customer?->telegram_id) · Telegram ID {{ $review->order->customer->telegram_id }} @endif</dd></div>
-                <div><dt class="text-xs font-medium text-admin-muted">Status review</dt><dd class="text-sm font-semibold text-admin-ink">{{ $review->state }}</dd></div>
+                <div><dt class="text-xs font-medium text-admin-muted">Status review</dt><dd class="text-sm font-semibold text-admin-ink">{{ $review->state === \App\Models\ManualFulfillmentReview::STATE_CREDITED_TO_BALANCE ? 'Dialihkan ke saldo' : $review->state }}</dd></div>
                 <div><dt class="text-xs font-medium text-admin-muted">Alasan</dt><dd class="text-sm font-semibold text-admin-ink">{{ $review->reason }}</dd></div>
                 <div><dt class="text-xs font-medium text-admin-muted">Jumlah</dt><dd class="text-sm font-semibold text-admin-ink">{{ $amount }}</dd></div>
                 <div><dt class="text-xs font-medium text-admin-muted">Provider</dt><dd class="text-sm font-semibold text-admin-ink">{{ strtoupper($review->payment->provider) }}</dd></div>
@@ -65,6 +67,9 @@
                 @endif
                 @if ($review->refund_provider_reference)
                     <div class="sm:col-span-2"><dt class="text-xs font-medium text-admin-muted">Refund provider</dt><dd class="text-sm font-semibold text-admin-ink">{{ $review->refund_provider_reference }} ({{ $review->refund_provider_result }})</dd></div>
+                @endif
+                @if ($review->balance_credit_reference)
+                    <div><dt class="text-xs font-medium text-admin-muted">Referensi kredit saldo</dt><dd class="break-all font-mono text-xs">{{ $review->balance_credit_reference }}</dd></div>
                 @endif
             </dl>
             @if ($retryItems->isNotEmpty())
@@ -189,6 +194,34 @@
                 </x-admin-dashboard.card>
             @endif
         @endcan
+        @if ($showBalanceConversion)
+            <x-admin-dashboard.card as="section" padding="compact" shadow="sm" class="mt-4">
+                <h2 class="text-lg font-semibold text-admin-ink">Alihkan ke saldo</h2>
+                @if ($balanceQuote === null)
+                    <p class="mt-2 text-sm text-admin-ink">Pengalihan belum tersedia. Periksa bukti waktu bayar, pengiriman, dan refund sebelum menentukan tindakan lain.</p>
+                @else
+                    <p class="mt-2 text-sm text-admin-ink"><strong>{{ $balanceAmount }}</strong> akan masuk ke Saldo {{ $balanceQuote['currency'] }} pembeli. Akun dari invoice ini tidak dikirim dan tidak ada transfer keluar.</p>
+                    <p class="mt-1 text-sm text-admin-ink">Waktu bayar terverifikasi: {{ $balanceQuote['paid_at']->format('d M Y H:i:s T') }}.</p>
+                    <form method="POST" action="{{ route('admin.manual-fulfillment-reviews.balance', $review) }}" class="mt-4 grid gap-4">
+                        @csrf
+                        <x-admin-dashboard.field-label>
+                            Alasan pengalihan
+                            <x-admin-dashboard.textarea name="balance_reason" required maxlength="2000" class="mt-1" />
+                        </x-admin-dashboard.field-label>
+                        <label class="flex min-h-11 items-center gap-3 text-sm text-admin-ink">
+                            <input type="checkbox" name="balance_confirm" value="1" required>
+                            <span>Pelanggan setuju menerima saldo. Pembayaran ini belum dikreditkan atau dikembalikan di luar review.</span>
+                        </label>
+                        <x-admin-dashboard.field-label>
+                            Password Owner
+                            <x-admin-dashboard.input type="password" name="password" required maxlength="1024" autocomplete="current-password" class="mt-1 min-h-11" />
+                        </x-admin-dashboard.field-label>
+                        <x-admin-dashboard.button type="submit" variant="primary" class="min-h-11">Alihkan {{ $balanceAmount }} ke saldo</x-admin-dashboard.button>
+                    </form>
+                @endif
+            </x-admin-dashboard.card>
+        @endif
+
         @can('resolve', $review)
             @if ($review->state === \App\Models\ManualFulfillmentReview::STATE_PENDING)
                 <x-admin-dashboard.card as="section" padding="compact" shadow="sm" class="mt-4">

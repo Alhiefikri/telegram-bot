@@ -147,10 +147,15 @@ final class AdminProductWorkspaceTest extends TestCase
     {
         $this->manager();
         $product = $this->tieredProduct();
+        $product->update([
+            'product_family_id' => ProductFamily::factory()->create()->id,
+            'family_option_label' => 'ChatGPT Plus 12 Bulan',
+        ]);
         $this->get(route('admin.products.workspace', $product))->assertOk()->assertSee('Label tombol Plan Telegram');
 
         $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => 'Plus 12 bulan'])
             ->assertOk()->assertJsonPath('workspace.product.telegram_plan_button_label', 'Plus 12 bulan');
+        $this->assertSame('ChatGPT Plus 12 Bulan', $product->fresh()->family_option_label);
         foreach ([str_repeat('W', 21), "Plus\n12 bulan"] as $invalid) {
             $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => $invalid])
                 ->assertUnprocessable()->assertJsonValidationErrors('telegram_plan_button_label');
@@ -160,6 +165,7 @@ final class AdminProductWorkspaceTest extends TestCase
         $this->saveSection($product, 'appearance', ['telegram_plan_button_label' => '  '])
             ->assertOk()->assertJsonPath('workspace.product.telegram_plan_button_label', null);
         $this->assertNull($product->fresh()->telegram_plan_button_label);
+        $this->assertSame('ChatGPT Plus 12 Bulan', $product->fresh()->family_option_label);
     }
 
     public function test_manual_price_save_preserves_detail_appearance_and_omitted_tiers(): void
