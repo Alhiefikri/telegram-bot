@@ -196,6 +196,8 @@ return [
         'production_base_url' => 'https://klikqris.com/api',
         'production_api_key' => env('KLIKQRIS_PRODUCTION_API_KEY'),
         'production_merchant_id' => env('KLIKQRIS_PRODUCTION_MERCHANT_ID'),
+        'pulse_live_api_key' => env('KLIKQRIS_PULSE_LIVE_API_KEY'),
+        'pulse_live_merchant_id' => env('KLIKQRIS_PULSE_LIVE_MERCHANT_ID'),
         'production_callback_url' => 'https://lhiestore.web.id/api/webhook/klikqris',
         'production_allowed_hosts' => ['klikqris.com'],
         'production_callback_allowed_hosts' => ['lhiestore.web.id'],

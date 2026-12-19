@@ -3,16 +3,32 @@
 namespace App\Services\KlikQris;
 
 use App\Enums\KlikQrisEnvironment;
+use App\Models\Payment;
+use App\Models\StoreBalanceTopUp;
 use UnexpectedValueException;
 
-final class KlikQrisPulseSandbox
+final class KlikQrisPulse
 {
-    public const PATH = '/api/pulse/sandbox';
+    public const SANDBOX_PATH = '/api/pulse/sandbox';
 
-    public static function uses(KlikQrisEnvironment $environment): bool
+    public const LIVE_URL = 'https://klikqris.com/api/pulse';
+
+    public static function usesSandbox(KlikQrisEnvironment $environment): bool
     {
         return $environment === KlikQrisEnvironment::Sandbox
-            && rtrim((string) config($environment->configKey('base_url')), '/') === 'https://klikqris.com'.self::PATH;
+            && rtrim((string) config($environment->configKey('base_url')), '/') === 'https://klikqris.com'.self::SANDBOX_PATH;
+    }
+
+    public static function liveConfigured(): bool
+    {
+        return filled(config('services.klikqris.pulse_live_api_key'))
+            && filled(config('services.klikqris.pulse_live_merchant_id'));
+    }
+
+    public static function uses(KlikQrisEnvironment $environment, Payment|StoreBalanceTopUp $target): bool
+    {
+        return self::usesSandbox($environment)
+            || ($environment === KlikQrisEnvironment::Production && $target->klikqris_pulse_live === true);
     }
 
     public static function assertCreateInput(string $orderId, int $amount): void

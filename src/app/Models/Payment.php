@@ -93,6 +93,7 @@ class Payment extends Model
             'provider_expires_at' => 'datetime',
             'provider_payment_number' => 'encrypted',
             'klikqris_transaction_signature' => 'encrypted',
+            'klikqris_pulse_live' => 'boolean',
             'provider_create_attempted_at' => 'datetime',
             'klikqris_status_failure_count' => 'integer',
             'klikqris_status_next_check_at' => 'datetime',

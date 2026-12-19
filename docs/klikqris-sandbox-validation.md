@@ -167,3 +167,11 @@ The final 12/12 qualification evidence from issue #197 and its follow-up is pres
 ## 12. Production authorization
 
 This runbook is for sandbox validation only. Passing every step does not authorize production credentials, production bot usage, production mode, production rollout, production deployment, or production payment enablement.
+
+### Pulse Live cutover
+
+Apply the payment and top-up migration before configuring `KLIKQRIS_PULSE_LIVE_API_KEY` and `KLIKQRIS_PULSE_LIVE_MERCHANT_ID` together in the backend. Keep `KLIKQRIS_PRODUCTION_API_KEY` and `KLIKQRIS_PRODUCTION_MERCHANT_ID` for existing PG transactions and PG reporting. If KlikQRIS is already the selected provider, restarting with the complete Pulse pair switches new QRIS invoices and top-ups to Pulse. Deploy with the pair unset if the cutover is scheduled separately.
+
+Pulse sends paid notifications to `/api/webhook/klikqris`. Checkout, manual status checks, and reconciliation share a rolling limit of 25 outbound Pulse requests per minute in the production Redis cache. Keep that cache shared across workers and instances that use the same public egress IP. Other applications sharing that IP must fit within the provider's combined 30-request limit.
+
+After authorizing the cutover, verify a small controlled top-up and an order paid by scanning the QR directly in Telegram: match the provider total, confirm exactly one credit or sale, and confirm receipt and delivery of the test product credentials. If new Pulse transactions must be paused, select another ready provider in the Admin Dashboard and keep both credential pairs available so existing invoices can finish reconciliation.

@@ -996,7 +996,7 @@ class KlikQrisNativeQrisService
                 'provider_create_state' => $isPayableCreated ? 'created' : $nonPayableState,
                 'provider_create_last_error' => $isPayableCreated ? null : $nonPayableState,
             ];
-            if (KlikQrisPulseSandbox::uses($transaction->environment())) {
+            if (KlikQrisPulse::uses($transaction->environment(), $lockedPayment)) {
                 $paymentUpdates['provider_reference'] = $transaction->providerReference();
             }
 
@@ -1052,12 +1052,14 @@ class KlikQrisNativeQrisService
                 return false;
             }
 
-            $lockedPayment->update([
+            $lockedPayment->forceFill([
                 'provider_create_state' => 'creating',
+                'klikqris_pulse_live' => $lockedPayment->klikqris_pulse_live
+                    || (KlikQrisEnvironment::Production->isRuntimeAllowed() && KlikQrisPulse::liveConfigured()),
                 'provider_create_attempted_at' => now(),
                 'provider_create_initial_error' => null,
                 'provider_create_last_error' => null,
-            ]);
+            ])->save();
 
             return true;
         });
@@ -1565,6 +1567,8 @@ class KlikQrisNativeQrisService
             $locked->forceFill([
                 'status' => StoreBalanceTopUpStatus::Pending,
                 'provider_create_state' => 'creating',
+                'klikqris_pulse_live' => $locked->klikqris_pulse_live
+                    || (KlikQrisEnvironment::Production->isRuntimeAllowed() && KlikQrisPulse::liveConfigured()),
                 'provider_create_attempted_at' => now(),
                 'provider_create_last_error' => null,
                 'provider_create_initial_error' => null,

@@ -53,6 +53,19 @@ final class KlikQrisSandboxScenarios
         config()->set('queue.default', 'database');
     }
 
+    public static function configureReadyPulseLive(): void
+    {
+        self::configureReadyProduction();
+        config()->set([
+            'services.klikqris.production_base_url' => 'https://klikqris.com/api',
+            'services.klikqris.production_allowed_hosts' => ['klikqris.com'],
+            'services.klikqris.production_callback_url' => 'https://store.example.com/api/webhook/klikqris',
+            'services.klikqris.production_callback_allowed_hosts' => ['store.example.com'],
+            'services.klikqris.pulse_live_api_key' => 'pulse-live-test-key',
+            'services.klikqris.pulse_live_merchant_id' => 'pulse-live-test-merchant',
+        ]);
+    }
+
     /**
      * Select KlikQRIS as the store payment provider.
      *

@@ -26,6 +26,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\KlikQrisSandboxScenarios;
 use Tests\Support\TelegramBotTestSupport;
 
@@ -51,15 +52,25 @@ final class StoreBalanceTopUpQuoteRegressionTest extends TelegramBotTestSupport
         Http::preventStrayRequests();
     }
 
-    public function test_pulse_sandbox_top_up_displays_gross_total_and_credits_principal_once(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_pulse_top_up_displays_gross_total_and_credits_principal_once(bool $live): void
     {
-        $base = 'https://klikqris.com/api/pulse/sandbox';
-        $callbackUrl = 'https://sandbox.example.com/api/webhook/klikqris/sandbox';
-        config()->set([
-            'services.klikqris.sandbox_base_url' => $base,
-            'services.klikqris.sandbox_callback_url' => $callbackUrl,
-            'services.klikqris.sandbox_callback_allowed_hosts' => ['sandbox.example.com'],
-        ]);
+        $base = 'https://klikqris.com/api/pulse';
+        $webhook = '/api/webhook/klikqris';
+        $callbackUrl = 'https://store.example.com'.$webhook;
+        if ($live) {
+            KlikQrisSandboxScenarios::configureReadyPulseLive();
+        } else {
+            $base .= '/sandbox';
+            $webhook .= '/sandbox';
+            $callbackUrl = 'https://sandbox.example.com'.$webhook;
+            config()->set([
+                'services.klikqris.sandbox_base_url' => $base,
+                'services.klikqris.sandbox_callback_url' => $callbackUrl,
+                'services.klikqris.sandbox_callback_allowed_hosts' => ['sandbox.example.com'],
+            ]);
+        }
 
         $topUp = $this->makePendingTopUp();
         $invoice = [
@@ -83,6 +94,7 @@ final class StoreBalanceTopUpQuoteRegressionTest extends TelegramBotTestSupport
         ]);
 
         $quote = $this->lifecycle($topUp)->payable();
+        $this->assertSame($live, $topUp->fresh()->klikqris_pulse_live);
         $this->assertSame($invoice['qris_url'], $topUp->fresh()->provider_qris_url);
         $this->assertSame($invoice['reference_no'], $topUp->fresh()->provider_reference);
         $this->assertSame(self::AMOUNT + 300, $quote?->totalAmount());
@@ -94,13 +106,13 @@ final class StoreBalanceTopUpQuoteRegressionTest extends TelegramBotTestSupport
             && $request['callback_url'] === $callbackUrl);
 
         $callback = array_replace($paid, ['payment_date' => now()->toISOString()]);
-        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['signature' => 'wrong']))->assertUnauthorized();
-        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['total_amount' => self::AMOUNT]))->assertOk();
+        $this->postJson($webhook, array_replace($callback, ['signature' => 'wrong']))->assertUnauthorized();
+        $this->postJson($webhook, array_replace($callback, ['total_amount' => self::AMOUNT]))->assertOk();
         $this->assertSame(0, StoreBalanceEntry::query()->count());
         Http::assertSentCount(1);
 
-        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
-        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->postJson($webhook, $callback)->assertOk();
+        $this->postJson($webhook, $callback)->assertOk();
         $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
         $credit = StoreBalanceEntry::query()->sole();
         $this->assertSame(StoreBalanceEntryKind::TopUpCredit, $credit->kind);

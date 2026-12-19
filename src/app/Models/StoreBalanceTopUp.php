@@ -76,6 +76,7 @@ class StoreBalanceTopUp extends Model
             'provider_qris_url' => 'encrypted',
             'provider_qris_payload' => 'encrypted',
             'provider_signature' => 'encrypted',
+            'klikqris_pulse_live' => 'boolean',
             'provider_created_at' => 'datetime',
             'provider_expires_at' => 'datetime',
             'expires_at' => 'datetime',

@@ -406,7 +406,7 @@ final readonly class KlikQrisTransaction
             throw new UnexpectedValueException('KlikQRIS total_amount mismatch.');
         }
 
-        if (KlikQrisPulseSandbox::uses($this->environment) && $payment->provider_reference !== null
+        if (KlikQrisPulse::uses($this->environment, $payment) && $payment->provider_reference !== null
             && (string) $payment->provider_reference !== $this->providerReference) {
             throw new UnexpectedValueException('Pulse provider reference mismatch.');
         }

@@ -50,15 +50,26 @@ class KlikQrisWebhookTest extends TestCase
         $this->travelTo('2026-07-28 07:05:00');
     }
 
-    public function test_pulse_checkout_creates_payable_qr_and_settles_once_through_signed_webhook(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_pulse_checkout_creates_payable_qr_and_settles_once_through_signed_webhook(bool $live): void
     {
-        $this->configurePulseSandbox();
+        if ($live) {
+            KlikQrisSandboxScenarios::configureReadyPulseLive();
+        } else {
+            $this->configurePulseSandbox();
+        }
+        $base = $live ? 'https://klikqris.com/api/pulse' : 'https://klikqris.com/api/pulse/sandbox';
+        $webhook = $live ? '/api/webhook/klikqris' : '/api/webhook/klikqris/sandbox';
+        $callbackUrl = $live ? 'https://store.example.com'.$webhook : 'https://sandbox.example.com'.$webhook;
+        $key = $live ? 'pulse-live-test-key' : 'test-only-key';
+        $merchant = $live ? 'pulse-live-test-merchant' : 'merchant-test';
         Queue::fake();
         $payment = $this->newPulsePayment();
         $invoice = $this->pulseInvoice($payment);
         Http::fake([
-            'https://klikqris.com/api/pulse/sandbox/create' => Http::response(['status' => true, 'data' => $invoice]),
-            'https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref => Http::response([
+            $base.'/create' => Http::response(['status' => true, 'data' => $invoice]),
+            $base.'/status/'.$payment->merchant_ref => Http::response([
                 'status' => true,
                 'data' => array_replace($invoice, ['status' => 'PAID', 'paid_at' => '2026-07-28 14:05:00']),
             ]),
@@ -68,16 +79,17 @@ class KlikQrisWebhookTest extends TestCase
         $this->assertSame($invoice['qris_url'], $service->lifecycle($payment)->payable()?->qrisUrl());
         $this->assertSame(10000, $service->classify($payment->fresh())->payable()?->totalAmount());
         $this->assertSame($invoice['reference_no'], $payment->fresh()->provider_reference);
+        $this->assertSame($live, $payment->fresh()->klikqris_pulse_live);
         $this->assertSame(0, $payment->fresh()->provider_fee);
         Http::assertSent(fn (Request $request) => $request->method() === 'POST'
-            && $request->url() === 'https://klikqris.com/api/pulse/sandbox/create'
+            && $request->url() === $base.'/create'
             && $request->hasHeader('Content-Type', 'application/json')
-            && $request->hasHeader('x-api-key', 'test-only-key')
-            && $request->hasHeader('id_merchant', 'merchant-test')
+            && $request->hasHeader('x-api-key', $key)
+            && $request->hasHeader('id_merchant', $merchant)
             && $request['order_id'] === $payment->merchant_ref
-            && $request['id_merchant'] === 'merchant-test'
+            && $request['id_merchant'] === $merchant
             && $request['amount'] === 10000
-            && $request['callback_url'] === 'https://sandbox.example.com/api/webhook/klikqris/sandbox');
+            && $request['callback_url'] === $callbackUrl);
 
         $callback = array_replace($invoice, [
             'status' => 'PAID',
@@ -85,30 +97,81 @@ class KlikQrisWebhookTest extends TestCase
             'payer_name' => 'PRIVATE-PAYER',
             'rrn' => 'PRIVATE-RRN',
         ]);
-        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['signature' => 'invalid']))->assertUnauthorized();
-        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['amount' => 9999]))->assertOk();
-        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['status' => 'SUCCESS']))->assertOk();
+        $this->postJson($webhook, array_replace($callback, ['signature' => 'invalid']))->assertUnauthorized();
+        $this->postJson($webhook, array_replace($callback, ['amount' => 9999]))->assertOk();
+        $this->postJson($webhook, array_replace($callback, ['status' => 'SUCCESS']))->assertOk();
+        if ($live) {
+            $this->postJson($webhook, array_replace($callback, ['reference_no' => 'different-reference']))->assertOk();
+        }
         $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
         Http::assertSentCount(1);
 
-        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
-        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->postJson($webhook, $callback)->assertOk();
+        $this->postJson($webhook, $callback)->assertOk();
         $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
         $this->assertSame(PaymentStatus::Paid, $payment->order->fresh()->payment_status);
         $this->assertSame(1, ExternalMoneyReceipt::query()->count());
         Queue::assertPushed(SendTelegramReceipt::class, 1);
         Http::assertSentCount(2);
         Http::assertSent(fn (Request $request) => $request->method() === 'GET'
-            && $request->url() === 'https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref
+            && $request->url() === $base.'/status/'.$payment->merchant_ref
             && $request->hasHeader('Content-Type', 'application/json')
-            && $request->hasHeader('x-api-key', 'test-only-key')
-            && $request->hasHeader('id_merchant', 'merchant-test'));
+            && $request->hasHeader('x-api-key', $key)
+            && $request->hasHeader('id_merchant', $merchant));
         $this->assertStringNotContainsString('PRIVATE-', PaymentEvent::query()->pluck('raw_payload')->toJson());
     }
 
-    public function test_pulse_create_timeout_recovers_the_original_invoice_by_order_id_only(): void
+    public function test_existing_pg_payment_keeps_legacy_credentials_and_endpoint_when_pulse_live_is_configured(): void
     {
-        $this->configurePulseSandbox();
+        KlikQrisSandboxScenarios::configureReadyPulseLive();
+        $payment = $this->payableKlikQrisPayment();
+        $url = 'https://klikqris.com/api/qris/status/'.rawurlencode($payment->merchant_ref);
+        Http::fake([$url => Http::response(KlikQrisSandboxScenarios::statusPayload($payment, [
+            'amount' => 10000,
+            'total_amount' => 10016,
+        ]))])->preventStrayRequests();
+
+        $this->assertTrue(app(KlikQrisClient::class)->transactionStatus($payment)->isSuccess());
+        Http::assertSent(fn (Request $request) => $request->url() === $url
+            && $request->hasHeader('x-api-key', 'production-test-key'));
+    }
+
+    public function test_pulse_live_budget_is_shared_between_create_and_status(): void
+    {
+        KlikQrisSandboxScenarios::configureReadyPulseLive();
+        $payment = $this->newPulsePayment();
+        $invoice = $this->pulseInvoice($payment);
+        Http::fake([
+            'https://klikqris.com/api/pulse/create' => Http::response(['status' => true, 'data' => $invoice]),
+            'https://klikqris.com/api/pulse/status/*' => Http::response(['status' => true, 'data' => $invoice]),
+        ])->preventStrayRequests();
+        $this->assertTrue(app(KlikQrisNativeQrisService::class)->lifecycle($payment)->isPayable());
+        $client = app(KlikQrisClient::class);
+        for ($i = 0; $i < 24; $i++) {
+            $client->transactionStatus($payment->fresh());
+        }
+
+        try {
+            $client->transactionStatus($payment->fresh());
+            $this->fail('A request over the shared budget must be deferred.');
+        } catch (KlikQrisStatusUnavailableException) {
+            Http::assertSentCount(25);
+        }
+        $this->travel(60)->seconds();
+        $this->assertSame('PENDING', $client->transactionStatus($payment->fresh())->status());
+        Http::assertSentCount(26);
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_pulse_create_timeout_recovers_the_original_invoice_by_order_id_only(bool $live): void
+    {
+        if ($live) {
+            KlikQrisSandboxScenarios::configureReadyPulseLive();
+        } else {
+            $this->configurePulseSandbox();
+        }
+        $base = 'https://klikqris.com/api/pulse'.($live ? '' : '/sandbox');
         $payment = $this->newPulsePayment();
         $invoice = $this->pulseInvoice($payment);
         $requests = [];
@@ -123,10 +186,11 @@ class KlikQrisWebhookTest extends TestCase
 
         $service = app(KlikQrisNativeQrisService::class);
         $service->lifecycle($payment);
+        $this->assertSame($live, $payment->fresh()->klikqris_pulse_live);
         $this->assertSame($invoice['qris_url'], $service->lifecycle($payment->fresh())->payable()?->qrisUrl());
         $this->assertSame([
-            'POST https://klikqris.com/api/pulse/sandbox/create',
-            'GET https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref,
+            'POST '.$base.'/create',
+            'GET '.$base.'/status/'.$payment->merchant_ref,
         ], $requests);
     }
 

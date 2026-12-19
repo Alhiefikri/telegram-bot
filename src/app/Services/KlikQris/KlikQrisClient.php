@@ -30,19 +30,13 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
 
     public function createTransaction(Payment $payment): KlikQrisTransaction
     {
-        try {
-            $this->assertReady();
-        } catch (Throwable $exception) {
-            throw new KlikQrisCreatePreRequestException('KlikQRIS create request was not sent: readiness failed.', $exception);
-        }
-        if (KlikQrisPulseSandbox::uses($this->environment)) {
-            KlikQrisPulseSandbox::assertCreateInput((string) $payment->merchant_ref, (int) $payment->amount);
-        }
+        $pulse = KlikQrisPulse::uses($this->environment, $payment);
+        $this->prepareCreate($pulse, (string) $payment->merchant_ref, (int) $payment->amount);
 
         try {
             $body = [
                 'order_id' => $payment->merchant_ref,
-                'id_merchant' => $this->merchantId(),
+                'id_merchant' => $this->merchantId($pulse),
                 'amount' => (int) $payment->amount,
                 'keterangan' => 'Payment '.$payment->merchant_ref,
             ];
@@ -51,7 +45,7 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
                 $body['callback_url'] = $callbackUrl;
             }
 
-            $response = $this->request()->post($this->transactionEndpoint('/create'), $body);
+            $response = $this->request($pulse)->post($this->transactionEndpoint('/create', $pulse), $body);
         } catch (ConnectionException $exception) {
             throw new KlikQrisCreateOutcomeUnknownException('KlikQRIS create outcome is unknown: connection error.', $exception);
         } catch (Throwable $exception) {
@@ -60,12 +54,13 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
 
         $this->throwIfCreateHttpFailed($response);
 
-        return $this->parseCreateResponse($response, $payment);
+        return $this->parseCreateResponse($response, $payment, $pulse);
     }
 
     public function transactionStatus(Payment $payment): KlikQrisTransaction
     {
-        $this->assertReady();
+        $pulse = KlikQrisPulse::uses($this->environment, $payment);
+        $this->assertReady($pulse);
 
         $attempt = 0;
         $maxAttempts = ProviderVerificationProfiles::budget()['max_attempts'];
@@ -74,10 +69,11 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
             $attempt++;
 
             try {
-                $response = $this->request()->get($this->transactionEndpoint('/status/'.rawurlencode((string) $payment->merchant_ref)));
-                $this->throwIfHttpFailed($response, 'status');
+                $this->reservePulseRequest($pulse);
+                $response = $this->request($pulse)->get($this->transactionEndpoint('/status/'.rawurlencode((string) $payment->merchant_ref), $pulse));
+                $this->throwIfHttpFailed($response, 'status', $pulse);
 
-                return $this->parseStatusResponse($response, $payment);
+                return $this->parseStatusResponse($response, $payment, $pulse);
             } catch (Throwable $exception) {
                 if ($attempt >= $maxAttempts || ! $this->shouldRetryStatus($exception)) {
                     if ($this->shouldRetryStatus($exception)) {
@@ -98,19 +94,13 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
 
     public function createTopUpTransaction(StoreBalanceTopUp $topUp): KlikQrisTransaction
     {
-        try {
-            $this->assertReady();
-        } catch (Throwable $exception) {
-            throw new KlikQrisCreatePreRequestException('KlikQRIS top-up create request was not sent: readiness failed.', $exception);
-        }
-        if (KlikQrisPulseSandbox::uses($this->environment)) {
-            KlikQrisPulseSandbox::assertCreateInput((string) $topUp->merchant_ref, (int) $topUp->amount);
-        }
+        $pulse = KlikQrisPulse::uses($this->environment, $topUp);
+        $this->prepareCreate($pulse, (string) $topUp->merchant_ref, (int) $topUp->amount);
 
         try {
             $body = [
                 'order_id' => $topUp->merchant_ref,
-                'id_merchant' => $this->merchantId(),
+                'id_merchant' => $this->merchantId($pulse),
                 'amount' => (int) $topUp->amount,
                 'keterangan' => 'Balance top-up '.$topUp->merchant_ref,
             ];
@@ -119,7 +109,7 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
                 $body['callback_url'] = $callbackUrl;
             }
 
-            $response = $this->request()->post($this->transactionEndpoint('/create'), $body);
+            $response = $this->request($pulse)->post($this->transactionEndpoint('/create', $pulse), $body);
         } catch (ConnectionException $exception) {
             throw new KlikQrisCreateOutcomeUnknownException('KlikQRIS top-up create outcome is unknown: connection error.', $exception);
         } catch (Throwable $exception) {
@@ -128,12 +118,13 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
 
         $this->throwIfCreateHttpFailed($response);
 
-        return $this->parseCreateTopUpResponse($response, $topUp);
+        return $this->parseCreateTopUpResponse($response, $topUp, $pulse);
     }
 
     public function topUpTransactionStatus(StoreBalanceTopUp $topUp): KlikQrisTransaction
     {
-        $this->assertReady();
+        $pulse = KlikQrisPulse::uses($this->environment, $topUp);
+        $this->assertReady($pulse);
 
         $attempt = 0;
         $maxAttempts = ProviderVerificationProfiles::budget()['max_attempts'];
@@ -142,10 +133,11 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
             $attempt++;
 
             try {
-                $response = $this->request()->get($this->transactionEndpoint('/status/'.rawurlencode((string) $topUp->merchant_ref)));
-                $this->throwIfHttpFailed($response, 'status');
+                $this->reservePulseRequest($pulse);
+                $response = $this->request($pulse)->get($this->transactionEndpoint('/status/'.rawurlencode((string) $topUp->merchant_ref), $pulse));
+                $this->throwIfHttpFailed($response, 'status', $pulse);
 
-                return $this->parseTopUpStatusResponse($response, $topUp);
+                return $this->parseTopUpStatusResponse($response, $topUp, $pulse);
             } catch (Throwable $exception) {
                 if ($attempt >= $maxAttempts || ! $this->shouldRetryStatus($exception)) {
                     if ($this->shouldRetryStatus($exception)) {
@@ -353,45 +345,69 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         return Cache::remember($key, $seconds, $callback);
     }
 
-    private function assertReady(): void
+    private function prepareCreate(bool $pulse, string $reference, int $amount): void
+    {
+        if ($pulse) {
+            KlikQrisPulse::assertCreateInput($reference, $amount);
+        }
+        try {
+            $this->assertReady($pulse);
+            $this->reservePulseRequest($pulse);
+        } catch (Throwable $exception) {
+            throw new KlikQrisCreatePreRequestException('KlikQRIS create request was not sent: configuration or request budget unavailable.', $exception);
+        }
+    }
+
+    private function reservePulseRequest(bool $pulse): void
+    {
+        if ($this->isPulseLive($pulse)) {
+            KlikQrisPulseRequestBudget::reserve();
+        }
+    }
+
+    private function assertReady(bool $pulse = false): void
     {
         try {
             $this->readiness->forEnvironment($this->environment)->assertReady(
                 'KlikQRIS '.$this->environment->label().' environment is not ready.',
             );
+            if ($this->isPulseLive($pulse) && ! KlikQrisPulse::liveConfigured()) {
+                throw new RuntimeException('Pulse Live credentials are unavailable.');
+            }
         } catch (Throwable $exception) {
             throw new RuntimeException('KlikQRIS '.$this->environment->label().' environment is not ready: configuration unavailable.', previous: $exception);
         }
     }
 
-    private function request(): PendingRequest
+    private function request(?bool $pulse = null): PendingRequest
     {
+        $pulse ??= KlikQrisPulse::usesSandbox($this->environment);
         $budget = ProviderVerificationProfiles::budget();
 
         return ProviderVerificationProfiles::prepareRequest(
-            $this->authenticatedRequest(),
+            $this->authenticatedRequest($pulse),
             $budget['timeout_seconds'],
             $budget['connect_timeout_seconds'],
         );
     }
 
-    private function authenticatedRequest(): PendingRequest
+    private function authenticatedRequest(bool $pulse): PendingRequest
     {
         $request = Http::asJson()->acceptJson()->withHeaders([
-            'x-api-key' => $this->apiKey(),
-            'id_merchant' => $this->merchantId(),
+            'x-api-key' => $this->apiKey($pulse),
+            'id_merchant' => $this->merchantId($pulse),
         ]);
 
-        return KlikQrisPulseSandbox::uses($this->environment) ? $request->withoutRedirecting() : $request;
+        return $pulse ? $request->withoutRedirecting() : $request;
     }
 
-    private function throwIfHttpFailed(Response $response, string $operation): void
+    private function throwIfHttpFailed(Response $response, string $operation, bool $pulse): void
     {
         if (! $response->failed()) {
             return;
         }
 
-        if ($operation === 'status' && $response->status() === 429 && KlikQrisPulseSandbox::uses($this->environment)) {
+        if ($operation === 'status' && $response->status() === 429 && $pulse) {
             throw new KlikQrisStatusUnavailableException;
         }
         if ($operation === 'status') {
@@ -416,11 +432,11 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         );
     }
 
-    private function parseCreateResponse(Response $response, Payment $payment): KlikQrisTransaction
+    private function parseCreateResponse(Response $response, Payment $payment, bool $pulse): KlikQrisTransaction
     {
         $payload = $this->jsonPayload($response, 'create');
         try {
-            $transaction = KlikQrisTransaction::fromCreatePayload($this->transactionPayload($payload), $this->environment);
+            $transaction = KlikQrisTransaction::fromCreatePayload($this->transactionPayload($payload, $pulse), $this->environment);
             $transaction->assertMatches($payment);
 
             return $transaction;
@@ -429,11 +445,11 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         }
     }
 
-    private function parseCreateTopUpResponse(Response $response, StoreBalanceTopUp $topUp): KlikQrisTransaction
+    private function parseCreateTopUpResponse(Response $response, StoreBalanceTopUp $topUp, bool $pulse): KlikQrisTransaction
     {
         $payload = $this->jsonPayload($response, 'create');
         try {
-            $transaction = KlikQrisTransaction::fromCreatePayload($this->transactionPayload($payload), $this->environment);
+            $transaction = KlikQrisTransaction::fromCreatePayload($this->transactionPayload($payload, $pulse), $this->environment);
             $transaction->assertMatchesTopUp($topUp);
 
             return $transaction;
@@ -442,12 +458,12 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         }
     }
 
-    private function parseStatusResponse(Response $response, Payment $payment): KlikQrisTransaction
+    private function parseStatusResponse(Response $response, Payment $payment, bool $pulse): KlikQrisTransaction
     {
         $payload = $this->jsonPayload($response, 'status');
 
         try {
-            $transaction = KlikQrisTransaction::fromStatusPayload($this->transactionPayload($payload), $this->environment);
+            $transaction = KlikQrisTransaction::fromStatusPayload($this->transactionPayload($payload, $pulse), $this->environment);
             $transaction->assertMatches($payment);
 
             return $transaction;
@@ -459,12 +475,12 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         }
     }
 
-    private function parseTopUpStatusResponse(Response $response, StoreBalanceTopUp $topUp): KlikQrisTransaction
+    private function parseTopUpStatusResponse(Response $response, StoreBalanceTopUp $topUp, bool $pulse): KlikQrisTransaction
     {
         $payload = $this->jsonPayload($response, 'status');
 
         try {
-            $transaction = KlikQrisTransaction::fromStatusPayload($this->transactionPayload($payload), $this->environment);
+            $transaction = KlikQrisTransaction::fromStatusPayload($this->transactionPayload($payload, $pulse), $this->environment);
             $transaction->assertMatchesTopUp($topUp);
 
             return $transaction;
@@ -477,9 +493,9 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
     }
 
     /** @param array<mixed> $payload */
-    private function transactionPayload(array $payload): array
+    private function transactionPayload(array $payload, bool $pulse): array
     {
-        return KlikQrisPulseSandbox::uses($this->environment) ? KlikQrisPulseSandbox::normalizeTransaction($payload) : $payload;
+        return $pulse ? KlikQrisPulse::normalizeTransaction($payload) : $payload;
     }
 
     /** @return array<mixed> */
@@ -545,18 +561,25 @@ final readonly class KlikQrisClient implements KlikQrisProviderAdapter, KlikQris
         return rtrim((string) config($this->environment->configKey('base_url')), '/').$path;
     }
 
-    private function transactionEndpoint(string $path): string
+    private function transactionEndpoint(string $path, bool $pulse): string
     {
-        return $this->endpoint(KlikQrisPulseSandbox::uses($this->environment) ? $path : '/qris'.$path);
+        return $this->isPulseLive($pulse)
+            ? KlikQrisPulse::LIVE_URL.$path
+            : $this->endpoint($pulse ? $path : '/qris'.$path);
     }
 
-    private function apiKey(): string
+    private function apiKey(bool $pulse): string
     {
-        return (string) config($this->environment->configKey('api_key'));
+        return (string) config($this->isPulseLive($pulse) ? 'services.klikqris.pulse_live_api_key' : $this->environment->configKey('api_key'));
     }
 
-    private function merchantId(): string
+    private function merchantId(bool $pulse): string
     {
-        return (string) config($this->environment->configKey('merchant_id'));
+        return (string) config($this->isPulseLive($pulse) ? 'services.klikqris.pulse_live_merchant_id' : $this->environment->configKey('merchant_id'));
+    }
+
+    private function isPulseLive(bool $pulse): bool
+    {
+        return $pulse && $this->environment === KlikQrisEnvironment::Production;
     }
 }

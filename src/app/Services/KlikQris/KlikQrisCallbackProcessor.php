@@ -135,6 +135,9 @@ class KlikQrisCallbackProcessor
         if ($payment === null || ! $callback->isPaidTrigger() || ! $this->isEligiblePayment($payment)) {
             return false;
         }
+        if ($payment->klikqris_pulse_live && ! $this->matchesPulsePaidCallback($callback, $payment->provider_reference)) {
+            return false;
+        }
 
         if ((int) $payment->amount !== $callback->amount()->rupiah()
             || $callback->totalAmount() < (int) $payment->amount) {
@@ -229,9 +232,21 @@ class KlikQrisCallbackProcessor
             || $callback->totalAmount() < (int) $topUp->amount) {
             return false;
         }
+        if ($topUp->klikqris_pulse_live && ! $this->matchesPulsePaidCallback($callback, $topUp->provider_reference)) {
+            return false;
+        }
 
         return $topUp->provider_total_payment === null
             || (int) $topUp->provider_total_payment === $callback->totalAmount();
+    }
+
+    private function matchesPulsePaidCallback(KlikQrisCallback $callback, ?string $reference): bool
+    {
+        $payload = $callback->sanitizedPayload();
+
+        return $callback->status() === 'PAID'
+            && ($payload['channel'] ?? null) === 'qris'
+            && ($reference === null || ($payload['reference_no'] ?? null) === $reference);
     }
 
     public function processReconciliationForTopUp(
@@ -279,7 +294,7 @@ class KlikQrisCallbackProcessor
             return $event->fresh();
         }
 
-        $pulseExpiry = KlikQrisPulseSandbox::uses($transaction->environment())
+        $pulseExpiry = KlikQrisPulse::uses($transaction->environment(), $payment)
             && $event->event_type === PaymentEventType::Reconciliation
             && $transaction->status() === 'EXPIRED';
         if (($transaction->isSuccess() || $pulseExpiry) && $transaction->totalAmount() < (int) $payment->amount) {
@@ -360,7 +375,7 @@ class KlikQrisCallbackProcessor
             'provider_create_state' => 'provider_SUCCESS',
             'provider_create_last_error' => null,
         ];
-        if (KlikQrisPulseSandbox::uses($transaction->environment())) {
+        if (KlikQrisPulse::uses($transaction->environment(), $payment)) {
             $paymentUpdates['provider_reference'] = $transaction->providerReference();
         }
 

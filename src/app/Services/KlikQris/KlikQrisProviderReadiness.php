@@ -51,7 +51,7 @@ final class KlikQrisProviderReadiness
                 'base_url' => 'BASE_URL',
                 'api_key' => 'API_KEY',
                 'merchant_id' => 'MERCHANT_ID',
-                ...(KlikQrisPulseSandbox::uses($environment) ? ['callback_url' => 'CALLBACK_URL'] : []),
+                ...(KlikQrisPulse::usesSandbox($environment) ? ['callback_url' => 'CALLBACK_URL'] : []),
             ],
             KlikQrisEnvironment::Production => [
                 'base_url' => 'BASE_URL',
@@ -98,7 +98,7 @@ final class KlikQrisProviderReadiness
                 ? $this->hosts($environment, 'allowed_hosts')
                 : ['klikqris.com'],
             $environment === KlikQrisEnvironment::Sandbox
-                ? (KlikQrisPulseSandbox::uses($environment) ? KlikQrisPulseSandbox::PATH : '/api/sandbox')
+                ? (KlikQrisPulse::usesSandbox($environment) ? KlikQrisPulse::SANDBOX_PATH : '/api/sandbox')
                 : null,
         );
         $invalid += $baseUrlInvalid;
@@ -111,9 +111,9 @@ final class KlikQrisProviderReadiness
                 $this->hosts($environment, 'callback_allowed_hosts'),
                 $environment->callbackPath(),
             );
-            if (KlikQrisPulseSandbox::uses($environment) && is_string($callbackUrl) && filled($callbackUrl)
-                && ! KlikQrisPulseSandbox::acceptsCallbackUrl($callbackUrl)) {
-                $invalid['KLIKQRIS_SANDBOX_CALLBACK_URL_PUBLIC'] = 'Pulse requires a public HTTPS callback URL of at most 255 characters.';
+            if ((KlikQrisPulse::usesSandbox($environment) || ($environment === KlikQrisEnvironment::Production && KlikQrisPulse::liveConfigured()))
+                && is_string($callbackUrl) && filled($callbackUrl) && ! KlikQrisPulse::acceptsCallbackUrl($callbackUrl)) {
+                $invalid[$this->label($environment, 'CALLBACK_URL_PUBLIC')] = 'Pulse requires a public HTTPS callback URL of at most 255 characters.';
             }
         }
 
@@ -123,6 +123,15 @@ final class KlikQrisProviderReadiness
         }
 
         if ($environment === KlikQrisEnvironment::Production) {
+            $pulseKey = config('services.klikqris.pulse_live_api_key');
+            $pulseMerchant = config('services.klikqris.pulse_live_merchant_id');
+            if (filled($pulseKey) !== filled($pulseMerchant)) {
+                $invalid['KLIKQRIS_PULSE_LIVE_CREDENTIALS'] = 'Configure both Pulse Live credentials before enabling Pulse Live.';
+            }
+            $sandboxKey = $this->value(KlikQrisEnvironment::Sandbox, 'api_key');
+            if (filled($pulseKey) && filled($sandboxKey) && hash_equals((string) $sandboxKey, (string) $pulseKey)) {
+                $invalid['KLIKQRIS_PULSE_LIVE_API_KEY_SANDBOX'] = 'Pulse Live must not use a sandbox API key.';
+            }
             $timeout = (float) config('services.klikqris.http_timeout_seconds', 10);
             $connectTimeout = (float) config('services.klikqris.http_connect_timeout_seconds', 3);
             if ($timeout <= 0 || $timeout > 60) {
@@ -353,6 +362,6 @@ final class KlikQrisProviderReadiness
 
         return is_array($parts)
             && strtolower((string) ($parts['host'] ?? '')) === 'klikqris.com'
-            && in_array('/'.trim((string) ($parts['path'] ?? ''), '/'), ['/api/sandbox', KlikQrisPulseSandbox::PATH], true);
+            && in_array('/'.trim((string) ($parts['path'] ?? ''), '/'), ['/api/sandbox', KlikQrisPulse::SANDBOX_PATH], true);
     }
 }
