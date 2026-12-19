@@ -7,6 +7,7 @@ use App\Jobs\VerifyKlikQrisWebhookPayment;
 use App\Services\KlikQris\KlikQrisCallback;
 use App\Services\KlikQris\KlikQrisCallbackProcessor;
 use App\Services\KlikQris\KlikQrisProviderReadiness;
+use App\Services\KlikQris\KlikQrisPulseSandbox;
 use App\Services\KlikQris\KlikQrisStatusResponseException;
 use App\Services\KlikQris\KlikQrisStatusUnavailableException;
 use App\Services\ProviderVerification\ProviderVerificationProfile;
@@ -51,8 +52,13 @@ class KlikQrisSandboxWebhookController extends Controller
 
         $payload = $this->validatedPayload($request, $environment);
 
-        if ($environment === KlikQrisEnvironment::Production && ! $processor->authenticatesCallback($payload)) {
+        $pulse = KlikQrisPulseSandbox::uses($environment);
+        if (($pulse || $environment === KlikQrisEnvironment::Production) && ! $processor->authenticatesCallback($payload)) {
             throw new UnauthorizedHttpException('KlikQRIS', 'Invalid KlikQRIS callback signature.');
+        }
+
+        if ($pulse && (($payload['status'] ?? null) !== 'PAID' || ($payload['channel'] ?? null) !== 'qris')) {
+            return response()->json(['success' => true]);
         }
 
         try {

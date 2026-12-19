@@ -996,6 +996,9 @@ class KlikQrisNativeQrisService
                 'provider_create_state' => $isPayableCreated ? 'created' : $nonPayableState,
                 'provider_create_last_error' => $isPayableCreated ? null : $nonPayableState,
             ];
+            if (KlikQrisPulseSandbox::uses($transaction->environment())) {
+                $paymentUpdates['provider_reference'] = $transaction->providerReference();
+            }
 
             if ($providerExpiresAt !== null && ($lockedPayment->expired_at === null || $providerExpiresAt->lt($lockedPayment->expired_at))) {
                 $paymentUpdates['expired_at'] = $providerExpiresAt;

@@ -43,6 +43,9 @@ final class KlikQrisPayloadSanitizer
             || (str_contains($compact, 'base64') && (str_contains($compact, 'qris') || str_contains($compact, 'qr') || str_contains($compact, 'image')))) {
             return true;
         }
+        if (in_array($compact, ['payername', 'rrn', 'qrcontent', 'paymenturl'], true)) {
+            return true;
+        }
 
         if (str_contains($compact, 'debug')
             || str_contains($compact, 'rawpayload')

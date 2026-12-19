@@ -282,7 +282,7 @@ class PaymentDocumentationTest extends TestCase
             $this->assertStringNotContainsString($variable.': ${'.$variable, $sharedAppEnvironment);
         }
 
-        $this->assertSame('https://klikqris.com/api/sandbox', config('services.klikqris.sandbox_base_url'));
+        $this->assertSame('https://klikqris.com/api/pulse/sandbox', config('services.klikqris.sandbox_base_url'));
         $this->assertSame('https://klikqris.com/api', config('services.klikqris.production_base_url'));
         $this->assertTrue(config('services.klikqris.production_enabled'));
     }

@@ -51,6 +51,65 @@ final class StoreBalanceTopUpQuoteRegressionTest extends TelegramBotTestSupport
         Http::preventStrayRequests();
     }
 
+    public function test_pulse_sandbox_top_up_displays_gross_total_and_credits_principal_once(): void
+    {
+        $base = 'https://klikqris.com/api/pulse/sandbox';
+        $callbackUrl = 'https://sandbox.example.com/api/webhook/klikqris/sandbox';
+        config()->set([
+            'services.klikqris.sandbox_base_url' => $base,
+            'services.klikqris.sandbox_callback_url' => $callbackUrl,
+            'services.klikqris.sandbox_callback_allowed_hosts' => ['sandbox.example.com'],
+        ]);
+
+        $topUp = $this->makePendingTopUp();
+        $invoice = [
+            'order_id' => $topUp->merchant_ref,
+            'reference_no' => 'PLS-SBX-BALANCE-001',
+            'channel' => 'qris',
+            'sub_channel' => 'QRIS',
+            'amount' => self::AMOUNT,
+            'total_amount' => self::AMOUNT + 300,
+            'platform_fee' => 300,
+            'fee_bearer' => 'customer',
+            'status' => 'PENDING',
+            'qris_url' => 'https://klikqris.com/storage/qris_pulse/qris_balance.png',
+            'expired_at' => now()->addMinutes(15)->toISOString(),
+            'signature' => self::SIGNATURE,
+        ];
+        $paid = array_replace($invoice, ['status' => 'PAID', 'paid_at' => now()->toISOString()]);
+        Http::fake([
+            $base.'/create' => Http::response(['status' => true, 'data' => $invoice]),
+            $base.'/status/'.$topUp->merchant_ref => Http::response(['status' => true, 'data' => $paid]),
+        ]);
+
+        $quote = $this->lifecycle($topUp)->payable();
+        $this->assertSame($invoice['qris_url'], $topUp->fresh()->provider_qris_url);
+        $this->assertSame($invoice['reference_no'], $topUp->fresh()->provider_reference);
+        $this->assertSame(self::AMOUNT + 300, $quote?->totalAmount());
+        $this->assertSame(self::AMOUNT, $quote->creditAmount());
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'POST'
+            && $request->url() === $base.'/create'
+            && $request['order_id'] === $topUp->merchant_ref
+            && $request['amount'] === self::AMOUNT
+            && $request['callback_url'] === $callbackUrl);
+
+        $callback = array_replace($paid, ['payment_date' => now()->toISOString()]);
+        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['signature' => 'wrong']))->assertUnauthorized();
+        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['total_amount' => self::AMOUNT]))->assertOk();
+        $this->assertSame(0, StoreBalanceEntry::query()->count());
+        Http::assertSentCount(1);
+
+        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
+        $credit = StoreBalanceEntry::query()->sole();
+        $this->assertSame(StoreBalanceEntryKind::TopUpCredit, $credit->kind);
+        $this->assertSame(self::AMOUNT, $credit->amount);
+        $this->assertDatabaseCount('external_money_receipts', 1);
+        $this->assertDatabaseHas('external_money_receipts', ['target_type' => 'store_balance_top_up', 'target_id' => $topUp->id]);
+        Http::assertSentCount(2);
+    }
+
     public function test_fee_less_provider_quote_becomes_payable_and_hands_off_the_qris(): void
     {
         $this->fakeProvider();

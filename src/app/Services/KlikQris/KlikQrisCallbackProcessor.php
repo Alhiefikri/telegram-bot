@@ -2,6 +2,8 @@
 
 namespace App\Services\KlikQris;
 
+use App\Enums\OrderStatus;
+use App\Enums\PaymentEventType;
 use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceTopUpStatus;
 use App\Models\Order;
@@ -277,7 +279,10 @@ class KlikQrisCallbackProcessor
             return $event->fresh();
         }
 
-        if ($transaction->isSuccess() && $transaction->totalAmount() < (int) $payment->amount) {
+        $pulseExpiry = KlikQrisPulseSandbox::uses($transaction->environment())
+            && $event->event_type === PaymentEventType::Reconciliation
+            && $transaction->status() === 'EXPIRED';
+        if (($transaction->isSuccess() || $pulseExpiry) && $transaction->totalAmount() < (int) $payment->amount) {
             return $event->fresh();
         }
         $this->nativeQris->recordAuthoritativeStatusObserved($payment, $transaction);
@@ -286,12 +291,12 @@ class KlikQrisCallbackProcessor
             $payment = $this->persistRecoveredOutcomeUnknownSuccess($payment, $transaction);
         }
 
-        if (! $this->isProcessablePayment($payment) || ! $transaction->isSuccess()) {
+        if (! $pulseExpiry && (! $this->isProcessablePayment($payment) || ! $transaction->isSuccess())) {
             return $event->fresh();
         }
 
-        return DB::transaction(function () use ($payment, $transaction, $event): PaymentEvent {
-            Order::query()->whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
+        return DB::transaction(function () use ($payment, $transaction, $event, $pulseExpiry): PaymentEvent {
+            $order = Order::query()->whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
             $lockedPayment = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
             $lockedEvent = PaymentEvent::query()
                 ->whereKey($event->id)
@@ -299,6 +304,17 @@ class KlikQrisCallbackProcessor
                 ->firstOrFail();
 
             if ($lockedEvent->processed_at !== null) {
+                return $lockedEvent->fresh();
+            }
+
+            if ($pulseExpiry) {
+                $transaction->assertMatches($lockedPayment);
+                if ($lockedPayment->status === PaymentStatus::Pending && $order->order_status === OrderStatus::PendingPayment) {
+                    $this->orders->applyPaymentExpired($lockedPayment);
+                }
+
+                $lockedEvent->update(['processed_at' => now()]);
+
                 return $lockedEvent->fresh();
             }
 
@@ -344,6 +360,9 @@ class KlikQrisCallbackProcessor
             'provider_create_state' => 'provider_SUCCESS',
             'provider_create_last_error' => null,
         ];
+        if (KlikQrisPulseSandbox::uses($transaction->environment())) {
+            $paymentUpdates['provider_reference'] = $transaction->providerReference();
+        }
 
         if (filled($transaction->qrisUrl())
             && KlikQrisTransaction::isAllowedQrisUrl($transaction->qrisUrl(), environment: $transaction->environment())) {

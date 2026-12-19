@@ -10,6 +10,7 @@ use App\Jobs\VerifyKlikQrisWebhookPayment;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Customer;
+use App\Models\ExternalMoneyReceipt;
 use App\Models\InventoryMovement;
 use App\Models\Payment;
 use App\Models\PaymentEvent;
@@ -17,16 +18,23 @@ use App\Models\Product;
 use App\Models\SalesProofPost;
 use App\Models\StoreChannelSetting;
 use App\Services\Checkout\CheckoutPaymentIntents;
+use App\Services\KlikQris\KlikQrisClient;
+use App\Services\KlikQris\KlikQrisCreatePreRequestException;
+use App\Services\KlikQris\KlikQrisNativeQrisService;
+use App\Services\KlikQris\KlikQrisProviderReadiness;
+use App\Services\KlikQris\KlikQrisStatusUnavailableException;
 use App\Services\OrderCheckoutService;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\KlikQrisSandboxScenarios;
 use Tests\TestCase;
 
@@ -40,6 +48,194 @@ class KlikQrisWebhookTest extends TestCase
 
         KlikQrisSandboxScenarios::configureReadySandbox();
         $this->travelTo('2026-07-28 07:05:00');
+    }
+
+    public function test_pulse_checkout_creates_payable_qr_and_settles_once_through_signed_webhook(): void
+    {
+        $this->configurePulseSandbox();
+        Queue::fake();
+        $payment = $this->newPulsePayment();
+        $invoice = $this->pulseInvoice($payment);
+        Http::fake([
+            'https://klikqris.com/api/pulse/sandbox/create' => Http::response(['status' => true, 'data' => $invoice]),
+            'https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref => Http::response([
+                'status' => true,
+                'data' => array_replace($invoice, ['status' => 'PAID', 'paid_at' => '2026-07-28 14:05:00']),
+            ]),
+        ])->preventStrayRequests();
+
+        $service = app(KlikQrisNativeQrisService::class);
+        $this->assertSame($invoice['qris_url'], $service->lifecycle($payment)->payable()?->qrisUrl());
+        $this->assertSame(10000, $service->classify($payment->fresh())->payable()?->totalAmount());
+        $this->assertSame($invoice['reference_no'], $payment->fresh()->provider_reference);
+        $this->assertSame(0, $payment->fresh()->provider_fee);
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && $request->url() === 'https://klikqris.com/api/pulse/sandbox/create'
+            && $request->hasHeader('Content-Type', 'application/json')
+            && $request->hasHeader('x-api-key', 'test-only-key')
+            && $request->hasHeader('id_merchant', 'merchant-test')
+            && $request['order_id'] === $payment->merchant_ref
+            && $request['id_merchant'] === 'merchant-test'
+            && $request['amount'] === 10000
+            && $request['callback_url'] === 'https://sandbox.example.com/api/webhook/klikqris/sandbox');
+
+        $callback = array_replace($invoice, [
+            'status' => 'PAID',
+            'payment_date' => '2026-07-28 14:05:00',
+            'payer_name' => 'PRIVATE-PAYER',
+            'rrn' => 'PRIVATE-RRN',
+        ]);
+        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['signature' => 'invalid']))->assertUnauthorized();
+        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['amount' => 9999]))->assertOk();
+        $this->postJson('/api/webhook/klikqris/sandbox', array_replace($callback, ['status' => 'SUCCESS']))->assertOk();
+        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
+        Http::assertSentCount(1);
+
+        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->postJson('/api/webhook/klikqris/sandbox', $callback)->assertOk();
+        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
+        $this->assertSame(PaymentStatus::Paid, $payment->order->fresh()->payment_status);
+        $this->assertSame(1, ExternalMoneyReceipt::query()->count());
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+        Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request) => $request->method() === 'GET'
+            && $request->url() === 'https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref
+            && $request->hasHeader('Content-Type', 'application/json')
+            && $request->hasHeader('x-api-key', 'test-only-key')
+            && $request->hasHeader('id_merchant', 'merchant-test'));
+        $this->assertStringNotContainsString('PRIVATE-', PaymentEvent::query()->pluck('raw_payload')->toJson());
+    }
+
+    public function test_pulse_create_timeout_recovers_the_original_invoice_by_order_id_only(): void
+    {
+        $this->configurePulseSandbox();
+        $payment = $this->newPulsePayment();
+        $invoice = $this->pulseInvoice($payment);
+        $requests = [];
+        Http::fake(function (Request $request) use (&$requests, $invoice) {
+            $requests[] = $request->method().' '.$request->url();
+            if ($request->method() === 'POST') {
+                throw new ConnectionException('create response lost');
+            }
+
+            return Http::response(['status' => true, 'data' => $invoice]);
+        });
+
+        $service = app(KlikQrisNativeQrisService::class);
+        $service->lifecycle($payment);
+        $this->assertSame($invoice['qris_url'], $service->lifecycle($payment->fresh())->payable()?->qrisUrl());
+        $this->assertSame([
+            'POST https://klikqris.com/api/pulse/sandbox/create',
+            'GET https://klikqris.com/api/pulse/sandbox/status/'.$payment->merchant_ref,
+        ], $requests);
+    }
+
+    public function test_pulse_pending_expired_and_failed_statuses_cannot_settle_a_signed_paid_callback(): void
+    {
+        $this->configurePulseSandbox();
+        Queue::fake();
+        $payment = $this->newPulsePayment();
+        $invoice = $this->pulseInvoice($payment);
+        $status = Http::sequence();
+        foreach (['PENDING', 'EXPIRED', 'FAILED'] as $providerStatus) {
+            $status->push(['status' => true, 'data' => array_replace($invoice, ['status' => $providerStatus])]);
+        }
+        Http::fake([
+            'https://klikqris.com/api/pulse/sandbox/create' => Http::response(['status' => true, 'data' => $invoice]),
+            'https://klikqris.com/api/pulse/sandbox/status/*' => $status,
+        ])->preventStrayRequests();
+        $this->assertTrue(app(KlikQrisNativeQrisService::class)->lifecycle($payment)->isPayable());
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $this->postJson('/api/webhook/klikqris/sandbox', array_replace($invoice, ['status' => 'PAID']))->assertOk();
+            $this->assertNotSame(PaymentStatus::Paid, $payment->fresh()->status);
+        }
+        Http::assertSentCount(4);
+        Queue::assertNotPushed(SendTelegramReceipt::class);
+    }
+
+    #[TestWith(['EXPIRED'])]
+    #[TestWith(['FAILED'])]
+    public function test_pulse_reconciliation_releases_stock_once_before_local_deadline(string $terminal): void
+    {
+        $this->configurePulseSandbox();
+        Queue::fake();
+        $payment = $this->newPulsePayment();
+        $invoice = $this->pulseInvoice($payment);
+        Http::fake([
+            'https://klikqris.com/api/pulse/sandbox/create' => Http::response(['status' => true, 'data' => $invoice]),
+            'https://klikqris.com/api/pulse/sandbox/status/*' => Http::response([
+                'status' => true,
+                'data' => array_replace($invoice, ['status' => $terminal]),
+            ]),
+        ])->preventStrayRequests();
+        $this->assertTrue(app(KlikQrisNativeQrisService::class)->lifecycle($payment)->isPayable());
+        $this->assertTrue($payment->fresh()->expired_at->isFuture());
+
+        $this->artisan('klikqris:reconcile --chunk=10')->assertSuccessful();
+        $this->artisan('klikqris:reconcile --chunk=10')->assertSuccessful();
+
+        $this->assertSame(PaymentStatus::Expired, $payment->fresh()->status);
+        $this->assertSame(OrderStatus::Expired, $payment->order->fresh()->order_status);
+        $this->assertSame(0, Product::query()->sole()->reserved_stock);
+        $this->assertDatabaseCount('external_money_receipts', 0);
+        $this->assertDatabaseHas('inventory_movements', ['order_id' => $payment->order_id, 'type' => 'release']);
+        $this->assertSame(1, InventoryMovement::query()->where('order_id', $payment->order_id)->where('type', 'release')->count());
+        Queue::assertNotPushed(SendTelegramReceipt::class);
+    }
+
+    public function test_pulse_rejects_invalid_order_ids_and_out_of_range_amounts_before_request(): void
+    {
+        $this->configurePulseSandbox();
+        $payment = $this->newPulsePayment();
+        Http::fake()->preventStrayRequests();
+        $client = app(KlikQrisClient::class);
+
+        foreach ([
+            [$payment->merchant_ref, 999],
+            [$payment->merchant_ref, 10_000_001],
+            ['too-short', 1000],
+            [str_repeat('A', 65), 1000],
+            ['INV-invalid-slash/00', 1000],
+        ] as [$ref, $amount]) {
+            $payment->forceFill(['merchant_ref' => $ref, 'amount' => $amount]);
+            try {
+                $client->createTransaction($payment);
+                $this->fail('Invalid invoice reached the transport.');
+            } catch (KlikQrisCreatePreRequestException) {
+                Http::assertNothingSent();
+            }
+        }
+    }
+
+    public function test_pulse_status_does_not_retry_http_429_immediately(): void
+    {
+        $this->configurePulseSandbox();
+        Http::fake(['https://klikqris.com/api/pulse/sandbox/status/*' => Http::sequence()->push([], 429)])
+            ->preventStrayRequests();
+
+        try {
+            app(KlikQrisClient::class)->transactionStatus($this->newPulsePayment());
+            $this->fail('Rate limited status was accepted.');
+        } catch (KlikQrisStatusUnavailableException) {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_pulse_readiness_requires_a_public_callback(): void
+    {
+        $this->configurePulseSandbox();
+        $readiness = app(KlikQrisProviderReadiness::class);
+        $this->assertTrue($readiness->sandbox()->isReady());
+        config()->set('services.klikqris.sandbox_callback_url', null);
+        $this->assertContains('KLIKQRIS_SANDBOX_CALLBACK_URL', $readiness->sandbox()->problemLabels());
+
+        foreach (['localhost', 'merchant.internal', '127.0.0.1', '10.20.30.40', '[::1]', str_repeat('a', 64).'.example.com'] as $host) {
+            $url = 'https://'.$host.'/api/webhook/klikqris/sandbox';
+            config()->set('services.klikqris.sandbox_callback_url', $url);
+            config()->set('services.klikqris.sandbox_callback_allowed_hosts', [trim($host, '[]'), $host]);
+            $this->assertContains('KLIKQRIS_SANDBOX_CALLBACK_URL_PUBLIC', $readiness->sandbox()->problemLabels());
+        }
     }
 
     public function test_paid_callback_fulfills_only_after_authoritative_success_status_matches_payment_identity_and_amounts(): void
@@ -740,6 +936,41 @@ class KlikQrisWebhookTest extends TestCase
         $this->assertNull($payment->fresh()->klikqris_status_next_check_at);
         Http::assertSentCount(1);
         Queue::assertPushed(SendTelegramReceipt::class, 1);
+    }
+
+    private function configurePulseSandbox(): void
+    {
+        config()->set('services.klikqris.sandbox_base_url', 'https://klikqris.com/api/pulse/sandbox');
+        config()->set('services.klikqris.sandbox_callback_url', 'https://sandbox.example.com/api/webhook/klikqris/sandbox');
+        config()->set('services.klikqris.sandbox_callback_allowed_hosts', ['sandbox.example.com']);
+    }
+
+    private function newPulsePayment(): Payment
+    {
+        return app(OrderCheckoutService::class)->checkout(
+            $this->cartWithProduct(price: 10000, stock: 1),
+            CheckoutPaymentIntents::klikQris(),
+        )->payments()->sole();
+    }
+
+    private function pulseInvoice(Payment $payment): array
+    {
+        return [
+            'order_id' => $payment->merchant_ref,
+            'reference_no' => 'PLS-SBX-20260728140500-0001',
+            'channel' => 'qris',
+            'sub_channel' => 'QRIS',
+            'amount' => 10000,
+            'total_amount' => 10000,
+            'mdr' => 70,
+            'platform_fee' => 300,
+            'fee_bearer' => 'merchant',
+            'net_amount' => 9630,
+            'status' => 'PENDING',
+            'qris_url' => 'https://klikqris.com/storage/qris_pulse/qris_88273061.png',
+            'expired_at' => '2026-07-28 14:35:00',
+            'signature' => 'pulse-sandbox-test-signature',
+        ];
     }
 
     private function payableKlikQrisPayment()

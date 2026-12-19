@@ -233,7 +233,7 @@ final readonly class KlikQrisTransaction
         $host = strtolower((string) ($parts['host'] ?? ''));
         if ($environment === KlikQrisEnvironment::Sandbox) {
             return $host === 'klikqris.com'
-                && preg_match('/^\/storage\/sandbox\/(?:qris_[A-Za-z0-9._~-]+|sandbox_sample)\.png$/', $path) === 1;
+                && preg_match('/\A\/storage\/(?:sandbox\/(?:qris_[A-Za-z0-9._~-]+|sandbox_sample)|qris_pulse\/qris_[A-Za-z0-9._~-]+)\.png\z/', $path) === 1;
         }
 
         $allowedHosts = array_values(array_filter(array_map(
@@ -404,6 +404,11 @@ final readonly class KlikQrisTransaction
 
         if ($payment->provider_total_payment !== null && (int) $payment->provider_total_payment !== $this->totalAmount()) {
             throw new UnexpectedValueException('KlikQRIS total_amount mismatch.');
+        }
+
+        if (KlikQrisPulseSandbox::uses($this->environment) && $payment->provider_reference !== null
+            && (string) $payment->provider_reference !== $this->providerReference) {
+            throw new UnexpectedValueException('Pulse provider reference mismatch.');
         }
     }
 

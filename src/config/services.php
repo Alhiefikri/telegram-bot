@@ -185,7 +185,7 @@ return [
     'klikqris' => [
         // Feature switches are reviewed code settings, not ENV toggles.
         'sandbox_enabled' => $sakurupiahSandboxRuntimeEnabled,
-        'sandbox_base_url' => 'https://klikqris.com/api/sandbox',
+        'sandbox_base_url' => 'https://klikqris.com/api/pulse/sandbox',
         'sandbox_api_key' => env('KLIKQRIS_SANDBOX_API_KEY'),
         'sandbox_merchant_id' => env('KLIKQRIS_SANDBOX_MERCHANT_ID'),
         'sandbox_callback_url' => $sakurupiahApplicationOrigin === null

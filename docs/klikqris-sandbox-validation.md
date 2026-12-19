@@ -72,13 +72,10 @@ Do not paste tunnel credentials or private dashboard material into evidence.
 
 ## 6. KlikQRIS dashboard settings
 
-In the KlikQRIS sandbox dashboard, configure:
-
-- Callback URL: the Cloudflare Tunnel callback URL from this runbook.
-- QRIS expiry: 15 minutes.
-- Sandbox merchant/account only.
-
-Record only labels, timestamps, and pass/fail observations.
+Use the Pulse sandbox merchant and key. The app sends `callback_url` with
+`POST https://klikqris.com/api/pulse/sandbox/create`, derived from the public
+HTTPS `APP_URL`. Pulse does not use the PG dashboard's global callback URL.
+Use a fresh sandbox checkout; existing PG invoices are not converted to Pulse.
 
 ## 7. Refresh local Docker only after gates pass
 
@@ -117,9 +114,13 @@ Expected output includes payment UUID, merchant reference hash, normalized statu
 
 ## 9. Simulate payment in KlikQRIS dashboard
 
-Copy the transaction signature from the KlikQRIS dashboard and execute the simulation there. Do not paste the signature into terminal output, issue comments, commits, reports, or chat.
+Open the sandbox simulator for this Pulse transaction and enable the webhook
+option. Do not paste transaction signatures into terminal output, issue
+comments, commits, reports, or chat.
 
-After the simulation, observe webhook processing and run:
+Verify that the simulator reports HTTP 200 and that the local payment is paid
+before forcing any manual reconciliation. A 200 alone does not prove settlement.
+For a separate reconciliation check, run:
 
 ```bash
 docker compose -p telegram-bot-prod exec -T app php artisan klikqris:validate-sandbox '<payment-uuid-or-merchant-ref>' --reconcile
