@@ -321,22 +321,20 @@ class KlikQrisTransactionTest extends TestCase
         $this->assertNull($transaction->qrisImageBase64());
     }
 
-    #[DataProvider('invalidTransactionTimestamps')]
-    public function test_transaction_fails_closed_for_invalid_present_timestamps(array $overrides): void
+    #[DataProvider('invalidExpiryTimestamps')]
+    public function test_transaction_rejects_invalid_expiry_timestamps(mixed $expiredAt): void
     {
         $this->expectException(UnexpectedValueException::class);
         $this->expectExceptionMessage('KlikQRIS timestamp is invalid.');
 
-        KlikQrisTransaction::fromStatusPayload($this->transactionPayload($overrides));
+        KlikQrisTransaction::fromStatusPayload($this->transactionPayload(['expired_at' => $expiredAt]));
     }
 
-    public static function invalidTransactionTimestamps(): array
+    public static function invalidExpiryTimestamps(): array
     {
         return [
-            'invalid expired_at string' => [['expired_at' => 'not-a-date']],
-            'non scalar expired_at' => [['expired_at' => ['2026-07-28T07:00:00+00:00']]],
-            'invalid paid_at string' => [['paid_at' => 'not-a-date']],
-            'non scalar paid_at' => [['paid_at' => ['2026-07-28T06:50:00+00:00']]],
+            'invalid date string' => ['not-a-date'],
+            'non scalar' => [['2026-07-28T07:00:00+00:00']],
         ];
     }
 

@@ -43,6 +43,7 @@
             <file>tests/Feature/Telegram/StoreBalanceOwnerAlertTest.php</file>
             <file>tests/Feature/Telegram/StoreBalanceTopUpChannelProofTest.php</file>
             <file>tests/Feature/StoreBalancePostgresConcurrencyTest.php</file>
+            <file>tests/Feature/LatePaymentBalancePostgresConcurrencyTest.php</file>
             <file>tests/Feature/BalanceOperationsPostgresConcurrencyTest.php</file>
             <file>tests/Feature/ExternalMoneyReceiptPostgresConcurrencyTest.php</file>
             <file>tests/Feature/ExternalMoneyReceiptWriterPostgresConcurrencyTest.php</file>

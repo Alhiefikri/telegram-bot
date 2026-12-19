@@ -26,7 +26,7 @@ final class LatePaymentBalanceEvidenceTest extends TestCase
     use RefreshDatabase;
 
     #[DataProvider('klikQrisPaidTimes')]
-    public function test_verified_klikqris_gross_requires_a_provider_payment_after_both_deadlines(?string $paidAt, bool $late): void
+    public function test_verified_klikqris_gross_requires_a_provider_payment_after_both_deadlines(mixed $paidAt, bool $late): void
     {
         $this->travelTo('2026-12-17 10:30:00 UTC');
         Queue::fake();
@@ -76,6 +76,8 @@ final class LatePaymentBalanceEvidenceTest extends TestCase
             'exactly on provider deadline' => ['2026-12-17T10:20:00Z', false],
             'after order but before provider deadline' => ['2026-12-17T10:19:59Z', false],
             'not an absolute instant' => ['now', false],
+            'malformed paid time' => ['not-a-date', false],
+            'non scalar paid time' => [['2026-12-17T10:20:01Z'], false],
             'settlement time unavailable' => [null, false],
         ];
     }
