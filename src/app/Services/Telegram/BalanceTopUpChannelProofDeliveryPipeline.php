@@ -11,19 +11,14 @@ use App\Models\StoreBalanceTopUp;
 use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Admin\ProductImageOptimizer;
-use App\Services\PaidInvoice\PaidInvoiceRenderer;
-use App\Services\PaidInvoice\PaidInvoiceTopUpPresentationAdapter;
 use App\Storefront\StorefrontUrl;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Throwable;
 
 /**
- * Public Store Channel proof for a settled Store Balance top-up.
- *
- * Eligibility, masking, and rendering live in the PaidInvoice seam; the ledger
- * protocol owns every delivery transition, and the frozen effect target keeps
- * a later channel change from re-routing an already materialized post.
+ * Group log for a settled wallet top-up. The frozen target prevents a
+ * later group change from re-routing an already materialized post.
  */
 final class BalanceTopUpChannelProofDeliveryPipeline
 {
@@ -31,9 +26,6 @@ final class BalanceTopUpChannelProofDeliveryPipeline
         private readonly TelegramOutboundEffectLedgerProtocol $ledger,
         private readonly TelegramOutboundResponseValidator $responseValidator,
         private readonly TelegramBotClient $bot,
-        private readonly SalesProofPostFormatter $formatter,
-        private readonly PaidInvoiceRenderer $invoiceRenderer,
-        private readonly PaidInvoiceTopUpPresentationAdapter $invoicePresentation,
         private readonly StorefrontUrl $urls,
         private readonly TelegramUiIcons $icons,
         private readonly ProductImageOptimizer $images,
@@ -52,66 +44,14 @@ final class BalanceTopUpChannelProofDeliveryPipeline
         }
 
         try {
-            $setting = StoreChannelSetting::current();
-            if ($claimed->template_version === TelegramOutboundEffectService::TEMPLATE_STORE_LOG_TOP_UP) {
-                $this->publishGroupLog($claimed, $setting);
+            if ($claimed->template_version !== TelegramOutboundEffectService::TEMPLATE_STORE_LOG_TOP_UP
+                || $claimed->target_type !== 'store_log_group') {
+                $this->finalizeNotDeliverable($claimed, 'proof_channel_retired', 'Bukti top-up ke channel sudah dihentikan.');
 
                 return;
             }
 
-            $topUp = StoreBalanceTopUp::query()
-                ->with('customer')
-                ->findOrFail($claimed->source_id);
-
-            if (! $setting->sales_proof_enabled) {
-                $this->finalizeNotDeliverable($claimed, 'proof_disabled', 'Sales Proof Post is disabled.');
-
-                return;
-            }
-
-            if (trim((string) ($setting->telegram_chat_id ?: $setting->channel_username)) === '') {
-                $this->finalizeNotDeliverable($claimed, 'proof_target_missing', 'Store Channel chat is not configured.');
-
-                return;
-            }
-
-            if (! $this->eligible($topUp)) {
-                $this->finalizeNotDeliverable(
-                    $claimed,
-                    'balance_top_up_proof_not_eligible',
-                    'Store Balance channel proof requires a settled paid top-up.',
-                );
-
-                return;
-            }
-
-            $presentation = $this->invoicePresentation->present($topUp);
-            $invoice = $this->invoiceRenderer->render($presentation);
-
-            try {
-                $response = $this->bot->sendPhoto(
-                    (string) $claimed->telegram_chat_id,
-                    $invoice->bytes,
-                    $invoice->filename,
-                    $this->formatter->formatTopUp($presentation),
-                    [
-                        'inline_keyboard' => [[[
-                            'text' => $this->formatter->shoppingButtonLabel(),
-                            'url' => $this->shoppingButtonUrl(),
-                        ]]],
-                    ],
-                    [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL],
-                );
-            } finally {
-                unset($invoice, $presentation);
-            }
-
-            $messageId = $this->responseValidator->messageIdFromResponse($response, 'Telegram balance top-up channel proof');
-            $this->ledger->finalizeSent(
-                (string) $claimed->getKey(),
-                (string) $claimed->claim_token,
-                $messageId,
-            );
+            $this->publishGroupLog($claimed, StoreChannelSetting::current());
         } catch (Throwable $exception) {
             if ($this->ledger->isAmbiguous($exception)) {
                 $this->ledger->finalizeUnknown(
@@ -187,16 +127,6 @@ final class BalanceTopUpChannelProofDeliveryPipeline
             : $this->bot->sendPhoto($effect->telegram_chat_id, $photo['contents'], $photo['filename'], $message, $markup, $options);
         $messageId = $this->responseValidator->messageIdFromResponse($response, 'Telegram top-up group log');
         $this->ledger->finalizeSent((string) $effect->getKey(), (string) $effect->claim_token, $messageId);
-    }
-
-    private function eligible(StoreBalanceTopUp $topUp): bool
-    {
-        return $topUp->status === StoreBalanceTopUpStatus::Paid
-            && $topUp->settled_at !== null
-            && $topUp->settledPaymentTotal() !== null
-            && (int) $topUp->amount > 0
-            && strtoupper(trim((string) $topUp->currency)) === 'IDR'
-            && in_array(strtoupper(trim((string) $topUp->provider_payment_method)), ['QRIS', 'QR_MANUAL'], true);
     }
 
     private function shoppingButtonUrl(): string

@@ -1197,7 +1197,7 @@ Bot hanya memposting ke Grup Log. Pesan masuk, perintah, dan tombol callback lam
 
 Grup Log juga menerima satu posting per top-up IDR atau USDT yang saldo kreditnya sudah tercatat setelah aktivasi. Post menunjukkan nominal yang masuk, ID Telegram tersamar, dan metode top-up, dengan banner Wallet Funded jika tersedia. Tidak ada ID lengkap, username, referensi pembayaran, atau saldo akhir di grup. Bukti dan receipt pelanggan tetap privat. Saat Grup Log aktif, bot tidak mengirim DM rutin untuk order yang masih menunggu pembayaran atau sudah kedaluwarsa.
 
-The shared public-safe invoice image is owned by
+The buyer receipt image is owned by
 [`PaidInvoiceRenderer`](../../src/app/Services/PaidInvoice/PaidInvoiceRenderer.php)
 and accepts only the immutable
 [`PaidInvoicePresentation`](../../src/app/Services/PaidInvoice/PaidInvoicePresentation.php).
@@ -1205,14 +1205,15 @@ and accepts only the immutable
 canonical paid Payment; its immutable item values include the nullable
 `quantity_price_tier_minimum` captured on each Order Item. `PaidInvoiceSyntheticPresentationAdapter`
 uses the same `ProductQuantityPricing` quote for manual and deleted-stock
-Fake Sales Proofs, including the aggregated quantity and the
-one-percent provider fee; `SalesProofPostFormatter` renders subtotal, fee when
-non-zero, and total after fee. `PaidInvoiceTopUpPresentationAdapter` remains
-separate. Buyer receipts and real/fake Store Channel posts use the same
-renderer; fake publication never creates an Order, Payment, Sale movement, or
-durable Sales Proof effect. Manual stock deletion remains an inventory
-adjustment/audit, while its cache-locked 20-second aggregation only controls
-the public fake proof.
+Fake Sales Proofs, including the aggregated quantity and the one-percent
+provider fee. `TelegramStoreLogProofFormatter` and `TelegramStoreLogProductPost`
+give real and synthetic orders the same caption layout, product/family image
+selection and View Product button in Grup Log. With no usable image they send
+text instead. Legacy channel proof effects finalize without sending; private
+buyer receipts are unchanged. Fake publication never creates an Order, Payment,
+Sale movement, or durable Sales Proof effect. Manual stock deletion remains an
+inventory adjustment/audit, while its cache-locked 20-second aggregation only
+controls the synthetic group post.
 
 Issue #667 removes scheduled automatic fake publication entirely: the
 `telegram:fake-sales-proof:auto` command, scheduler registration, automatic

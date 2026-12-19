@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\SupplierFulfillment;
+use App\Models\SupplierPurchase;
 use App\Services\PaymentReceiptReport;
 use App\Support\DogfoodTiming;
 use App\Support\StockDisplay;
@@ -62,6 +63,8 @@ class TelegramAdminPaidOrderNotifier
                 'Metode: '.$this->paymentLabel($payment),
                 'Produk:',
                 ...$this->itemLines($claimed),
+                ...($claimed->api_order_claim_id === null && $claimed->customer?->telegram_id
+                    ? $this->compactSupplierOrderLines($claimed) : []),
             ]);
 
             return $this->sendNotice($claimed, $chatId, $message, ['inline_keyboard' => [[$this->invoiceButton($claimed)]]], null);
@@ -194,6 +197,30 @@ class TelegramAdminPaidOrderNotifier
             'Pengiriman pelanggan: '.implode('; ', array_slice($delivery, 0, 3)),
             'Supplier: '.($purchases === [] ? 'belum ada pembelian' : implode('; ', array_slice($purchases, 0, 3))),
         ];
+    }
+
+    /** @return list<string> */
+    private function compactSupplierOrderLines(Order $order): array
+    {
+        return SupplierPurchase::query()
+            ->whereHas('fulfillment', fn ($query) => $query->where('order_id', $order->id))
+            ->whereIn('state', ['delivered', 'settled'])
+            // A manual account replacement can also have a delivered purchase row.
+            ->where(fn ($query) => $query->whereNotNull('committed_at')
+                ->orWhereNotNull('dispatched_at')->orWhereNotNull('supplier_order_id'))
+            ->with('supplier:id,name')
+            ->orderBy('id')
+            ->get(['supplier_id', 'supplier_order_id'])
+            ->map(function (SupplierPurchase $purchase): string {
+                $clean = fn (string $value): string => trim(str_replace(["\r", "\n", '<', '>'], [' ', ' ', '‹', '›'], $value));
+                $supplier = $clean((string) $purchase->supplier->name);
+                $orderId = $clean((string) $purchase->supplier_order_id);
+
+                return 'Supplier: '.$supplier.($orderId === '' ? '' : ' · Order ID: '.$orderId);
+            })
+            ->unique()
+            ->values()
+            ->all();
     }
 
     /** @return list<string> */

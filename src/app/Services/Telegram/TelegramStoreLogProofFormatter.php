@@ -6,6 +6,9 @@ use App\Enums\CustomerUsdtFundingRail;
 use App\Enums\PaymentStatus;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\Product;
+use App\Services\Catalog\CatalogFamilyIconResolver;
+use App\Services\PaidInvoice\PaidInvoicePresentation;
 use App\Services\PaymentReceiptReport;
 use App\Support\Money;
 
@@ -15,17 +18,13 @@ final readonly class TelegramStoreLogProofFormatter
         private TelegramUiIcons $icons,
         private TelegramProductNameRenderer $productNames,
         private PaymentReceiptReport $receiptReport,
+        private CatalogFamilyIconResolver $familyIcons,
     ) {}
 
     public function order(Order $order): string
     {
         $items = $order->orderItems;
-        $lines = [
-            $this->icon('message.cart').' Order confirmed',
-            TelegramStoreLogLayout::DIVIDER,
-            '',
-            $this->icon('message.details').' <b>Products</b>',
-        ];
+        $lines = [];
         foreach ($items->take(8) as $item) {
             $lines[] = $this->productNames->render(
                 e(mb_strimwidth((string) $item->product_name, 0, 64, '…', 'UTF-8')),
@@ -47,12 +46,41 @@ final readonly class TelegramStoreLogProofFormatter
             default => null,
         };
         $via = $order->api_order_claim_id !== null ? 'API' : $this->orderMethod($payment);
-        $lines[] = '';
-        $lines[] = $this->field('message.quantity', 'Qty', (string) $items->sum('quantity'));
+
+        return $this->orderCaption($lines, (int) $items->sum('quantity'), $paid, $this->mask($order->customer?->telegram_id), $via);
+    }
+
+    public function syntheticOrder(Product $product, PaidInvoicePresentation $presentation, int $quantity): string
+    {
+        $item = $this->productNames->renderSelection(
+            e(mb_strimwidth($product->name, 0, 64, '…', 'UTF-8')),
+            $this->familyIcons->forProduct($product),
+            CustomEmojiCapability::SCOPE_GROUP,
+        ).' × '.$quantity;
+        $paid = $presentation->currency === 'USDT'
+            ? Money::usdt($presentation->totalPaid)
+            : Money::rupiah($presentation->totalPaid);
+        $buyer = substr($presentation->buyerIdentifier, 0, 2).'******'.substr($presentation->buyerIdentifier, -2);
+
+        return $this->orderCaption([$item], $quantity, $paid, $buyer, $presentation->paymentMethod);
+    }
+
+    /** @param list<string> $items */
+    private function orderCaption(array $items, int $quantity, ?string $paid, string $customer, ?string $via): string
+    {
+        $lines = [
+            $this->icon('message.cart').' Order confirmed',
+            TelegramStoreLogLayout::DIVIDER,
+            '',
+            $this->icon('message.details').' <b>Products</b>',
+            ...$items,
+            '',
+            $this->field('message.quantity', 'Qty', (string) $quantity),
+        ];
         if ($paid !== null) {
             $lines[] = $this->field('message.cash', 'Paid', $paid);
         }
-        $lines[] = $this->field('message.users', 'Customer', $this->mask($order->customer?->telegram_id));
+        $lines[] = $this->field('message.users', 'Customer', $customer);
         if ($via !== null) {
             $lines[] = $this->field('message.payment_card', 'Via', $via);
         }

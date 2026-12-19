@@ -425,6 +425,9 @@ class AdminStoreChannelTest extends TestCase
             'stock' => 8,
             'reserved_stock' => 2,
         ]);
+        Storage::fake('public');
+        Storage::disk('public')->put('products/selected.jpg', 'selected product photo');
+        $selectedProduct->forceFill(['image_path' => 'products/selected.jpg'])->save();
         $otherActiveProduct = Product::factory()->create([
             'name' => 'Other Active Channel Voucher',
             'is_active' => true,
@@ -437,6 +440,7 @@ class AdminStoreChannelTest extends TestCase
             'last_test_success' => true,
             'sales_proof_enabled' => true,
         ]);
+        $this->configureLogGroup();
 
         Http::fake([
             'https://api.telegram.org/botbot-token/sendPhoto' => Http::response([
@@ -454,34 +458,23 @@ class AdminStoreChannelTest extends TestCase
             $caption = (string) $this->multipartField($request, 'caption');
             $photo = (string) $this->multipartField($request, 'photo');
             $replyMarkup = json_decode((string) $this->multipartField($request, 'reply_markup'), true);
-            $dimensions = getimagesizefromstring($photo);
             $subtotal = (int) $selectedProduct->price_amount;
             $fee = intdiv($subtotal, 100) + ($subtotal % 100 === 0 ? 0 : 1);
             $total = $subtotal + $fee;
-            $subtotalLabel = number_format($subtotal, 0, ',', '.');
-            $feeLabel = number_format($fee, 0, ',', '.');
             $totalLabel = number_format($total, 0, ',', '.');
 
             return $request->url() === 'https://api.telegram.org/botbot-token/sendPhoto'
-                && $this->multipartField($request, 'chat_id') === '-100123'
-                && ($dimensions['mime'] ?? null) === 'image/png'
-                && ($dimensions[0] ?? null) === 720
-                && ($dimensions[1] ?? null) === 720
-                && str_contains($caption, 'ORDER PAYMENT CONFIRMED')
-                && preg_match('/Buyer: [A-Z][a-z]{2}\*{3}/', $caption) === 1
-                && ! str_contains($caption, 'Buyer ID:')
-                && preg_match('/Order ID: INV-\d{8}-[A-Z0-9]{26}/', $caption) === 1
-                && ! str_contains(strtolower($caption), 'fake')
+                && $this->multipartField($request, 'chat_id') === '-100555'
+                && $photo === 'selected product photo'
+                && str_contains($caption, 'Order confirmed')
+                && preg_match('/<b>Customer:<\/b> \d{2}\*{6}\d{2}/', $caption) === 1
+                && ! str_contains($caption, 'INV-')
                 && str_contains($caption, $selectedProduct->name.' × 1')
                 && ! str_contains($caption, $otherActiveProduct->name)
-                && str_contains($caption, 'Paid via: QRIS')
-                && str_contains($caption, 'Subtotal: Rp '.$subtotalLabel)
-                && str_contains($caption, 'Fee: Rp '.$feeLabel)
-                && str_contains($caption, 'Amount paid: Rp '.$totalLabel)
-                && str_contains($caption, 'Successful orders: #1')
-                && str_contains($caption, 'Thank you for choosing Lhie Store.')
+                && str_contains($caption, '<b>Via:</b> QRIS')
+                && str_contains($caption, '<b>Paid:</b> Rp'.$totalLabel)
                 && mb_strlen($caption, 'UTF-8') <= 1024
-                && ($replyMarkup['inline_keyboard'][0][0]['text'] ?? null) === '🛒 Shop Now'
+                && ($replyMarkup['inline_keyboard'][0][0]['style'] ?? null) === 'primary'
                 && ($replyMarkup['inline_keyboard'][0][0]['url'] ?? null) === 'https://t.me/TestStoreBot?start=product_'.$selectedProduct->id;
         });
 
@@ -514,8 +507,9 @@ class AdminStoreChannelTest extends TestCase
             'last_test_success' => true,
             'sales_proof_enabled' => true,
         ]);
+        $this->configureLogGroup();
         Http::fake([
-            'https://api.telegram.org/botbot-token/sendPhoto' => Http::response([
+            'https://api.telegram.org/botbot-token/sendMessage' => Http::response([
                 'ok' => true,
                 'result' => [],
             ]),
@@ -556,7 +550,8 @@ class AdminStoreChannelTest extends TestCase
                 'last_test_success' => true,
                 'sales_proof_enabled' => true,
             ]);
-            Http::fake(['https://api.telegram.org/botbot-token/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 902]])]);
+            $this->configureLogGroup();
+            Http::fake(['https://api.telegram.org/botbot-token/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 902]])]);
 
             $this->post(route('admin.store-channel.fake-sales-proof'), [
                 'product_id' => $product->id,
@@ -614,7 +609,8 @@ class AdminStoreChannelTest extends TestCase
                 'last_test_success' => true,
                 'sales_proof_enabled' => true,
             ]);
-            Http::fake(['https://api.telegram.org/botbot-token/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 904]])]);
+            $this->configureLogGroup();
+            Http::fake(['https://api.telegram.org/botbot-token/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 904]])]);
 
             $this->post(route('admin.store-channel.fake-sales-proof'), [
                 'product_id' => $product->id,
@@ -625,20 +621,15 @@ class AdminStoreChannelTest extends TestCase
             ])->assertRedirect('/admin?tab=telegram-channel#admin-store-channel-fake-sales-proof');
 
             $matchingSends = Http::recorded(function (Request $request) use ($product): bool {
-                $caption = (string) $this->multipartField($request, 'caption');
+                $text = (string) $request['text'];
 
-                return $request->url() === 'https://api.telegram.org/botbot-token/sendPhoto'
-                    && $this->multipartField($request, 'chat_id') === '-100123'
-                    && str_contains($caption, 'ORDER PAYMENT CONFIRMED')
-                    && str_contains($caption, $product->name.' × 1');
+                return $request->url() === 'https://api.telegram.org/botbot-token/sendMessage'
+                    && $request['chat_id'] === '-100555'
+                    && str_contains($text, 'Order confirmed')
+                    && str_contains($text, $product->name.' × 1');
             });
 
             $this->assertCount(2, $matchingSends);
-            $captions = $matchingSends
-                ->map(fn (array $record): string => (string) $this->multipartField($record[0], 'caption'))
-                ->implode("\n");
-            preg_match_all('/Successful orders: #(\d+)/', $captions, $orderNumberMatches);
-            $this->assertSame(['1', '2'], $orderNumberMatches[1]);
             $this->assertSame(4, $product->refresh()->stock);
             $this->assertSame(0, $product->reserved_stock);
             $this->assertNoRealOrderPersistence();
@@ -646,6 +637,14 @@ class AdminStoreChannelTest extends TestCase
         } finally {
             Carbon::setTestNow();
         }
+    }
+
+    private function configureLogGroup(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
     }
 
     public function test_non_manager_cannot_update_store_channel(): void

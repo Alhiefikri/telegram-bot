@@ -4,9 +4,7 @@ namespace App\Services\Telegram;
 
 use App\Models\Product;
 use App\Models\StoreChannelSetting;
-use App\Services\PaidInvoice\PaidInvoiceRenderer;
 use App\Services\PaidInvoice\PaidInvoiceSyntheticPresentationAdapter;
-use App\Storefront\StorefrontUrl;
 use App\Support\StockDisplay;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -18,12 +16,8 @@ class FakeSalesProofPostPublisher
     private const CACHE_MANUAL_LAST_SENT_AT = 'fake-sales-proof:manual:last-sent-at';
 
     public function __construct(
-        private readonly TelegramBotClient $bot,
-        private readonly SalesProofPostFormatter $formatter,
-        private readonly SalesProofPostNumbering $numbering,
-        private readonly SalesProofStockSignal $stockSignal,
-        private readonly StorefrontUrl $urls,
-        private readonly PaidInvoiceRenderer $invoiceRenderer,
+        private readonly TelegramStoreLogProofFormatter $formatter,
+        private readonly TelegramStoreLogProductPost $productPost,
         private readonly PaidInvoiceSyntheticPresentationAdapter $invoicePresentation,
         private readonly TelegramOutboundResponseValidator $responseValidator,
     ) {}
@@ -31,13 +25,13 @@ class FakeSalesProofPostPublisher
     /**
      * @return array{can_send: bool, disabled_reason: string|null, manual_last_sent_label: string, product_options: list<array{id: int, name: string, label: string}>, send_url: string}
      */
-    public function dashboardState(StoreChannelSetting $setting, bool $ready, bool $canManage): array
+    public function dashboardState(StoreChannelSetting $setting, bool $canManage): array
     {
         $productOptions = $this->productOptions();
         $hasProduct = $productOptions !== [];
         $disabledReason = match (true) {
             ! $canManage => 'Hanya owner/admin yang bisa mengirim info pembelian fake.',
-            ! $ready => 'Setup channel belum ready. Jalankan Test Channel sampai berhasil dulu.',
+            ! $setting->log_group_chat_id => 'Atur Chat ID Grup Log terlebih dahulu.',
             ! $setting->sales_proof_enabled => 'Aktifkan toggle Sales Proof Post dulu.',
             ! $hasProduct => 'Tidak ada produk aktif dengan stok tersedia untuk dipakai.',
             default => null,
@@ -94,13 +88,13 @@ class FakeSalesProofPostPublisher
     private function publishManualWhileLocked(mixed $rawProductId): array
     {
         $setting = StoreChannelSetting::current();
-        $chatId = $setting->telegram_chat_id ?: $setting->channel_username;
+        $chatId = $setting->log_group_chat_id;
         if (! $setting->sales_proof_enabled) {
             return ['success' => false, 'message' => 'Aktifkan Sales Proof Post sebelum mengirim info pembelian fake.'];
         }
 
         if (! $chatId) {
-            return ['success' => false, 'message' => 'Store Channel belum punya chat ID/username. Jalankan Test Channel dulu.'];
+            return ['success' => false, 'message' => 'Atur Chat ID Grup Log terlebih dahulu.'];
         }
 
         $productId = filter_var($rawProductId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
@@ -119,7 +113,7 @@ class FakeSalesProofPostPublisher
 
             return [
                 'success' => true,
-                'message' => 'Info pembelian fake dikirim ke Telegram Channel memakai produk '.$product->name.'. Tombol manual bisa dipakai lagi kapan saja.',
+                'message' => 'Info pembelian fake dikirim ke Grup Log memakai produk '.$product->name.'. Tombol manual bisa dipakai lagi kapan saja.',
             ];
         } catch (Throwable $e) {
             return $this->failedSendResult($e);
@@ -151,7 +145,7 @@ class FakeSalesProofPostPublisher
         }
 
         $setting = StoreChannelSetting::current();
-        $chatId = $setting->telegram_chat_id ?: $setting->channel_username;
+        $chatId = $setting->log_group_chat_id;
         if (! $setting->sales_proof_enabled || ! $chatId) {
             return ['success' => false, 'skipped' => true, 'message' => 'Fake Sales Proof tidak siap; notif penghapusan stok dilewati.'];
         }
@@ -170,24 +164,16 @@ class FakeSalesProofPostPublisher
         }
     }
 
-    private function sendFakeSalesProof(int|string $chatId, Product $product, int $quantity = 1): void
+    private function sendFakeSalesProof(string $chatId, Product $product, int $quantity = 1): void
     {
         $presentation = $this->invoicePresentation->present($product, quantity: $quantity);
-        $invoice = $this->invoiceRenderer->render($presentation);
-
-        try {
-            $response = $this->bot->sendPhoto(
-                $chatId,
-                $invoice->bytes,
-                $invoice->filename,
-                $this->formatter->format($presentation, $this->fakeOrderNumber(), $this->stockSignal->forProduct($product)),
-                $this->shoppingButtonMarkup($product),
-                [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL],
-            );
-            $this->responseValidator->messageIdFromResponse($response, 'Telegram fake Sales Proof');
-        } finally {
-            unset($invoice, $presentation);
-        }
+        $response = $this->productPost->send(
+            $chatId,
+            $this->formatter->syntheticOrder($product, $presentation, $quantity),
+            (int) $product->getKey(),
+            $this->productPost->photo($product),
+        );
+        $this->responseValidator->messageIdFromResponse($response, 'Telegram fake Sales Proof');
     }
 
     /**
@@ -234,11 +220,6 @@ class FakeSalesProofPostPublisher
             ->all();
     }
 
-    private function fakeOrderNumber(): int
-    {
-        return $this->numbering->reserveNextNumber();
-    }
-
     private function manualLastSentLabel(): string
     {
         $lastSentAt = $this->cachedTime(self::CACHE_MANUAL_LAST_SENT_AT);
@@ -263,12 +244,5 @@ class FakeSalesProofPostPublisher
         } catch (Throwable) {
             return null;
         }
-    }
-
-    private function shoppingButtonMarkup(Product $product): array
-    {
-        return [
-            'inline_keyboard' => [[['text' => $this->formatter->shoppingButtonLabel(), 'url' => $this->urls->telegramProductStartUrl($product)]]],
-        ];
     }
 }

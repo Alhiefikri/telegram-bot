@@ -135,6 +135,7 @@ final class AdminDashboardSalesData
                         'effect_type',
                         'source_type',
                         'source_id',
+                        'target_type',
                         'state',
                         'attempts',
                         'telegram_message_id',
@@ -572,8 +573,8 @@ final class AdminDashboardSalesData
                 return $this->salesProofUnavailableState($order, $post, 'disabled', 'Disabled', 'Sales Proof Post is disabled.', false);
             }
 
-            if (! ($setting->log_group_chat_id ?: $setting->telegram_chat_id ?: $setting->channel_username)) {
-                return $this->salesProofUnavailableState($order, $post, SalesProofPost::STATUS_FAILED, 'Failed', 'Store Channel chat is not configured.', $canRetrySalesProof);
+            if (! $setting->log_group_chat_id) {
+                return $this->salesProofUnavailableState($order, $post, SalesProofPost::STATUS_FAILED, 'Failed', 'Grup Log belum dikonfigurasi.', false);
             }
         }
 
@@ -599,7 +600,8 @@ final class AdminDashboardSalesData
             'message_id' => $post->telegram_message_id,
             'last_error' => $post->last_error,
             'attempts' => $post->attempts,
-            'can_retry' => $canRetrySalesProof && $post->status === SalesProofPost::STATUS_FAILED,
+            'can_retry' => $canRetrySalesProof && $post->status === SalesProofPost::STATUS_FAILED
+                && $effect?->target_type === 'store_log_group',
             'retry_url' => route('admin.orders.sales-proof.retry', $order),
             'review_url' => $effect !== null && in_array($effectState, [
                 TelegramOutboundEffectState::Unknown->value,

@@ -26,6 +26,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\TelegramBotTestSupport;
@@ -36,8 +37,11 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
     {
         Queue::fake();
         $this->fakeTelegramHttp();
-        $this->configureChannel();
+        $this->configureGroup();
+        Storage::fake('public');
+        Storage::disk('public')->put('products/bulk.jpg', 'product photo');
         $product = Product::factory()->create(['stock' => 2, 'reserved_stock' => 0, 'name' => 'Bulk deletion product']);
+        $product->forceFill(['image_path' => 'products/bulk.jpg'])->save();
         $ids = collect(range(1, 2))->map(fn () => ProductStockItem::create([
             'product_id' => $product->id, 'secret' => 'private-bulk',
         ])->id)->all();
@@ -50,6 +54,8 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $job->handle(app(ProductStockDeletionFakeSalesProofAggregator::class), app(FakeSalesProofPostPublisher::class));
         $photo = $this->telegramPhotoRequests()->sole()[0];
         $this->assertStringContainsString('Bulk deletion product × 2', (string) $this->telegramRequestField($photo, 'caption'));
+        $this->assertSame('product photo', $this->telegramRequestField($photo, 'photo'));
+        $this->assertSame('-100555', (string) $this->telegramRequestField($photo, 'chat_id'));
         Queue::assertPushedOn(StockNotificationDeliveryPipeline::QUEUE, SendProductStockNotifications::class);
     }
 
@@ -57,17 +63,25 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
     {
         Queue::fake();
         $this->fakeTelegramHttp();
-        $this->configureChannel();
+        $this->configureGroup();
+        Storage::fake('public');
+        Storage::disk('public')->put('products/family.jpg', 'family photo');
+        TelegramUiIcon::query()->where('key', 'message.cart')->update(['custom_emoji_id' => '5368324170671202286']);
+        TelegramUiIcon::query()->where('key', 'menu.products')->update(['custom_emoji_id' => '5368324170671202287']);
 
         $product = Product::factory()->withQuantityPriceTiers([
             ['minimum_quantity' => 2, 'price_amount' => 40_000, 'usdt_price_amount' => null],
         ])->create([
-            'name' => 'Tiered deletion product',
+            'name' => 'Tiered & <deletion> product',
             'price_amount' => 50_000,
             'currency' => 'IDR',
             'stock' => 2,
             'reserved_stock' => 0,
         ]);
+        $product->forceFill([
+            'family_id' => ProductFamily::factory()->create(['image_path' => 'products/family.jpg'])->id,
+            'image_path' => 'products/missing.jpg',
+        ])->save();
         ProductStockItem::create(['product_id' => $product->id, 'secret' => 'delete-tier-a']);
         ProductStockItem::create(['product_id' => $product->id, 'secret' => 'delete-tier-b']);
         $items = ProductStockItem::query()->where('product_id', $product->id)->orderBy('id')->get();
@@ -95,12 +109,22 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
             SendProductStockNotifications::class,
         );
         $photo = $this->telegramPhotoRequests()->sole()[0];
+        Http::assertSentCount(1);
+        $this->assertSame('-100555', (string) $this->telegramRequestField($photo, 'chat_id'));
+        $this->assertSame('family photo', $this->telegramRequestField($photo, 'photo'));
         $caption = (string) $this->telegramRequestField($photo, 'caption');
-        $this->assertStringContainsString('Tiered deletion product × 2', $caption);
-        $this->assertStringContainsString('🏷 Bulk pricing applied · 2+ units', $caption);
-        $this->assertStringContainsString('Subtotal: Rp 80.000', $caption);
-        $this->assertStringContainsString('Fee: Rp 800', $caption);
-        $this->assertStringContainsString('Amount paid: Rp 80.800', $caption);
+        $this->assertMatchesRegularExpression('~5368324170671202286[^>]*>[^<]+</tg-emoji> Order confirmed\n──────────────\n\n[^\n]+ <b>Products</b>\n~', $caption);
+        $this->assertStringContainsString('Tiered &amp; &lt;deletion&gt; product × 2', $caption);
+        $this->assertStringContainsString('<b>Qty:</b> 2', $caption);
+        $this->assertStringContainsString('<b>Paid:</b> Rp80.800', $caption);
+        $this->assertMatchesRegularExpression('~<b>Customer:</b> \d{2}\*{6}\d{2}~', $caption);
+        $this->assertStringContainsString('<b>Via:</b> QRIS', $caption);
+        $this->assertStringContainsString('View the product to check its current price and stock.', $caption);
+        $this->assertStringNotContainsString('delete-tier', $caption);
+        $button = json_decode($this->telegramRequestField($photo, 'reply_markup'), true)['inline_keyboard'][0][0];
+        $this->assertSame('primary', $button['style']);
+        $this->assertSame('5368324170671202287', $button['icon_custom_emoji_id']);
+        $this->assertStringContainsString('View Product', $button['text']);
         $this->assertSame(0, $this->tableCount('orders'));
         $this->assertSame(0, $this->tableCount('payments'));
         $this->assertSame(0, $this->tableCount('sales_proof_posts'));
@@ -186,7 +210,10 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $this->assertSame(1, $pipeline->deliver($movement->id, 100)['processed']);
         $this->assertSame(0, $pipeline->deliver($movement->id, 100)['processed']);
         $this->assertSame('store_log_group', StockNotificationRecipient::query()->sole()->recipient_type);
-        $message = $this->telegramMessageRequests('-100555')->sole()[0];
+        $messages = $this->telegramMessageRequests('-100555');
+        $this->assertCount(2, $messages);
+        $this->assertStringContainsString('Order confirmed', $messages->first()[0]['text']);
+        $message = $messages->last()[0];
         $this->assertStringStartsWith("🔴 Sold out\n──────────────\n\n", $message['text']);
         $this->assertSame($premium === null ? [] : [$premium], array_column($message['entities'] ?? [], 'custom_emoji_id'));
         $this->assertStringContainsString("Muse & Co <31B>\n\n", $message['text']);
@@ -347,7 +374,7 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
         $result = app(StockNotificationDeliveryPipeline::class)->deliver($movement->id, 100);
 
         $this->assertSame(0, $result['processed']);
-        $this->assertCount(1, $this->telegramPhotoRequests());
+        Http::assertNothingSent();
         $this->assertCount(0, $this->telegramMessageRequests('-100123'));
         $this->assertCount(0, $this->telegramMessageRequests('710003'));
         $this->assertSame(0, StockNotificationRecipient::query()->whereHas('event', fn ($event) => $event->where('inventory_movement_id', $movement->id))->count());
@@ -387,10 +414,10 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
     {
         Queue::fake();
         Http::fake([
-            'https://api.telegram.org/*/sendPhoto' => Http::response(['ok' => false], 500),
+            'https://api.telegram.org/*/sendMessage' => Http::response(['ok' => false], 500),
             'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 123457]]),
         ]);
-        $this->configureChannel();
+        $this->configureGroup();
         $product = $this->productWithStock('Failed proof product', ['failed-proof-secret']);
         $admin = User::factory()->create();
 
@@ -427,6 +454,15 @@ class ProductStockDeletionFakeSalesProofTest extends TelegramBotTestSupport
             'last_test_success' => true,
             'sales_proof_enabled' => true,
         ]);
+    }
+
+    private function configureGroup(): void
+    {
+        $this->configureChannel();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
     }
 
     /** @param list<string> $secrets */

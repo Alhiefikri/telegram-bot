@@ -108,7 +108,7 @@ class AdminDashboardSalesRenderingTest extends TestCase
         $this->actingAs(User::factory()->create([
             'role' => UserRole::Owner,
         ]));
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
 
         $sentOrder = Order::factory()->create(['invoice_number' => 'INV-SENT', 'created_at' => now()]);
         OrderItem::factory()->create(['order_id' => $sentOrder->id, 'product_name' => 'Sent Product']);
@@ -116,7 +116,8 @@ class AdminDashboardSalesRenderingTest extends TestCase
 
         $failedOrder = Order::factory()->create(['invoice_number' => 'INV-FAILED', 'created_at' => now()->subMinute()]);
         OrderItem::factory()->create(['order_id' => $failedOrder->id, 'product_name' => 'Failed Product']);
-        SalesProofPost::create(['order_id' => $failedOrder->id, 'status' => SalesProofPost::STATUS_FAILED, 'attempts' => 3, 'last_error' => 'channel cannot post']);
+        $failedPost = SalesProofPost::create(['order_id' => $failedOrder->id, 'status' => SalesProofPost::STATUS_FAILED, 'attempts' => 3, 'last_error' => 'group cannot post']);
+        app(TelegramOutboundEffectService::class)->recordSalesProofPost($failedOrder, $failedPost);
 
         $pendingOrder = Order::factory()->create(['invoice_number' => 'INV-PENDING', 'created_at' => now()->subMinutes(2)]);
         OrderItem::factory()->create(['order_id' => $pendingOrder->id, 'product_name' => 'Pending Product']);
@@ -151,7 +152,7 @@ class AdminDashboardSalesRenderingTest extends TestCase
             ->assertSee('Open Manual Delivery Review')
             ->assertSee('Telegram message ID: 777')
             ->assertSee('Failed')
-            ->assertSee('Error: channel cannot post')
+            ->assertSee('Error: group cannot post')
             ->assertSee('Retry Sales Proof Post')
             ->assertSee('Detail order')
             ->assertSee(route('admin.orders.sales-proof.retry', $failedOrder), false);
@@ -162,7 +163,7 @@ class AdminDashboardSalesRenderingTest extends TestCase
             ->assertSee('INV-FAILED')
             ->assertSee('Sales Proof Post')
             ->assertSee('Failed')
-            ->assertSee('Error: channel cannot post')
+            ->assertSee('Error: group cannot post')
             ->assertSee('Retry Sales Proof Post')
             ->assertSee(route('admin.orders.sales-proof.retry', $failedOrder), false);
 
@@ -323,8 +324,8 @@ class AdminDashboardSalesRenderingTest extends TestCase
             'role' => UserRole::Owner,
         ]));
         config()->set('services.telegram.token', 'test-token');
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
-        Http::fake(['https://api.telegram.org/*/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 919]])]);
+        $this->configureSalesLog();
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 919]])]);
 
         $customer = Customer::factory()->create(['username' => 'RetryAdmin']);
         $order = Order::factory()->create([
@@ -357,7 +358,7 @@ class AdminDashboardSalesRenderingTest extends TestCase
         $this->actingAs(User::factory()->create([
             'role' => UserRole::Owner,
         ]));
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 920]])]);
 
         $customer = Customer::factory()->create(['username' => 'RetryCorrupt']);
@@ -418,7 +419,7 @@ class AdminDashboardSalesRenderingTest extends TestCase
             ->assertDontSee('>Pending<', false);
     }
 
-    public function test_enabled_sales_proof_without_channel_config_marks_dashboard_failed_instead_of_pending(): void
+    public function test_enabled_sales_proof_without_log_group_marks_dashboard_failed_instead_of_pending(): void
     {
         Queue::fake([SendTelegramReceipt::class]);
         StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true]);
@@ -434,13 +435,22 @@ class AdminDashboardSalesRenderingTest extends TestCase
 
         $post = $order->salesProofPost()->firstOrFail();
         $this->assertSame(SalesProofPost::STATUS_FAILED, $post->status);
-        $this->assertStringContainsString('Store Channel chat is not configured', (string) $post->last_error);
+        $this->assertStringContainsString('Grup Log belum dikonfigurasi', (string) $post->last_error);
         $this->get('/admin?tab=penjualan')
             ->assertOk()
             ->assertSee($order->invoice_number)
             ->assertSee('Failed')
-            ->assertSee('Error: Store Channel chat is not configured')
+            ->assertSee('Error: Grup Log belum dikonfigurasi')
             ->assertDontSee('>Pending<', false);
+    }
+
+    private function configureSalesLog(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
     }
 
     public function test_penjualan_invoice_search_matches_case_insensitively_and_reports_credential_delivery(): void

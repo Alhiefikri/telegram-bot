@@ -36,7 +36,7 @@ class AdminSalesProofRetryController extends Controller
         $oldAttempts = $post->attempts;
         $effect = $outboundEffects->materializeSalesProofPostEffect($order, manualRetry: true);
         if ($effect === null) {
-            return $redirector->salesProof($order, $request)->with('status', 'Sales Proof Post belum memiliki target Store Channel yang dapat dikirimi.');
+            return $redirector->salesProof($order, $request)->with('status', 'Sales Proof Post belum memiliki target Grup Log yang dapat dikirimi.');
         }
 
         $dispatcher->dispatch($effect, now()->toISOString(), force: true);

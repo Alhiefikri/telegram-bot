@@ -863,7 +863,36 @@ final class SupplierIndependentRegressionTest extends NonTransactionalDatabaseTe
         $text = Http::recorded(fn ($request) => (string) ($request['chat_id'] ?? '') === '123456')->sole()[0]['text'];
         $this->assertStringContainsString('Pembayaran diterima', $text);
         $this->assertStringContainsString($order->invoice_number, $text);
-        $this->assertStringNotContainsString('kode order:', $text);
+        $this->assertStringContainsString('Sumber: Telegram Bot', $text);
+        $this->assertStringContainsString('Supplier: Disposable independent review · Order ID: exact-disposable-order', $text);
+        $this->assertStringNotContainsString('disposable-unit-', $text);
+        $this->assertStringNotContainsString('independent-review-fake-key', $text);
+    }
+
+    public function test_compact_notice_lists_supplier_without_an_order_id_but_omits_rejected_and_manual_attempts(): void
+    {
+        [$order, $fulfillment] = $this->paidSupplierOrder();
+        $purchase = SupplierPurchase::create([
+            'supplier_fulfillment_id' => $fulfillment->id, 'supplier_id' => Supplier::sole()->id,
+            'supplier_catalog_item_id' => SupplierCatalogItem::sole()->id, 'reference' => (string) Str::uuid(),
+            'quantity' => 1, 'expected_cost_micros' => 1_000_000, 'exchange_rate_idr' => 1000,
+            'state' => 'delivered', 'dispatched_at' => now(),
+        ]);
+        config()->set('services.telegram.token', 'test-token');
+        $this->app->instance(TelegramBotClient::class, new FakeTelegramBotClient);
+        $notifier = app(TelegramAdminPaidOrderNotifier::class);
+        $text = $notifier->sendEffect($order, '123456', compact: true)['result']['text'];
+        $this->assertStringEndsWith('Supplier: Disposable independent review', $text);
+        $this->assertStringNotContainsString('Order ID:', $text);
+
+        $purchase->update(['state' => 'rejected', 'supplier_order_id' => 'rejected-upstream-id']);
+        $text = $notifier->sendEffect($order, '123456', compact: true)['result']['text'];
+        $this->assertStringNotContainsString('Supplier:', $text);
+        $this->assertStringNotContainsString('rejected-upstream-id', $text);
+
+        $purchase->update(['state' => 'delivered', 'supplier_order_id' => null, 'dispatched_at' => null, 'last_error' => 'manual_delivery']);
+        $text = $notifier->sendEffect($order, '123456', compact: true)['result']['text'];
+        $this->assertStringNotContainsString('Supplier:', $text);
     }
 
     public function test_acknowledged_buyer_delivery_does_not_hide_supplier_evidence_review(): void

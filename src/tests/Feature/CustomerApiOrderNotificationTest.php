@@ -54,12 +54,13 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
 
     public static function currencies(): array
     {
-        return [['IDR', 'Rp 5.000'], ['USDT', '2 USDT']];
+        return [['IDR', 'Rp5.000'], ['USDT', '2 USDT']];
     }
 
     #[DataProvider('currencies')]
     public function test_completed_api_order_publishes_once_with_safe_origin_and_original_money(string $currency, string $amount): void
     {
+        $this->activateLogGroup();
         [$order, $replay] = $this->purchase($currency);
         $this->assertSame($order->id, $replay()->id);
         $effects = app(TelegramOutboundEffectService::class);
@@ -86,7 +87,7 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
         app(AdminOrderNotificationDeliveryPipeline::class)->deliver($paid->fresh());
         $this->artisan('telegram:recover-outbound')->assertSuccessful();
         Http::assertSentCount(2);
-        $public = (string) collect(Http::recorded()->first()[0]->data())->firstWhere('name', 'caption')['contents'];
+        $public = (string) Http::recorded()->first()[0]['text'];
         $owner = (string) Http::recorded()->last()[0]['text'];
         $this->assertStringContainsString('API', $public);
         $this->assertStringContainsString($amount, $public);
@@ -220,6 +221,7 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
 
     public function test_unknown_public_and_owner_sends_are_never_resent_by_recovery(): void
     {
+        $this->activateLogGroup();
         [$order] = $this->purchase();
         $economic = $this->economics($order);
         $effects = app(TelegramOutboundEffectService::class);
@@ -258,6 +260,7 @@ final class CustomerApiOrderNotificationTest extends NonTransactionalDatabaseTes
 
     public function test_an_existing_proof_cannot_send_after_review_or_credential_retirement(): void
     {
+        $this->activateLogGroup();
         [$order] = $this->purchase();
         $proof = app(TelegramOutboundEffectService::class)->forOrder($order->id, TelegramOutboundEffectService::TYPE_SALES_PROOF);
         $economic = $this->economics($order);

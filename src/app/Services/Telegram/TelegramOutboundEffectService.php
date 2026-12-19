@@ -570,9 +570,7 @@ class TelegramOutboundEffectService
     {
         $setting = StoreChannelSetting::current();
         $group = $setting->logGroupFor($topUp->settled_at);
-        $chatId = $group ?? trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
-        if ($chatId === ''
-            || ($group === null && (! $setting->sales_proof_enabled || $setting->log_group_chat_id !== null || $topUp->settledPaymentTotal() === null))
+        if (! $group
             || $topUp->status !== StoreBalanceTopUpStatus::Paid
             || $topUp->settled_at === null
             || (int) $topUp->amount <= 0) {
@@ -589,18 +587,18 @@ class TelegramOutboundEffectService
                 'effect_type' => self::TYPE_BALANCE_TOP_UP_CHANNEL_PROOF,
                 'source_type' => StoreBalanceTopUp::class,
                 'source_id' => (string) $topUp->getKey(),
-                'target_type' => $group === null ? 'store_channel' : 'store_log_group',
-                'telegram_chat_id' => $chatId,
+                'target_type' => 'store_log_group',
+                'telegram_chat_id' => $group,
                 'queue' => self::SALES_PROOF_QUEUE,
-                'telegram_method' => $group === null ? 'sendPhoto' : 'sendMessage',
-                'locale' => $group === null ? 'en' : 'id',
-                'template_version' => $group === null ? self::TEMPLATE_BALANCE_TOP_UP_CHANNEL_PROOF : self::TEMPLATE_STORE_LOG_TOP_UP,
+                'telegram_method' => 'sendMessage',
+                'locale' => 'id',
+                'template_version' => self::TEMPLATE_STORE_LOG_TOP_UP,
                 'state' => TelegramOutboundEffectState::Pending->value,
                 'attempts' => 0,
                 'next_attempt_at' => now(),
                 'outcome_metadata' => [
                     'delivery_context' => 'balance_top_up_channel_proof',
-                    'delivery_method' => $group === null ? 'sendPhoto' : 'sendMessage',
+                    'delivery_method' => 'sendMessage',
                 ],
             ],
         );
@@ -1353,20 +1351,19 @@ class TelegramOutboundEffectService
             return null;
         }
 
-        $groupId = $setting->logGroupFor($post->created_at);
-        $chatId = $groupId ?? trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
-        if ($chatId === '') {
-            $this->markSalesProofUnpublishable($post, 'Store Channel chat is not configured.');
-
-            return null;
-        }
-
         $effectKey = self::salesProofEffectKey((string) $order->getKey());
         $existing = TelegramOutboundEffect::query()->where('effect_key', $effectKey)->first();
         if ($existing !== null) {
             $this->synchronizeSalesProofProjection($existing, $post);
 
             return $existing;
+        }
+
+        $groupId = $setting->logGroupFor($post->created_at);
+        if (! $groupId) {
+            $this->markSalesProofUnpublishable($post, 'Grup Log belum dikonfigurasi saat Sales Proof dibuat.');
+
+            return null;
         }
 
         $projectionState = $this->salesProofProjectionState($post);
@@ -1380,12 +1377,12 @@ class TelegramOutboundEffectService
                 'effect_type' => self::TYPE_SALES_PROOF,
                 'source_type' => Order::class,
                 'source_id' => (string) $order->getKey(),
-                'target_type' => $groupId === null ? 'store_channel' : 'store_log_group',
-                'telegram_chat_id' => $chatId,
+                'target_type' => 'store_log_group',
+                'telegram_chat_id' => $groupId,
                 'queue' => self::SALES_PROOF_QUEUE,
-                'telegram_method' => $groupId === null ? 'sendPhoto' : 'sendMessage',
-                'locale' => $groupId === null ? 'en' : 'id',
-                'template_version' => $groupId === null ? self::TEMPLATE_SALES_PROOF : self::TEMPLATE_STORE_LOG_SALE,
+                'telegram_method' => 'sendMessage',
+                'locale' => 'id',
+                'template_version' => self::TEMPLATE_STORE_LOG_SALE,
                 'state' => $projectionState,
                 'attempts' => (int) $post->attempts,
                 'next_attempt_at' => in_array($projectionState, [
@@ -1461,6 +1458,10 @@ class TelegramOutboundEffectService
             }
 
             if ($effect !== null && $manualRetry && $this->stateValue($effect) === TelegramOutboundEffectState::Failed->value) {
+                if ($effect->target_type !== 'store_log_group') {
+                    return null;
+                }
+
                 $effect = $this->resetSalesProofForRetry($effect);
             }
 

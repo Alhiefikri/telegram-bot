@@ -257,6 +257,9 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
         $this->assertStringContainsString($order->invoice_number, $request['text']);
         $this->assertStringContainsString($acknowledged ? 'Pembayaran diterima' : 'belum dapat dipastikan', $request['text']);
         $this->assertStringContainsString('Metode: '.$label, $request['text']);
+        if ($acknowledged) {
+            $this->assertStringNotContainsString('Supplier:', $request['text']);
+        }
         $this->assertSame(TelegramOutboundEffectState::Sent, $notice->fresh()->state);
     }
 
@@ -357,7 +360,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
             'sales_proof_enabled' => true,
             'telegram_chat_id' => '-100123',
-        ]);
+        ])->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         Queue::fake();
 
         $order = $this->checkoutOrder();
@@ -371,10 +374,10 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
 
         $this->assertNotNull($effect);
         $this->assertSame(TelegramOutboundEffectState::Pending, $effect->state);
-        $this->assertSame('store_channel', $effect->target_type);
+        $this->assertSame('store_log_group', $effect->target_type);
         $this->assertSame('notifications', $effect->queue);
-        $this->assertSame('sendPhoto', $effect->telegram_method);
-        $this->assertSame(TelegramOutboundEffectService::TEMPLATE_SALES_PROOF, $effect->template_version);
+        $this->assertSame('sendMessage', $effect->telegram_method);
+        $this->assertSame(TelegramOutboundEffectService::TEMPLATE_STORE_LOG_SALE, $effect->template_version);
         $this->assertSame('invoice', $effect->outcome_metadata['unit_role'] ?? null);
         $this->assertSame(1, SalesProofPost::query()->where('order_id', $order->id)->count());
         Queue::assertPushed(
@@ -382,6 +385,47 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             fn (PublishSalesProofPost $job): bool => $job->orderId === $order->id
                 && $job->effectId === $effect->id,
         );
+    }
+
+    public function test_channel_only_settings_do_not_create_a_sales_proof_effect(): void
+    {
+        Queue::fake();
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'telegram_chat_id' => '-100123',
+        ])->save();
+        $order = $this->checkoutOrder();
+        app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+
+        $this->assertNull(app(TelegramOutboundEffectService::class)->forOrder($order->id, TelegramOutboundEffectService::TYPE_SALES_PROOF));
+        Queue::assertNotPushed(PublishSalesProofPost::class);
+    }
+
+    public function test_queued_legacy_sales_proof_is_retired_without_sending(): void
+    {
+        Queue::fake();
+        $this->fakeTelegramHttp();
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'telegram_chat_id' => '-100123',
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        $order = $this->checkoutOrder();
+        app(OrderStateMachine::class)->applyPaymentPaid($order->payments()->sole());
+        $effect = app(TelegramOutboundEffectService::class)->forOrder($order->id, TelegramOutboundEffectService::TYPE_SALES_PROOF);
+        $effect->forceFill([
+            'template_version' => TelegramOutboundEffectService::TEMPLATE_SALES_PROOF,
+            'target_type' => 'store_channel',
+            'telegram_chat_id' => '-100123',
+            'telegram_method' => 'sendPhoto',
+        ])->save();
+
+        app(SalesProofDeliveryPipeline::class)->deliver($effect);
+
+        Http::assertNothingSent();
+        $this->assertSame('proof_channel_retired', $effect->fresh()->last_error_code);
+        $this->assertNull($effect->fresh()->next_attempt_at);
     }
 
     public static function salesLogMedia(): array
@@ -762,7 +806,7 @@ class TelegramLifecycleOutboundEffectTest extends TelegramBotTestSupport
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
             'sales_proof_enabled' => true,
             'telegram_chat_id' => '-100123',
-        ]);
+        ])->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         Queue::fake();
         Http::preventStrayRequests();
 

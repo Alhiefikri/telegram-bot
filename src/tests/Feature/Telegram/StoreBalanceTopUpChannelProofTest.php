@@ -22,7 +22,6 @@ use App\Services\StoreBalance\StoreBalanceTopUpService;
 use App\Services\Telegram\BalanceTopUpChannelProofDeliveryPipeline;
 use App\Services\Telegram\StoreBalanceTopUpOutbound;
 use App\Services\Telegram\TelegramOutboundEffectService;
-use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -35,6 +34,8 @@ use Tests\Support\TelegramBotTestSupport;
 final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
 {
     private const CHANNEL_CHAT_ID = '-1001234567890';
+
+    private const GROUP_CHAT_ID = '-100555';
 
     public function test_settled_top_up_materializes_one_channel_proof_effect(): void
     {
@@ -60,9 +61,9 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
             ->where('source_id', (string) $topUp->getKey())
             ->where('effect_type', TelegramOutboundEffectType::BalanceTopUpChannelProof->value)
             ->sole();
-        $this->assertSame('store_channel', $effect->target_type);
-        $this->assertSame(self::CHANNEL_CHAT_ID, $effect->telegram_chat_id);
-        $this->assertSame('sendPhoto', $effect->telegram_method);
+        $this->assertSame('store_log_group', $effect->target_type);
+        $this->assertSame(self::GROUP_CHAT_ID, $effect->telegram_chat_id);
+        $this->assertSame('sendMessage', $effect->telegram_method);
         $this->assertSame(TelegramOutboundEffectState::Pending, $effect->state);
         Queue::assertPushed(PublishBalanceTopUpChannelProof::class);
     }
@@ -76,9 +77,9 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         }
         Queue::fake();
         config(['services.telegram.admin_telegram_chat_id' => '998877']);
-        $this->enableSalesProof(enabled: false);
+        $this->enableSalesProof(enabled: false, withGroup: false);
         StoreChannelSetting::current()->forceFill([
-            'log_group_chat_id' => self::CHANNEL_CHAT_ID,
+            'log_group_chat_id' => self::GROUP_CHAT_ID,
             'log_group_activated_at' => now()->subMinute(),
             'wallet_log_banner_path' => $bannerPath,
         ])->save();
@@ -101,7 +102,7 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         Http::assertSentCount(1);
         $request = Http::recorded()->sole()[0];
         $this->assertStringEndsWith($hasBanner ? '/sendPhoto' : '/sendMessage', $request->url());
-        $this->assertSame(self::CHANNEL_CHAT_ID, (string) $this->telegramRequestField($request, 'chat_id'));
+        $this->assertSame(self::GROUP_CHAT_ID, (string) $this->telegramRequestField($request, 'chat_id'));
         $text = $this->telegramRequestField($request, $hasBanner ? 'caption' : 'text');
         $this->assertMatchesRegularExpression('~ Wallet funded\n──────────────\n\n[^\n]+ <b>Credited:</b>~', $text);
         $this->assertStringContainsString('Rp50.000', $text);
@@ -126,7 +127,7 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         ];
     }
 
-    public function test_channel_proof_job_sends_one_masked_invoice_photo(): void
+    public function test_queued_legacy_channel_proof_is_retired_without_sending(): void
     {
         $this->enableSalesProof();
         $this->fakeTelegramHttp();
@@ -137,35 +138,27 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         ]);
         $effect = app(TelegramOutboundEffectService::class)->recordBalanceTopUpChannelProof($topUp);
         $this->assertNotNull($effect);
+        $effect->forceFill([
+            'template_version' => TelegramOutboundEffectService::TEMPLATE_BALANCE_TOP_UP_CHANNEL_PROOF,
+            'target_type' => 'store_channel',
+            'telegram_chat_id' => self::CHANNEL_CHAT_ID,
+            'telegram_method' => 'sendPhoto',
+        ])->save();
 
         $job = new PublishBalanceTopUpChannelProof((string) $topUp->getKey(), effectId: (string) $effect->getKey());
         $job->handle(app(BalanceTopUpChannelProofDeliveryPipeline::class), app(TelegramOutboundEffectService::class));
         $job->handle(app(BalanceTopUpChannelProofDeliveryPipeline::class), app(TelegramOutboundEffectService::class));
 
         $effect->refresh();
-        $this->assertSame(TelegramOutboundEffectState::Sent, $effect->state);
-        $this->assertSame('123456', (string) $effect->telegram_message_id);
-        Http::assertSentCount(1);
-        Http::assertSent(function (Request $request) use ($topUp): bool {
-            if (! str_ends_with($request->url(), '/sendPhoto')) {
-                return false;
-            }
-
-            $caption = (string) $this->telegramRequestField($request, 'caption');
-
-            return (string) $this->telegramRequestField($request, 'chat_id') === self::CHANNEL_CHAT_ID
-                && (string) $this->telegramRequestField($request, 'photo') !== ''
-                && str_contains($caption, 'BALANCE TOP-UP CONFIRMED')
-                && str_contains($caption, 'Buyer: Fik***')
-                && str_contains($caption, 'Top-up ID: '.$topUp->merchant_ref)
-                && str_contains($caption, 'Amount paid: Rp 50.016')
-                && ! str_contains($caption, (string) $topUp->customer->telegram_id);
-        });
+        $this->assertSame(TelegramOutboundEffectState::Failed, $effect->state);
+        $this->assertSame('proof_channel_retired', $effect->last_error_code);
+        $this->assertNull($effect->next_attempt_at);
+        Http::assertNothingSent();
     }
 
-    public function test_channel_proof_is_not_materialized_when_sales_proof_is_disabled(): void
+    public function test_channel_only_settings_do_not_materialize_top_up_proof(): void
     {
-        $this->enableSalesProof(enabled: false);
+        $this->enableSalesProof(withGroup: false);
         $topUp = $this->makeTopUp([
             'status' => StoreBalanceTopUpStatus::Paid,
             'settled_at' => now(),
@@ -247,7 +240,7 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         Http::assertNothingSent();
     }
 
-    private function enableSalesProof(bool $enabled = true): void
+    private function enableSalesProof(bool $enabled = true, bool $withGroup = true): void
     {
         StoreChannelSetting::query()->delete();
         StoreChannelSetting::create([
@@ -257,6 +250,12 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
             'last_test_success' => true,
             'sales_proof_enabled' => $enabled,
         ]);
+        if ($withGroup) {
+            StoreChannelSetting::current()->forceFill([
+                'log_group_chat_id' => self::GROUP_CHAT_ID,
+                'log_group_activated_at' => now()->subDays(2),
+            ])->save();
+        }
     }
 
     private function successTransaction(StoreBalanceTopUp $topUp): KlikQrisTransaction

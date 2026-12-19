@@ -267,15 +267,20 @@ final class StoreBalanceTopUpOutbound
     }
 
     /**
-     * Discover settled top-ups whose public Store Channel proof handoff is
-     * absent. Existing effects, disabled channel settings, and non-dispatchable
+     * Discover settled top-ups whose Grup Log handoff is absent.
+     * Existing effects and non-dispatchable
      * retries stay owned by the shared ledger and are never blindly resent.
      */
     public function recoverMissingChannelProofs(int $chunk = 100): int
     {
+        $setting = StoreChannelSetting::current();
+        if (! $setting->log_group_chat_id || $setting->log_group_activated_at === null) {
+            return 0;
+        }
+
         return $this->recoverMissingFromQuery(
             'topup_channel_proofs',
-            $this->missingChannelProofsQuery(),
+            $this->missingChannelProofsQuery($setting->log_group_activated_at),
             $chunk,
             fn (StoreBalanceTopUp $topUp): StoreBalanceTopUpOutboundResult => $this->handoffChannelProof($topUp),
         );
@@ -562,18 +567,13 @@ final class StoreBalanceTopUpOutbound
     }
 
     /** @return Builder<StoreBalanceTopUp> */
-    private function missingChannelProofsQuery(): Builder
+    private function missingChannelProofsQuery(\DateTimeInterface $cutover): Builder
     {
-        $cutover = StoreChannelSetting::current()->log_group_activated_at;
-
         return $this->topUpsQuery()
             ->where('status', StoreBalanceTopUpStatus::Paid->value)
             ->whereNotNull('settled_at')
             ->where('settled_at', '>=', now()->subDays(self::CHANNEL_PROOF_RECOVERY_WINDOW_DAYS))
-            ->when($cutover !== null,
-                fn (Builder $query) => $query->where('settled_at', '>=', $cutover),
-                fn (Builder $query) => $query->where(fn (Builder $funded) => $funded
-                    ->whereNotNull('provider_total_payment')->orWhere('settled_provider', 'manual')))
+            ->where('settled_at', '>=', $cutover)
             ->whereNotExists(function ($effects): void {
                 $effects
                     ->selectRaw('1')

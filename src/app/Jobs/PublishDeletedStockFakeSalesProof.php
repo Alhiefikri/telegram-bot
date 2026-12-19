@@ -46,7 +46,7 @@ final class PublishDeletedStockFakeSalesProof implements ShouldBeUniqueUntilProc
 
         $complete = false;
         try {
-            // The publisher owns channel settings, rendering, pricing, and
+            // The publisher owns group settings, rendering, pricing, and
             // Telegram failure handling. This job never touches stock state.
             $result = $publisher->publishDeletedStock($this->productId, $batch['quantity']);
             if (($result['retryable'] ?? false) === true) {

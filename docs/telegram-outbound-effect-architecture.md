@@ -132,11 +132,11 @@ transport details, and synchronization of its own read projection:
 | Store Balance top-up | Instruction and receipt eligibility, deterministic handoff, callback navigation matching, and post-settlement instruction cleanup | telegram-outbound / notifications |
 | Store Balance top-up payment proof | Manual-rail customer payment proof forwarded to the admin chat with operator approve/reject actions and admin projection | notifications |
 | Store Balance owner alert | Admin alert for top-ups that may carry money but could not be settled automatically, deduplicated per top-up with sanitized diagnostics | notifications |
-| Store Balance top-up channel proof | Public Store Channel photo proof for a settled top-up, reusing the paid-invoice image and masked-buyer caption | notifications |
+| Store Balance top-up proof | Grup Log wallet funding notice with masked customer information and optional banner | notifications |
 | Receipt credentials | Ordered chunk rendering, credential delivery projection, and completion cleanup | telegram-receipts (cleanup: notifications) |
 | Admin Order notifications | Pending, paid, and expired admin projections | notifications |
 | Manual payment proof | Proof attachment forwarding and Payment projection | notifications |
-| Sales Proof Post | Store Channel announcement rendering and SalesProofPost projection | notifications |
+| Sales Proof Post | Grup Log order announcement with product image when available and SalesProofPost projection | notifications |
 | Admin Broadcast | Recipient snapshot, locale/content wrappers, batching, rate limiting, and aggregate projection | telegram-broadcast |
 | Stock notification | Inventory-recipient batching and aggregate projection | telegram-stock |
 | Price notification | One Store Log Group post per eligible retail price change; legacy customer and Store Channel sends are retired | telegram-broadcast |
@@ -196,19 +196,23 @@ message reports only the top-up identity, customer, requested amount, state, and
 a sanitized diagnostic; the Admin Dashboard remains the decision surface, so the
 alert never carries release actions.
 
-The Store Balance top-up channel proof family is delivered by
+The Store Balance top-up proof family is delivered by
 `BalanceTopUpChannelProofDeliveryPipeline` under the
 `balance.top_up_channel_proof` effect type on the `notifications` queue. A
 settled top-up materializes at most one effect
 (`balance-top-up:<id>:channel-proof:v1`) through the
 `MaterializeStoreBalanceTopUpChannelProof` listener; `telegram:recover-outbound`
 rediscovers settled top-ups that lost their handoff, bounded to the last seven
-days so enabling the feature never floods the channel with old receipts. The
-public post reuses the
-same `PaidInvoiceRenderer` and masked-buyer caption seam as an order sales
-proof, so it publishes an invoice-style photo with no raw identifiers, and it is
-gated by the existing Store Channel `sales_proof_enabled` setting. It never
-touches the order proof counter, because a top-up is not a successful order.
+days and the Grup Log activation time. The post shows a masked customer and the
+amount credited with the optional Wallet Funded banner. It does not use the
+private invoice renderer or depend on the Sales Proof toggle. Queued legacy
+proof effects for the Store Channel finalize without sending.
+
+Real sales and synthetic notices from manual stock deletion share the same Grup
+Log order caption, product/family image selection and View Product button. A
+missing image falls back to text. Stock deletion notices do not create Orders,
+Payments or Sales Proof rows. Neither proof path falls back to the Store Channel;
+buyer receipts continue to be delivered privately.
 
 ## Durable handoff and dispatch
 

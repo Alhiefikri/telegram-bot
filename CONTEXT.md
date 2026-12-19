@@ -5,7 +5,7 @@ This context describes the store domain language used by the web storefront and 
 ## Language
 
 **Sales Proof Post**:
-A public Telegram channel post that announces a successfully paid customer order using masked customer information. API-origin Orders additionally require lifecycle-authorized fulfillment completion.
+A Grup Log post that announces a successfully paid customer order using masked customer information and a product image when available. API-origin Orders additionally require lifecycle-authorized fulfillment completion. It is not the buyer's private invoice.
 _Avoid_: Testimonial, review
 
 **Store Bot**:
@@ -249,7 +249,7 @@ The settlement of one Store Balance Top-Up from trusted provider success observe
 _Avoid_: Late Payment, compensation release, second credit
 
 **Store Balance Top-Up Proof Post**:
-A public Telegram channel post that announces a successfully settled Store Balance Top-Up using the same masked-buyer invoice photo and caption treatment as an order sales proof. It never publishes raw identifiers and never changes the published successful-order number.
+A Grup Log post that announces a successfully settled Store Balance Top-Up with masked customer information and the optional Wallet Funded banner. It does not publish an invoice or raw customer identifiers.
 _Avoid_: Top-up receipt, sales report, revenue post
 
 **Store Balance Entry**:

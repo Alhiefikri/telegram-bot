@@ -8,10 +8,6 @@ use App\Models\Order;
 use App\Models\SalesProofPost;
 use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
-use App\Services\Admin\ProductImageOptimizer;
-use App\Services\PaidInvoice\PaidInvoiceOrderPresentationAdapter;
-use App\Services\PaidInvoice\PaidInvoiceRenderer;
-use App\Storefront\StorefrontUrl;
 use App\Support\DogfoodTiming;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +16,7 @@ use InvalidArgumentException;
 use Throwable;
 
 /**
- * Adapter for the public Store Channel Sales Proof delivery. The Sales Proof
+ * Adapter for the Store Log sales delivery. The Sales Proof
  * row is a read projection; only the ledger protocol owns delivery state.
  */
 final class SalesProofDeliveryPipeline
@@ -28,16 +24,7 @@ final class SalesProofDeliveryPipeline
     public function __construct(
         private readonly TelegramOutboundEffectLedgerProtocol $ledger,
         private readonly TelegramOutboundResponseValidator $responseValidator,
-        private readonly TelegramBotClient $bot,
-        private readonly SalesProofPostFormatter $formatter,
-        private readonly SalesProofPostNumbering $numbering,
-        private readonly SalesProofStockSignal $stockSignal,
-        private readonly StorefrontUrl $urls,
-        private readonly PaidInvoiceRenderer $invoiceRenderer,
-        private readonly PaidInvoiceOrderPresentationAdapter $invoicePresentation,
-        private readonly SalesProofEffectNormalizer $effectNormalizer,
-        private readonly ProductImageOptimizer $images,
-        private readonly TelegramUiIcons $uiIcons,
+        private readonly TelegramStoreLogProductPost $productPost,
         private readonly TelegramStoreLogProofFormatter $logFormatter,
     ) {}
 
@@ -47,30 +34,31 @@ final class SalesProofDeliveryPipeline
             throw new InvalidArgumentException('Unsupported Telegram Sales Proof effect type.');
         }
 
-        $effect = $this->effectNormalizer->normalize($effect);
         $claimed = $this->ledger->claim((string) $effect->getKey());
         if ($claimed === null) {
             return;
         }
 
         try {
+            if ($claimed->template_version !== TelegramOutboundEffectService::TEMPLATE_STORE_LOG_SALE
+                || $claimed->target_type !== 'store_log_group') {
+                $this->finalizeNotDeliverable($claimed, 'proof_channel_retired', 'Sales Proof ke channel sudah dihentikan.');
+
+                return;
+            }
+
             $order = Order::query()
                 ->with(['customer', 'orderItems', 'salesProofPost', 'payments'])
                 ->findOrFail($claimed->source_id);
             $setting = StoreChannelSetting::current();
-            $isGroupLog = $claimed->template_version === TelegramOutboundEffectService::TEMPLATE_STORE_LOG_SALE;
-            $chatId = $isGroupLog
-                ? (string) $setting->log_group_chat_id
-                : trim((string) ($setting->telegram_chat_id ?: $setting->channel_username));
-
             if (! $setting->sales_proof_enabled) {
                 $this->finalizeNotDeliverable($claimed, 'proof_disabled', 'Sales Proof Post is disabled.');
 
                 return;
             }
 
-            if ($chatId === '' || ($isGroupLog && $chatId !== (string) $claimed->telegram_chat_id)) {
-                $this->finalizeNotDeliverable($claimed, 'proof_target_missing', 'Store Channel chat is not configured.');
+            if (! $setting->log_group_chat_id || $setting->log_group_chat_id !== (string) $claimed->telegram_chat_id) {
+                $this->finalizeNotDeliverable($claimed, 'proof_target_missing', 'Grup Log tidak lagi dikonfigurasi untuk tujuan ini.');
 
                 return;
             }
@@ -82,47 +70,9 @@ final class SalesProofDeliveryPipeline
                 return;
             }
 
-            if ($isGroupLog) {
-                $response = $this->sendGroupLog($order, $claimed);
-                if ($response === null) {
-                    return;
-                }
-            } elseif ($this->isPhotoEffect($claimed)) {
-                $presentation = $this->invoicePresentation->present($order);
-                $invoice = $this->invoiceRenderer->render($presentation);
-                $remainingStock = $this->stockSignal->forOrder($order);
-                $postNumber = $this->numbering->reserveNextNumber();
-
-                try {
-                    $response = $this->bot->sendPhoto(
-                        (string) $claimed->telegram_chat_id,
-                        $invoice->bytes,
-                        $invoice->filename,
-                        $this->formatter->format($presentation, $postNumber, $remainingStock),
-                        [
-                            'inline_keyboard' => [[[
-                                'text' => $this->formatter->shoppingButtonLabel(),
-                                'url' => $this->salesProofShoppingButtonUrl($order),
-                            ]]],
-                        ],
-                        [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL],
-                    );
-                } finally {
-                    unset($invoice, $presentation);
-                }
-            } else {
-                $postNumber = $this->numbering->reserveNextNumber();
-                $response = $this->bot->sendMessage(
-                    (string) $claimed->telegram_chat_id,
-                    $this->formatter->formatLegacy($order, $postNumber),
-                    [
-                        'inline_keyboard' => [[[
-                            'text' => $this->formatter->shoppingButtonLabel(),
-                            'url' => $this->salesProofShoppingButtonUrl($order),
-                        ]]],
-                    ],
-                    [TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => CustomEmojiCapability::SCOPE_CHANNEL],
-                );
+            $response = $this->sendGroupLog($order, $claimed);
+            if ($response === null) {
+                return;
             }
             $messageId = $this->responseValidator->messageIdFromResponse($response, 'Telegram Sales Proof');
             $finalized = $this->ledger->finalizeSent(
@@ -203,10 +153,16 @@ final class SalesProofDeliveryPipeline
 
     public function recoverMissingApiProofs(int $chunk = 100): int
     {
+        $setting = StoreChannelSetting::current();
+        if (! $setting->sales_proof_enabled || ! $setting->log_group_chat_id || $setting->log_group_activated_at === null) {
+            return 0;
+        }
+
         $orders = app(TelegramOutboundRecoveryPage::class)->load(
             'api_sales_proof_handoffs',
             Order::query()->whereNotNull('api_order_claim_id')->where('payment_status', 'paid')
-                ->whereIn('order_status', ['processing', 'completed'])->whereDoesntHave('salesProofPost'),
+                ->whereIn('order_status', ['processing', 'completed'])
+                ->whereDoesntHave('salesProofPost'),
             max(1, $chunk),
         );
         $dispatched = 0;
@@ -232,22 +188,8 @@ final class SalesProofDeliveryPipeline
 
     private function sendGroupLog(Order $order, TelegramOutboundEffect $claimed): ?array
     {
-        $scope = CustomEmojiCapability::SCOPE_GROUP;
-        $text = $this->logFormatter->order($order);
-        $keyboard = ['inline_keyboard' => [[[
-            ...$this->uiIcons->apply('menu.products', 'View Product', $scope, preserveFallbackOnRejection: true),
-            'style' => 'primary',
-            'url' => $this->salesProofShoppingButtonUrl($order),
-        ]]]];
-        $options = ['parse_mode' => 'HTML', TelegramBotClient::CUSTOM_EMOJI_SCOPE_OPTION => $scope];
-        $product = $order->orderItems->first()?->product;
-        $family = $product?->family;
-        $photo = null;
-        foreach (array_unique([$product?->telegram_image_path, $product?->image_path, $family?->telegram_image_path, $family?->image_path]) as $path) {
-            if ($path !== null && ($photo = $this->images->telegramPhoto($path)) !== null) {
-                break;
-            }
-        }
+        $item = $order->orderItems->first();
+        $photo = $this->productPost->photo($item?->product);
         $method = $photo === null ? 'sendMessage' : 'sendPhoto';
         if ($claimed->telegram_method !== $method && ! TelegramOutboundEffect::query()->whereKey($claimed->getKey())
             ->where('state', TelegramOutboundEffectState::Sending->value)
@@ -255,24 +197,12 @@ final class SalesProofDeliveryPipeline
             return null;
         }
 
-        return $photo === null
-            ? $this->bot->sendMessage($claimed->telegram_chat_id, $text, $keyboard, $options)
-            : $this->bot->sendPhoto($claimed->telegram_chat_id, $photo['contents'], $photo['filename'], $text, $keyboard, $options);
-    }
-
-    private function salesProofShoppingButtonUrl(Order $order): string
-    {
-        $productId = $order->orderItems->first()?->product_id;
-
-        return $productId
-            ? $this->urls->telegramProductStartUrlForId((int) $productId)
-            : $this->urls->telegramStartUrl();
-    }
-
-    private function isPhotoEffect(TelegramOutboundEffect $effect): bool
-    {
-        return $effect->telegram_method === 'sendPhoto'
-            && $effect->template_version === TelegramOutboundEffectService::TEMPLATE_SALES_PROOF;
+        return $this->productPost->send(
+            (string) $claimed->telegram_chat_id,
+            $this->logFormatter->order($order),
+            $item?->product_id === null ? null : (int) $item->product_id,
+            $photo,
+        );
     }
 
     private function synchronizeSentProjection(TelegramOutboundEffect $effect): bool

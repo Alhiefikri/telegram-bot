@@ -58,7 +58,6 @@ class PakasirWebhookTest extends TestCase
     public function test_identical_completed_callback_replays_coalesce_to_one_processed_event_and_once_only_fulfillment(): void
     {
         Queue::fake();
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
         $order = $this->legacyPakasirOrder($this->cartWithProduct(stock: 2));
         $payment = $order->payments()->firstOrFail();
         $this->fakeProviderDetail($payment->merchant_ref, $payment->amount);
@@ -66,6 +65,7 @@ class PakasirWebhookTest extends TestCase
         Carbon::setTestNow($firstDeliveryAt);
 
         try {
+            $this->configureSalesLog();
             $payload = $this->payload($payment->merchant_ref, $payment->amount);
 
             $this->postJson('/api/webhook/pakasir', $payload)->assertOk();
@@ -114,11 +114,7 @@ class PakasirWebhookTest extends TestCase
     public function test_existing_pakasir_callback_and_paid_effects_continue_during_maintenance(): void
     {
         Queue::fake();
-        StoreChannelSetting::create([
-            'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
-            'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        $this->configureSalesLog();
         $order = $this->legacyPakasirOrder($this->cartWithProduct(stock: 2));
         $payment = $order->payments()->firstOrFail();
         $this->fakeProviderDetail($payment->merchant_ref, $payment->amount);
@@ -208,10 +204,11 @@ class PakasirWebhookTest extends TestCase
     public function test_sales_proof_post_is_sent_once_and_privacy_safe_for_pakasir_paid_order(): void
     {
         config()->set('queue.default', 'sync');
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         Http::fake([
             'https://app.pakasir.com/api/transactiondetail*' => Http::response(['transaction' => ['status' => 'completed', 'amount' => 50000, 'order_id' => '*']]),
             'https://api.telegram.org/*/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 77]]),
+            'https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 77]]),
         ]);
         config()->set('services.telegram.token', 'bot-token');
         $order = $this->legacyPakasirOrder($this->cartWithProduct(stock: 2));
@@ -223,15 +220,11 @@ class PakasirWebhookTest extends TestCase
         app()->call([new PublishSalesProofPost($order->id), 'handle']);
         $this->postJson('/api/webhook/pakasir', $this->payload($payment->merchant_ref, $payment->amount))->assertOk();
 
-        $channelPhoto = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendPhoto')
-            && ((collect($request->data())->firstWhere('name', 'chat_id')['contents'] ?? null) === '-100123'))
-            ->first()[0];
-        $channelFields = collect($channelPhoto->data())->keyBy('name');
-        $this->assertSame('-100123', $channelFields['chat_id']['contents'] ?? null);
-        $this->assertStringContainsString('ORDER PAYMENT CONFIRMED', $channelFields['caption']['contents'] ?? '');
-        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/sendMessage')
-            && (string) ($request['chat_id'] ?? '') !== '-100123'
-            && str_contains((string) ($request['text'] ?? ''), 'Produk terjual'));
+        $groupPost = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === '-100555')->sole()[0];
+        $this->assertStringContainsString('Order confirmed', $groupPost['text']);
+        $this->assertStringNotContainsString($order->invoice_number, $groupPost['text']);
+        $this->assertStringNotContainsString('AdamBuyer', $groupPost['text']);
         $this->assertSame(1, SalesProofPost::where('status', SalesProofPost::STATUS_SENT)->count());
         $this->assertSame('77', SalesProofPost::firstOrFail()->telegram_message_id);
         $copy = app(SalesProofPostFormatter::class)->format(
@@ -242,6 +235,16 @@ class PakasirWebhookTest extends TestCase
         $this->assertStringContainsString('Order ID: '.$order->invoice_number, $copy);
         $this->assertStringContainsString('Thank you for choosing Lhie Store.', $copy);
         $this->assertStringNotContainsString('AdamBuyer', $copy);
+    }
+
+    private function configureSalesLog(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'telegram_chat_id' => '-100123',
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
     }
 
     public function test_wrong_amount_wrong_project_unknown_order_api_mismatch_and_api_failure_fail_closed(): void

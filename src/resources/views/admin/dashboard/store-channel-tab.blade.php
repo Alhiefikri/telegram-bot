@@ -99,10 +99,10 @@
                         @endif
                         <x-admin-dashboard.telegram-status :details="$storeChannel['details']" />
                         <x-admin-dashboard.checkbox name="sales_proof_enabled" :checked="old('sales_proof_enabled', $storeChannel['setting']->sales_proof_enabled)">
-                            Sales Proof Post
+                            Sales Proof Post di Grup Log
                         </x-admin-dashboard.checkbox>
                         @if($storeChannel['show_setup_warning'])
-                            <x-admin-dashboard.notice tone="warning" class="text-xs">Warning: toggle aktif tetapi setup channel belum ready.</x-admin-dashboard.notice>
+                            <x-admin-dashboard.notice tone="warning" class="text-xs">Sales Proof aktif, tetapi Chat ID Grup Log belum diatur.</x-admin-dashboard.notice>
                         @endif
                         @if($storeChannel['can_manage'])
                             <x-admin-dashboard.button variant="primary" class="w-full" type="submit">Simpan Pengaturan</x-admin-dashboard.button>
@@ -131,7 +131,7 @@
                     </div>
 
                     <p class="mt-2 text-sm leading-6 text-admin-muted">
-                        Pilih produk nyata lalu kirim manual kapan saja, tanpa membuat data Pesanan dan tanpa mengurangi stok.
+                        Pilih produk lalu kirim ke Grup Log, tanpa membuat data Pesanan dan tanpa mengurangi stok. Penghapusan stok manual juga memakai format yang sama.
                     </p>
 
                     <div class="mt-3 grid grid-cols-2 gap-2">

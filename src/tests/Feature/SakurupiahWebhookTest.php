@@ -748,7 +748,7 @@ class SakurupiahWebhookTest extends TestCase
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
             'sales_proof_enabled' => true,
             'telegram_chat_id' => '-100123',
-        ]);
+        ])->forceFill(['log_group_chat_id' => '-100555', 'log_group_activated_at' => now()->subMinute()])->save();
         $payment = $this->payment();
         $payment->order->customer()->update(['telegram_id' => 123456]);
         $orderItem = $payment->order->orderItems()->sole();

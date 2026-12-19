@@ -33,7 +33,6 @@ use App\Services\PaidInvoice\PaidInvoiceOrderPresentationAdapter;
 use App\Services\StockAdjustmentService;
 use App\Services\Telegram\CustomEmojiCapability;
 use App\Services\Telegram\SalesProofPostFormatter;
-use App\Services\Telegram\SalesProofPostNumbering;
 use App\Services\Telegram\TelegramBroadcastService;
 use App\Services\Telegram\TelegramBuyerCheckoutInstructionCleaner;
 use App\Services\Telegram\TelegramCheckoutIntents;
@@ -992,7 +991,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
     {
         config()->set('services.telegram.payment_mode', 'manual');
         config()->set('services.telegram.admin_user_id', '999');
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $this->fakeTelegramHttp([
             'https://api.telegram.org/*/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 88]]),
         ]);
@@ -1090,35 +1089,22 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString('AdamSecret', $copy);
         $this->assertStringNotContainsString('12345', $copy);
 
-        $channelPhotos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
-            && (string) $this->telegramRequestField($request, 'chat_id') === '-100123');
-        $this->assertCount(1, $channelPhotos);
+        $groupMessages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && (string) $this->telegramRequestField($request, 'chat_id') === '-100555'
+            && str_contains((string) $this->telegramRequestField($request, 'text'), 'Order confirmed'));
+        $this->assertCount(1, $groupMessages);
         $channelEffect = TelegramOutboundEffect::query()
             ->where('effect_type', TelegramOutboundEffectService::TYPE_SALES_PROOF)
             ->where('source_id', $order->id)
             ->sole();
-        $this->assertSame('store_channel', $channelEffect->target_type);
-        $this->assertSame('en', $channelEffect->locale);
-        $this->assertSame('sendPhoto', $channelEffect->telegram_method);
-        $channelCaption = (string) $this->telegramRequestField($channelPhotos->first()[0], 'caption');
-        $this->assertStringContainsString('ORDER PAYMENT CONFIRMED', $channelCaption);
-        $this->assertStringContainsString('🧩 Email Account × 1', $channelCaption);
-        $this->assertStringContainsString('🧩 Canva Pro × 1', $channelCaption);
-        $channelCaptionEntities = json_decode(
-            (string) $this->telegramRequestField($channelPhotos->first()[0], 'caption_entities'),
-            true,
-            512,
-            JSON_THROW_ON_ERROR,
-        );
-        $familyAndProductEmojiEntities = collect($channelCaptionEntities)->filter(
-            static fn (array $entity): bool => ($entity['type'] ?? null) === 'custom_emoji'
-                && ($entity['custom_emoji_id'] ?? null) === '5368324170671202286',
-        );
-        $this->assertCount(2, $familyAndProductEmojiEntities);
-        $this->assertStringContainsString('Buyer: Cia***', $channelCaption);
-        $this->assertStringNotContainsString('Buyer ID:', $channelCaption);
-        $this->assertStringContainsString('Shop Now', (string) $this->telegramRequestField($channelPhotos->first()[0], 'reply_markup'));
-        $this->assertStringContainsString('Thank you for choosing Lhie Store.', $channelCaption);
+        $this->assertSame('store_log_group', $channelEffect->target_type);
+        $this->assertSame('sendMessage', $channelEffect->telegram_method);
+        $channelCaption = (string) $this->telegramRequestField($groupMessages->sole()[0], 'text');
+        $this->assertStringContainsString('Order confirmed', $channelCaption);
+        $this->assertStringContainsString('🧩</tg-emoji> Email Account × 1', $channelCaption);
+        $this->assertStringContainsString('🧩</tg-emoji> Canva Pro × 1', $channelCaption);
+        $this->assertStringContainsString('<b>Customer:</b> 12******89', $channelCaption);
+        $this->assertStringNotContainsString($order->invoice_number, $channelCaption);
         $this->assertStringNotContainsString('Ciapnih', $channelCaption);
         $this->assertStringNotContainsString('ciapnih', $channelCaption);
         $this->assertStringNotContainsString('12345', $channelCaption);
@@ -1135,17 +1121,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         }
     }
 
-    /** @return array<string, array{int, string|null}> */
-    public static function stockSignalCaptionCases(): array
-    {
-        return [
-            'units remain' => [3, '🔥 Only 2 left in stock'],
-            'last unit sold' => [1, null],
-        ];
-    }
-
-    #[DataProvider('stockSignalCaptionCases')]
-    public function test_sales_proof_caption_announces_remaining_units_only_while_stock_lasts(int $stock, ?string $expectedLine): void
+    public function test_manual_approval_without_a_log_group_does_not_post_to_the_channel(): void
     {
         config()->set('services.telegram.payment_mode', 'manual');
         config()->set('services.telegram.admin_user_id', '999');
@@ -1161,7 +1137,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             'locale' => 'id',
         ]);
         $telegramFrom = ['id' => 123456789, 'first_name' => 'Gradit', 'username' => 'gradit'];
-        $product = Product::factory()->create(['name' => 'Gemini Pro Voucher', 'stock' => $stock, 'price_amount' => 8000]);
+        $product = Product::factory()->create(['name' => 'Gemini Pro Voucher', 'stock' => 3, 'price_amount' => 8000]);
         $cart = app(CartService::class)->activeCartFor($customer);
         app(CartService::class)->addItem($cart, $product, 1);
 
@@ -1172,23 +1148,11 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->callbackUpdate(403, 'approve-stock-proof', 'admin:approve-payment:'.$order->id, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
         app()->call([new PublishSalesProofPost($order->id), 'handle']);
 
-        $this->assertSame($stock - 1, $product->refresh()->availableStock());
-
-        $channelPhotos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
-            && (string) $this->telegramRequestField($request, 'chat_id') === '-100123');
-        $this->assertCount(1, $channelPhotos);
-        $caption = (string) $this->telegramRequestField($channelPhotos->first()[0], 'caption');
-
-        if ($expectedLine === null) {
-            $this->assertStringNotContainsString('left in stock', $caption);
-
-            return;
-        }
-
-        $this->assertStringContainsString($expectedLine, $caption);
+        $this->assertSame(2, $product->refresh()->availableStock());
+        Http::assertNotSent(fn ($request): bool => (string) $this->telegramRequestField($request, 'chat_id') === '-100123');
     }
 
-    public function test_already_materialized_text_sales_proof_remains_dispatchable_after_photo_cutover(): void
+    public function test_already_materialized_channel_text_sales_proof_is_not_sent(): void
     {
         StoreChannelSetting::create([
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
@@ -1229,25 +1193,13 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
         app()->call([new PublishSalesProofPost($order->id, effectId: $effect->id), 'handle']);
 
-        $this->assertSame(SalesProofPost::STATUS_SENT, $post->fresh()->status);
+        $this->assertSame(SalesProofPost::STATUS_FAILED, $post->fresh()->status);
         $this->assertSame(TelegramOutboundEffectService::TEMPLATE_SALES_PROOF_LEGACY, $effect->fresh()->template_version);
-        $this->assertCount(1, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')));
-        $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')));
-        $channelMessage = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
-        $channelText = (string) $this->telegramRequestField($channelMessage, 'text');
-        $this->assertStringContainsString('🧩 Legacy Product', $channelText);
-        $channelEntities = $this->telegramRequestField($channelMessage, 'entities');
-        if (is_string($channelEntities)) {
-            $channelEntities = json_decode($channelEntities, true, 512, JSON_THROW_ON_ERROR);
-        }
-        $this->assertIsArray($channelEntities);
-        $this->assertTrue(collect($channelEntities)->contains(
-            static fn (array $entity): bool => ($entity['type'] ?? null) === 'custom_emoji'
-                && ($entity['custom_emoji_id'] ?? null) === '5368324170671202286',
-        ));
+        $this->assertSame('proof_channel_retired', $effect->fresh()->last_error_code);
+        Http::assertNothingSent();
     }
 
-    public function test_migrated_photo_template_effect_is_normalized_before_delivery(): void
+    public function test_migrated_channel_photo_template_effect_is_retired_without_normalizing(): void
     {
         StoreChannelSetting::create([
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
@@ -1290,33 +1242,16 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app()->call([new PublishSalesProofPost($order->id, effectId: $effect->id), 'handle']);
 
         $effect = $effect->fresh();
-        $this->assertSame(TelegramOutboundEffectState::Sent, $effect->state);
-        $this->assertSame('sendPhoto', $effect->telegram_method);
+        $this->assertSame(TelegramOutboundEffectState::Failed, $effect->state);
+        $this->assertSame('sendMessage', $effect->telegram_method);
         $this->assertSame(TelegramOutboundEffectService::TEMPLATE_SALES_PROOF, $effect->template_version);
         $this->assertNull($effect->claim_token);
-        $this->assertSame('702', $effect->telegram_message_id);
-        $this->assertSame(SalesProofPost::STATUS_SENT, $post->fresh()->status);
-
-        $photos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'));
-        $messages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'));
-        $this->assertCount(1, $photos);
-        $this->assertCount(0, $messages);
-
-        $photoRequest = $photos->first()[0];
-        $caption = (string) $this->telegramRequestField($photoRequest, 'caption');
-        $photoBytes = $this->telegramRequestField($photoRequest, 'photo');
-        $dimensions = is_string($photoBytes) ? @getimagesizefromstring($photoBytes) : false;
-
-        $this->assertStringContainsString('ORDER PAYMENT CONFIRMED', $caption);
-        $this->assertStringContainsString('Thank you for choosing Lhie Store.', $caption);
-        $this->assertStringContainsString('Shop Now', (string) $this->telegramRequestField($photoRequest, 'reply_markup'));
-        $this->assertIsArray($dimensions);
-        $this->assertSame('image/png', $dimensions['mime'] ?? null);
-        $this->assertSame(720, $dimensions[0] ?? null);
-        $this->assertSame(720, $dimensions[1] ?? null);
+        $this->assertNull($effect->telegram_message_id);
+        $this->assertSame(SalesProofPost::STATUS_FAILED, $post->fresh()->status);
+        Http::assertNothingSent();
     }
 
-    public function test_migrated_failed_photo_template_retries_as_photo_without_duplicate_send(): void
+    public function test_migrated_failed_channel_photo_effect_is_not_retried(): void
     {
         StoreChannelSetting::create([
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
@@ -1360,13 +1295,11 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app()->call([$job, 'handle']);
 
         $effect = $effect->fresh();
-        $this->assertSame(TelegramOutboundEffectState::Sent, $effect->state);
-        $this->assertSame('sendPhoto', $effect->telegram_method);
-        $this->assertSame(2, $effect->attempts);
-        $this->assertSame('704', $effect->telegram_message_id);
-        $this->assertSame(SalesProofPost::STATUS_SENT, $post->fresh()->status);
-        $this->assertCount(1, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')));
-        $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')));
+        $this->assertSame(TelegramOutboundEffectState::Failed, $effect->state);
+        $this->assertNull($effect->next_attempt_at);
+        $this->assertNull($effect->telegram_message_id);
+        $this->assertSame(SalesProofPost::STATUS_FAILED, $post->fresh()->status);
+        Http::assertNothingSent();
     }
 
     public function test_migrated_terminal_sales_proof_states_are_not_normalized_or_resent(): void
@@ -1454,14 +1387,14 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_post_failure_is_recorded_and_can_retry_up_to_success(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'RetryBuyer']);
         $product = Product::factory()->create(['name' => 'Retry Product']);
         $order = $this->paidOrderWithSaleProof($customer, $product, 'Retry Product');
         SalesProofPost::create(['order_id' => $order->id, 'status' => SalesProofPost::STATUS_PENDING]);
         Http::fake([
-            'https://api.telegram.org/*/sendPhoto' => Http::sequence()
-                ->push(['ok' => false, 'description' => 'temporary channel failure'])
+            'https://api.telegram.org/*/sendMessage' => Http::sequence()
+                ->push(['ok' => false, 'description' => 'temporary group failure'])
                 ->push(['ok' => true, 'result' => ['message_id' => 99]]),
         ]);
 
@@ -1485,11 +1418,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
     public function test_outbound_recovery_redispatches_a_retryable_sales_proof_effect(): void
     {
         Queue::fake();
-        StoreChannelSetting::create([
-            'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
-            'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create([
             'telegram_id' => 123456789,
             'first_name' => 'Ciapnih',
@@ -1509,11 +1438,11 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             'effect_type' => TelegramOutboundEffectService::TYPE_SALES_PROOF,
             'source_type' => Order::class,
             'source_id' => $order->id,
-            'target_type' => 'store_channel',
-            'telegram_chat_id' => '-100123',
+            'target_type' => 'store_log_group',
+            'telegram_chat_id' => '-100555',
             'queue' => 'notifications',
-            'telegram_method' => 'sendPhoto',
-            'template_version' => TelegramOutboundEffectService::TEMPLATE_SALES_PROOF,
+            'telegram_method' => 'sendMessage',
+            'template_version' => TelegramOutboundEffectService::TEMPLATE_STORE_LOG_SALE,
             'state' => TelegramOutboundEffectState::Failed,
             'attempts' => 1,
             'next_attempt_at' => now()->subSecond(),
@@ -1532,14 +1461,10 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         );
     }
 
-    public function test_sales_proof_render_failure_does_not_consume_number_before_later_success(): void
+    public function test_group_sales_proof_requires_confirmed_payment_before_later_order_can_send(): void
     {
         Cache::flush();
-        StoreChannelSetting::create([
-            'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
-            'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'RenderFailureBuyer']);
         $product = Product::factory()->create(['name' => 'Render Failure Product']);
         $failedOrder = $this->paidOrderWithSaleProof($customer, $product, 'Render Failure Product');
@@ -1549,7 +1474,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         ]);
         Payment::query()
             ->where('order_id', $failedOrder->id)
-            ->update(['paid_at' => null]);
+            ->update(['status' => PaymentStatus::Pending]);
 
         $successfulOrder = $this->paidOrderWithSaleProof($customer, $product, 'Render Failure Product');
         SalesProofPost::create([
@@ -1557,7 +1482,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             'status' => SalesProofPost::STATUS_PENDING,
         ]);
         $this->fakeTelegramHttp([
-            'https://api.telegram.org/*/sendPhoto' => Http::response([
+            'https://api.telegram.org/*/sendMessage' => Http::response([
                 'ok' => true,
                 'result' => ['message_id' => 100],
             ]),
@@ -1566,25 +1491,18 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app()->call([new PublishSalesProofPost($failedOrder->id), 'handle']);
 
         $this->assertSame(SalesProofPost::STATUS_FAILED, $failedPost->fresh()->status);
-        $this->assertSame(0, app(SalesProofPostNumbering::class)->publishedCount());
+        Http::assertNothingSent();
 
         app()->call([new PublishSalesProofPost($successfulOrder->id), 'handle']);
 
-        $channelPhotos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
-            && (string) $this->telegramRequestField($request, 'chat_id') === '-100123');
-        $this->assertCount(1, $channelPhotos);
-        $caption = (string) $this->telegramRequestField($channelPhotos->first()[0], 'caption');
-        $this->assertStringContainsString('Successful orders: #1', $caption);
+        Http::assertSentCount(1);
+        $this->assertSame(SalesProofPost::STATUS_SENT, $successfulOrder->salesProofPost()->sole()->status);
     }
 
-    public function test_sales_proof_retry_after_success_does_not_allocate_another_number(): void
+    public function test_sales_proof_retry_after_success_does_not_duplicate_group_post(): void
     {
         Cache::flush();
-        StoreChannelSetting::create([
-            'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
-            'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'RetryNumberBuyer']);
         $product = Product::factory()->create(['name' => 'Retry Number Product']);
         $order = $this->paidOrderWithSaleProof($customer, $product, 'Retry Number Product');
@@ -1593,7 +1511,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             'status' => SalesProofPost::STATUS_PENDING,
         ]);
         $this->fakeTelegramHttp([
-            'https://api.telegram.org/*/sendPhoto' => Http::response([
+            'https://api.telegram.org/*/sendMessage' => Http::response([
                 'ok' => true,
                 'result' => ['message_id' => 101],
             ]),
@@ -1603,12 +1521,8 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app()->call([$job, 'handle']);
         app()->call([$job, 'handle']);
 
-        $channelPhotos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
-            && (string) $this->telegramRequestField($request, 'chat_id') === '-100123');
-        $this->assertCount(1, $channelPhotos);
-        $caption = (string) $this->telegramRequestField($channelPhotos->first()[0], 'caption');
-        $this->assertStringContainsString('Successful orders: #1', $caption);
-        $this->assertSame(1, app(SalesProofPostNumbering::class)->publishedCount());
+        Http::assertSentCount(1);
+        $this->assertSame(SalesProofPost::STATUS_SENT, $order->salesProofPost()->sole()->status);
     }
 
     #[DataProvider('invalidSalesProofTelegramResponses')]
@@ -1616,16 +1530,12 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         array $response,
         TelegramOutboundEffectState $expectedState,
     ): void {
-        StoreChannelSetting::create([
-            'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
-            'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'InvalidProofBuyer']);
         $product = Product::factory()->create(['name' => 'Invalid Proof Product']);
         $order = $this->paidOrderWithSaleProof($customer, $product, 'Invalid Proof Product');
         SalesProofPost::create(['order_id' => $order->id, 'status' => SalesProofPost::STATUS_PENDING]);
-        Http::fake(['https://api.telegram.org/*/sendPhoto' => Http::response($response)]);
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response($response)]);
 
         app()->call([new PublishSalesProofPost($order->id), 'handle']);
 
@@ -1645,7 +1555,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_post_refuses_unpaid_order_without_sending_public_message(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'UnpaidBuyer']);
         $product = Product::factory()->create(['name' => 'Unpaid Product']);
         $order = Order::factory()->create(['customer_id' => $customer->id]);
@@ -1664,7 +1574,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_post_refuses_paid_order_missing_sale_proof(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'MissingSaleBuyer']);
         $product = Product::factory()->create(['name' => 'Missing Sale Product']);
         $order = Order::factory()->create(['customer_id' => $customer->id, 'payment_status' => PaymentStatus::Paid, 'order_status' => OrderStatus::Processing]);
@@ -1683,7 +1593,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_post_refuses_paid_order_with_mismatched_sale_proof(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'MismatchBuyer']);
         $product = Product::factory()->create(['name' => 'Mismatch Product']);
         $order = Order::factory()->create(['customer_id' => $customer->id, 'payment_status' => PaymentStatus::Paid, 'order_status' => OrderStatus::Processing]);
@@ -1703,7 +1613,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_post_retry_moves_legacy_in_progress_send_to_manual_review(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'CrashBuyer']);
         $order = Order::factory()->create(['customer_id' => $customer->id, 'payment_status' => PaymentStatus::Paid]);
         OrderItem::factory()->create(['order_id' => $order->id, 'product_name' => 'Crash Product', 'unit_price' => 12000, 'subtotal' => 12000]);
@@ -1723,7 +1633,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_ambiguous_delivery_becomes_unknown_without_a_duplicate_send(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'AmbiguousBuyer']);
         $product = Product::factory()->create(['name' => 'Ambiguous Product']);
         $order = $this->paidOrderWithSaleProof($customer, $product, 'Ambiguous Product');
@@ -1732,7 +1642,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
         Http::preventStrayRequests();
         Http::fake([
-            'https://api.telegram.org/*/sendPhoto' => function () use (&$sendCount): never {
+            'https://api.telegram.org/*/sendMessage' => function () use (&$sendCount): never {
                 $sendCount++;
                 throw new ConnectionException('connection closed after Telegram accepted the request');
             },
@@ -1755,7 +1665,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
     public function test_sales_proof_lease_recovery_rejects_an_old_worker_finalize(): void
     {
-        StoreChannelSetting::create(['singleton_key' => StoreChannelSetting::SINGLETON_KEY, 'sales_proof_enabled' => true, 'telegram_chat_id' => '-100123']);
+        $this->configureSalesLog();
         $customer = Customer::factory()->create(['username' => 'LeaseBuyer']);
         $product = Product::factory()->create(['name' => 'Lease Product']);
         $order = $this->paidOrderWithSaleProof($customer, $product, 'Lease Product');
@@ -1776,6 +1686,16 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertSame(1, app(TelegramOutboundEffectRecovery::class)->recoverExpiredLeases(now()));
         $this->assertSame(TelegramOutboundEffectState::Unknown, $effect->fresh()->state);
         $this->assertSame(SalesProofPost::STATUS_UNKNOWN, $post->fresh()->status);
+    }
+
+    private function configureSalesLog(): void
+    {
+        StoreChannelSetting::current()->forceFill([
+            'sales_proof_enabled' => true,
+            'telegram_chat_id' => '-100123',
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
     }
 
     public function test_admin_can_broadcast_message_from_bot_to_active_users(): void
