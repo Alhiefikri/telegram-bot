@@ -236,11 +236,13 @@ class SakurupiahInvoiceLifecyclePostgresConcurrencyTest extends TestCase
             'admin_telegram_chat_id' => '123456',
             'is_active' => true,
         ]);
-        StoreChannelSetting::create([
+        (new StoreChannelSetting([
             'singleton_key' => StoreChannelSetting::SINGLETON_KEY,
             'sales_proof_enabled' => true,
-            'telegram_chat_id' => '-100123',
-        ]);
+        ]))->forceFill([
+            'log_group_chat_id' => '-100123',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
         Queue::fake();
         app()->bind(
             SakurupiahProviderAdapter::class,
@@ -354,6 +356,7 @@ class SakurupiahInvoiceLifecyclePostgresConcurrencyTest extends TestCase
                     ->where('effect_type', $effectType)
                     ->where('source_id', (string) $order->id)
                     ->count(),
+                "Expected exactly one {$effectType} effect.",
             );
         }
     }
