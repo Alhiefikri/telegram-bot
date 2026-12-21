@@ -4,14 +4,19 @@ namespace Tests\Feature;
 
 use App\Enums\PaymentEventType;
 use App\Enums\PaymentStatus;
+use App\Enums\StoreBalanceFundingIntentStatus as IntentStatus;
 use App\Models\AuditLog;
+use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\PaymentEvent;
+use App\Models\StoreBalanceFundingIntent;
+use App\Models\StoreBalanceTopUp;
 use App\Models\TelegramUpdate;
 use App\Services\Pakasir\PakasirPaymentEventLogger;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -36,6 +41,138 @@ class DataRetentionTest extends TestCase
     public static function retainedStarsEvents(): array
     {
         return [['pre_checkout'], ['successful_payment'], ['refunded_payment']];
+    }
+
+    public function test_funding_intent_preview_and_cleanup_preserve_invoices_and_the_thirty_day_boundary(): void
+    {
+        $this->freezeTime();
+        $old = now()->subDays(31);
+        $cutoff = now()->subDays(30);
+        $eligible = [
+            $this->fundingIntent(IntentStatus::Pending, $old),
+            $this->fundingIntent(IntentStatus::Expired, $old, $old),
+            $this->fundingIntent(IntentStatus::Cancelled, $old, $old),
+            $this->fundingIntent(IntentStatus::Superseded, $old, $old),
+        ];
+        $linked = $this->fundingIntent(IntentStatus::Expired, $old, $old);
+        $topUp = $this->fundingTopUp($linked);
+        $protected = [
+            $linked,
+            $this->fundingIntent(IntentStatus::Confirmed, $old, $old),
+            $this->fundingIntent(IntentStatus::Pending, $cutoff),
+            $this->fundingIntent(IntentStatus::Pending, now()->addMinute()),
+            $this->fundingIntent(IntentStatus::Pending, $old, $old),
+            $this->fundingIntent(IntentStatus::Expired, $old, $cutoff),
+            $this->fundingIntent(IntentStatus::Expired, $old, now()->subDays(29)),
+            $this->fundingIntent(IntentStatus::Expired, $old),
+        ];
+        $update = TelegramUpdate::factory()->create(['created_at' => now()->subYear(), 'processed_at' => now()->subYear()]);
+
+        $this->artisan('ops:cleanup-retained-data --funding-intents --dry-run --chunk=2 --max-rows=3')
+            ->expectsOutput('Retention cleanup stopped at the row budget; eligible rows may remain.')
+            ->expectsOutput('Dry run (no deletions): eligible store_balance_funding_intents=3.')
+            ->assertSuccessful();
+        $this->assertDatabaseCount('store_balance_funding_intents', count($eligible) + count($protected));
+
+        $this->artisan('ops:cleanup-retained-data --funding-intents --chunk=2')
+            ->expectsOutput('Deleted retained data: store_balance_funding_intents=4.')
+            ->assertSuccessful();
+        $this->artisan('ops:cleanup-retained-data --funding-intents')
+            ->expectsOutput('Deleted retained data: store_balance_funding_intents=0.')
+            ->assertSuccessful();
+
+        foreach ($eligible as $intent) {
+            $this->assertModelMissing($intent);
+        }
+        foreach ($protected as $intent) {
+            $this->assertModelExists($intent);
+        }
+        $this->assertModelExists($topUp);
+        $this->assertModelExists($update);
+    }
+
+    public function test_funding_intent_cleanup_rechecks_invoice_linkage_before_cascading_delete(): void
+    {
+        $old = now()->subDays(31);
+        $intent = $this->fundingIntent(IntentStatus::Expired, $old, $old);
+        $topUp = null;
+        DB::listen(function (QueryExecuted $query) use ($intent, &$topUp): void {
+            if ($topUp === null && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'store_balance_funding_intents')) {
+                if (DB::getDriverName() === 'pgsql') {
+                    $this->assertStringContainsString('for update', strtolower($query->sql));
+                }
+                $topUp = $this->fundingTopUp($intent);
+            }
+        });
+
+        $this->artisan('ops:cleanup-retained-data --funding-intents --max-rows=1')
+            ->expectsOutput('Deleted retained data: store_balance_funding_intents=0.')
+            ->assertSuccessful();
+
+        $this->assertNotNull($topUp);
+        $this->assertModelExists($topUp);
+        $this->assertModelExists($intent);
+    }
+
+    public function test_sql_cache_cleanup_only_removes_entries_expired_before_the_grace_period(): void
+    {
+        $this->freezeTime();
+        $cutoff = now()->subDay()->timestamp;
+        $expires = [
+            'a-old' => $cutoff - 1,
+            'b-old' => $cutoff - 1,
+            'cutoff' => $cutoff,
+            'recent-expiry' => $cutoff + 1,
+            'active' => now()->addDay()->timestamp,
+            'unknown-expiry' => 0,
+        ];
+        foreach ($expires as $key => $expiration) {
+            DB::table('cache')->insert(['key' => $key, 'value' => 'payload', 'expiration' => $expiration]);
+        }
+        DB::table('cache_locks')->insert(['key' => 'old-lock', 'owner' => 'owner', 'expiration' => $cutoff - 1]);
+
+        $this->artisan('ops:cleanup-retained-data --expired-sql-cache --dry-run --chunk=1')
+            ->expectsOutput('Dry run (no deletions): eligible cache=2.')
+            ->assertSuccessful();
+        $this->assertDatabaseCount('cache', 6);
+
+        $refreshed = false;
+        DB::listen(function (QueryExecuted $query) use (&$refreshed): void {
+            if (! $refreshed && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"cache"')) {
+                $refreshed = true;
+                DB::table('cache')->where('key', 'a-old')->update(['expiration' => now()->addDay()->timestamp]);
+            }
+        });
+        $this->artisan('ops:cleanup-retained-data --expired-sql-cache --chunk=1')
+            ->expectsOutput('Deleted retained data: cache=1.')
+            ->assertSuccessful();
+
+        $this->assertDatabaseMissing('cache', ['key' => 'b-old']);
+        $this->assertDatabaseCount('cache', 5);
+        $this->assertDatabaseHas('cache', ['key' => 'a-old', 'expiration' => now()->addDay()->timestamp]);
+        $this->assertDatabaseHas('cache_locks', ['key' => 'old-lock']);
+    }
+
+    public function test_failed_job_scope_only_reports_old_jobs_and_cannot_delete_them(): void
+    {
+        $this->freezeTime();
+        foreach ([91, 90, 1] as $age) {
+            DB::table('failed_jobs')->insert([
+                'uuid' => (string) Str::uuid(),
+                'connection' => 'redis',
+                'queue' => 'default',
+                'payload' => 'invalid payload is not read',
+                'exception' => 'sensitive stack trace',
+                'failed_at' => now()->subDays($age),
+            ]);
+        }
+
+        $this->artisan('ops:cleanup-retained-data --failed-jobs')->assertFailed();
+        $this->artisan('ops:cleanup-retained-data --failed-jobs --expired-sql-cache --dry-run')->assertFailed();
+        $this->artisan('ops:cleanup-retained-data --failed-jobs --dry-run')
+            ->expectsOutput('Dry run (no deletions): old failed_jobs=1; all held for retry/review.')
+            ->assertSuccessful();
+        $this->assertDatabaseCount('failed_jobs', 3);
     }
 
     public function test_cleanup_retained_data_preserves_payment_evidence_and_retention_boundaries(): void
@@ -309,5 +446,37 @@ class DataRetentionTest extends TestCase
             DB::unprepared('DROP TRIGGER retention_locked_delete ON telegram_updates');
             DB::unprepared('DROP FUNCTION pg_temp.retention_locked_delete()');
         }
+    }
+
+    private function fundingIntent(IntentStatus $status, \DateTimeInterface $expiresAt, ?\DateTimeInterface $claimedAt = null): StoreBalanceFundingIntent
+    {
+        return StoreBalanceFundingIntent::create([
+            'customer_id' => Customer::factory()->create()->id,
+            'chat_id' => '123',
+            'canonical_message_id' => 1,
+            'policy_version' => 1,
+            'amount' => 10000,
+            'nonce' => (string) Str::uuid(),
+            'status' => $status,
+            'expires_at' => $expiresAt,
+            'claimed_at' => $claimedAt,
+        ]);
+    }
+
+    private function fundingTopUp(StoreBalanceFundingIntent $intent): StoreBalanceTopUp
+    {
+        return StoreBalanceTopUp::create([
+            'customer_id' => $intent->customer_id,
+            'store_balance_funding_intent_id' => $intent->id,
+            'chat_id' => $intent->chat_id,
+            'canonical_message_id' => $intent->canonical_message_id,
+            'provider' => 'manual',
+            'merchant_ref' => 'retention-'.$intent->id,
+            'idempotency_key' => 'retention-'.$intent->id,
+            'currency' => 'IDR',
+            'amount' => $intent->amount,
+            'status' => 'expired',
+            'expires_at' => $intent->expires_at,
+        ]);
     }
 }

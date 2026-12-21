@@ -120,4 +120,8 @@ Schedule::command('customer-auth:cleanup --limit=500')->hourly()->withoutOverlap
 Schedule::command('customer-auth:recover-mail --limit=100')->everyMinute()->withoutOverlapping(2)->runInBackground();
 Schedule::command('customer-api:flush-usage --limit=500')->everyMinute()->withoutOverlapping(2)->runInBackground();
 Schedule::command('ops:cleanup-retained-data --chunk=500')->daily()->withoutOverlapping()->runInBackground();
+Schedule::command('ops:cleanup-retained-data --funding-intents --chunk=200 --max-rows=2000 --max-seconds=10')
+    ->dailyAt('03:20')->withoutOverlapping(5)->runInBackground();
+Schedule::command('ops:cleanup-retained-data --expired-sql-cache --chunk=100 --max-rows=1000 --max-seconds=5')
+    ->dailyAt('03:35')->withoutOverlapping(5)->runInBackground();
 Schedule::job(new SendDailyAdminStatsNotification, 'notifications')->dailyAt('00:00')->withoutOverlapping()->onOneServer();

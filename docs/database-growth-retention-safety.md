@@ -8,7 +8,7 @@ The supplied production observations (11.24 GB database; 5.45 GB outbound effect
 
 Current source confirms:
 
-- `TelegramProductNotificationService::stockAddedDeliveryBatch` and `productSoldOutDeliveryBatch` page all Customers with non-null Telegram IDs, filtering blank identifiers before rendering. There is no opt-in or subscription filter. Store Channel delivery is additional when configured.
+- The current stock pipeline snapshots the configured Grup Log for movements on or after its activation. This path returns at most one public recipient per event and does not page Customers. Without a Grup Log snapshot, the legacy path still pages Customers with non-null Telegram IDs and can also post to the Store Channel. Historical or fallback fan-out must not be interpreted as the current Grup Log write rate.
 - `StockNotificationDeliveryPipeline::isNotifiable` accepts positive adjustments, qualifying availability transitions and sold-out negative adjustments/sales, not every sale. Each event can therefore expand into the entire Telegram Customer audience.
 - Recipients persist rendered `text`, `reply_markup`, locale, destination and optional photo path. Customer text often repeats within an event/locale; content can differ across materialization batches because product/settings are reloaded.
 - `TelegramOutboundEffectService::recordStockNotificationRecipient` writes a separate delivery ledger row per recipient, but **does not duplicate recipient text/keyboard into the effect**. The two large tables represent fan-out payloads plus delivery state/indexes, not two identical payload stores.
@@ -35,11 +35,41 @@ Audit rows include financial decisions, Order review and credential-access evide
 
 Audit readers include `AdminBalanceReportReader::auditQuery`, `AdminDashboardSalesData::credentialOpenTimestamps` and `AdminOrderDetailController::auditEntries`.
 
-Only Telegram updates whose creation **and processing** predate the configured cutoff remain eligible, with no processing claim, scheduled retry or terminal-failure marker. Notification events, recipients, effects, failed jobs and SQL cache are not deleted by this cleaner.
+In the default scope, only Telegram updates whose creation **and processing** predate the configured cutoff remain eligible, with no processing claim, scheduled retry or terminal-failure marker. Notification events, recipients, effects and failed jobs are never deleted by this cleaner.
 
 `ops:cleanup-retained-data` defaults to `--chunk=500 --max-rows=5000 --max-seconds=30`. Valid ranges are 1–1000, 1–100000 and 1–300 respectively. The row budget charges selected candidates even if they become ineligible before deletion, so races cannot create an unbounded loop. Eligibility is rechecked at DELETE. The monotonic deadline spans every batch, including with frozen application time. PostgreSQL uses transaction-local statement timeout ≤1000 ms and lock timeout ≤100 ms, each reduced to remaining time; failed batches roll back and inherited timeout settings are restored. These SQL timeouts bound database work, not arbitrary process scheduling/network outages or framework startup.
 
 Exit 0 means the bounded invocation succeeded, **not** that the backlog is empty: hitting a budget warns that eligible rows may remain without an extra scan. Invalid limits or SQL failure exit 1; earlier committed batches stay committed. Re-running is safe for remaining eligible updates, but is not permission for an unbounded operator loop. The schedule stays daily with its existing overlap protection.
+
+### Abandoned IDR funding intents
+
+The cleaner has a separate `--funding-intents` scope for IDR previews with no linked `store_balance_top_ups` row. It selects pending intents whose expiry is more than 30 days old and have never been claimed, or cancelled/expired/superseded intents whose expiry and recorded claim time are both more than 30 days old. Confirmed intents, terminal intents missing a claim timestamp, and all issued invoices are retained. This scope does not touch orders, payment evidence, USDT funding, or notification history.
+
+```bash
+php artisan ops:cleanup-retained-data --funding-intents --dry-run --chunk=200 --max-rows=2000 --max-seconds=10
+```
+
+The preview counts candidates within the stated limits without taking row locks or deleting. A budget warning means the preview may be partial. Apply uses the same predicates, locks candidate intents before deletion, and checks again for linked top-ups in the delete statement because the legacy foreign key cascades. The daily background schedule runs at 03:20 in application time with the limits shown above. Verify the backup/isolated restore and disk headroom before deploying a release that activates this schedule. The existing Telegram-update job remains separate.
+
+### Expired SQL cache and retained failed jobs
+
+```bash
+php artisan ops:cleanup-retained-data --expired-sql-cache --dry-run --chunk=100 --max-rows=1000 --max-seconds=5
+php artisan ops:cleanup-retained-data --failed-jobs --dry-run --chunk=100 --max-rows=1000 --max-seconds=5
+```
+
+The SQL cache scope removes only rows with a positive `expiration` timestamp that elapsed more than 24 hours ago. It rechecks expiry at deletion, and leaves cache locks and Redis alone. It runs daily at 03:35 with the listed limits, separate from funding-intent and Telegram-update retention. The failed-job preview counts rows that failed more than 90 days ago within the chosen budget. It reads IDs only, never job payloads or exceptions, and has no deletion mode; age does not prove that retry or investigation is unnecessary.
+
+Use the existing bounded classifier for stock and Admin Broadcast. `state_only_terminal` is an observation, not an eligibility list.
+
+```bash
+as_of=$(TZ=Asia/Jakarta date +%Y-%m-%dT%H:%M:%S%:z)
+for family in stock-events broadcasts; do
+  php artisan telegram:notification-retention-dry-run --family="$family" \
+    --policy-version=notification-retention-s09-v1 --timezone=Asia/Jakarta \
+    --as-of="$as_of" --horizon=90 --seconds=5 --details=1 --json
+done
+```
 
 ## Proposed payload reduction (not implemented)
 

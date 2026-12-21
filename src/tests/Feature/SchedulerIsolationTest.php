@@ -23,7 +23,9 @@ final class SchedulerIsolationTest extends TestCase
             'authentication cleanup' => ['customer-auth:cleanup'],
             'authentication mail' => ['customer-auth:recover-mail'],
             'API usage flush' => ['customer-api:flush-usage'],
-            'retention cleanup' => ['ops:cleanup-retained-data'],
+            'Telegram retention cleanup' => ['ops:cleanup-retained-data --chunk=500'],
+            'funding intent retention cleanup' => ['ops:cleanup-retained-data --funding-intents'],
+            'SQL cache retention cleanup' => ['ops:cleanup-retained-data --expired-sql-cache'],
             'balance metrics' => ['usdt-balance:metrics'],
         ];
     }
