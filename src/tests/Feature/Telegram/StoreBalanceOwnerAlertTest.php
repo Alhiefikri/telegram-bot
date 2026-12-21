@@ -13,13 +13,17 @@ use App\Models\Customer;
 use App\Models\ManualPaymentSetting;
 use App\Models\StoreBalanceFundingIntent;
 use App\Models\StoreBalanceTopUp;
+use App\Models\StoreChannelSetting;
 use App\Models\TelegramOutboundEffect;
+use App\Models\TelegramUiIcon;
 use App\Services\Telegram\StoreBalanceTopUpOutbound;
 use App\Services\Telegram\TelegramOutboundEffectService;
+use App\Services\Telegram\TelegramUiIcons;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TelegramBotTestSupport;
 
@@ -140,11 +144,23 @@ final class StoreBalanceOwnerAlertTest extends TelegramBotTestSupport
         Http::assertNothingSent();
     }
 
-    public function test_settled_top_up_notifies_only_admin_once_even_after_replayed_event(): void
-    {
+    #[DataProvider('settledPaymentMethods')]
+    public function test_settled_top_up_notifies_owner_once_even_after_replayed_event(
+        array $payment,
+        string $method,
+        string $provider,
+        string $total,
+    ): void {
         $this->fakeTelegramHttp();
         Queue::fake();
-        $topUp = $this->makeTopUp([
+        $icon = TelegramUiIcon::query()->where('key', 'message.notification')->sole();
+        $icon->update(['custom_emoji_id' => '5368324170671202286']);
+        $this->assertTrue(app(TelegramUiIcons::class)->messageCopyIcons()->contains('key', 'message.notification'));
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        $topUp = $this->makeTopUp($payment + [
             'status' => StoreBalanceTopUpStatus::Paid,
             'amount' => 100000,
             'provider_total_payment' => 100700,
@@ -171,30 +187,48 @@ final class StoreBalanceOwnerAlertTest extends TelegramBotTestSupport
 
         $this->assertSame(TelegramOutboundEffectState::Sent, $effect->fresh()->state);
         Http::assertSentCount(1);
-        Http::assertSent(function (Request $request) use ($topUp): bool {
+        Http::assertSent(function (Request $request) use ($topUp, $method, $provider, $total): bool {
             $text = (string) $request['text'];
 
             return $request['chat_id'] === self::ADMIN_CHAT_ID
+                && str_contains($text, '<tg-emoji emoji-id="5368324170671202286">')
                 && str_contains($text, 'Hasil topup balance')
                 && str_contains($text, $topUp->merchant_ref)
                 && str_contains($text, '@owner_alert_test ('.$topUp->customer->telegram_id.')')
                 && str_contains($text, 'Status pembayaran: Paid')
                 && str_contains($text, 'Saldo dikreditkan: Rp100.000')
-                && str_contains($text, 'Total pembayaran: Rp100.700')
-                && str_contains($text, 'Metode: QRIS')
+                && str_contains($text, 'Total pembayaran: '.$total)
+                && str_contains($text, 'Metode: '.$method)
+                && str_contains($text, 'Provider: '.$provider)
                 && ! str_contains($text, 'Earning:')
                 && ! str_contains($text, 'provider-signature-secret')
                 && ! str_contains($text, 'secret-qris');
         });
     }
 
+    public static function settledPaymentMethods(): array
+    {
+        return [
+            'QRIS provider' => [[], 'QRIS', 'KLIKQRIS', 'Rp100.700'],
+            'manual QR after provider switch' => [
+                ['settled_provider' => 'manual', 'manual_alternative_at' => '2026-10-19 08:00:00'],
+                'QR manual', 'MANUAL', 'Rp100.000',
+            ],
+        ];
+    }
+
     public function test_paid_notification_recovery_excludes_unsettled_and_old_top_ups(): void
     {
         Queue::fake();
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
         $recent = $this->makeTopUp([
             'status' => StoreBalanceTopUpStatus::Paid,
             'settled_at' => now(),
         ]);
+        app(TelegramOutboundEffectService::class)->recordBalanceTopUpChannelProof($recent);
         $this->makeTopUp(['status' => StoreBalanceTopUpStatus::Paid]);
         $this->makeTopUp(['status' => StoreBalanceTopUpStatus::Payable]);
         $this->makeTopUp([

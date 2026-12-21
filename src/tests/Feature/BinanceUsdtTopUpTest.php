@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\CustomerUsdtFundingRail;
 use App\Enums\TelegramOutboundEffectType;
 use App\Enums\UserRole;
+use App\Jobs\SendUsdtTopUpReceipt;
 use App\Models\Customer;
 use App\Models\CustomerUsdtFundingIntent;
 use App\Models\CustomerUsdtFundingPolicy;
@@ -19,11 +20,13 @@ use App\Models\User;
 use App\Services\Telegram\BalanceTopUpChannelProofDeliveryPipeline;
 use App\Services\Telegram\TelegramMessageRouter;
 use App\Services\Telegram\TelegramUsdtFundingActions;
+use App\Services\Telegram\UsdtTopUpOutbound;
 use App\Services\UsdtTopUps\BinanceUsdtTopUpSettlement;
 use App\Services\UsdtTopUps\UsdtTopUpReview;
 use App\Services\UsdtTopUps\UsdtTopUpStatusReader;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -514,10 +517,14 @@ final class BinanceUsdtTopUpTest extends TestCase
 
     public function test_owner_can_resolve_binance_amount_mismatch_once(): void
     {
+        config(['services.telegram.token' => 'test-token']);
         $target = $this->target(771020);
         $this->fakeHistory($this->transaction($target, ['amount' => '2']));
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 112]])]);
         $settlement = app(BinanceUsdtTopUpSettlement::class);
-        $settlement->submit(Customer::findOrFail($target->customer_id), $target->id, '445011487581044736');
+        $customer = Customer::findOrFail($target->customer_id);
+        $customer->update(['username' => null, 'first_name' => 'Ayu & Budi']);
+        $settlement->submit($customer, $target->id, '445011487581044736');
         $settlement->check($target->id);
         $this->assertSame('manual_review', DB::table('customer_usdt_top_up_settlement_work')->value('state'));
         $owner = $this->reviewOwner();
@@ -530,9 +537,16 @@ final class BinanceUsdtTopUpTest extends TestCase
         $this->assertSame(2_000_000, (int) DB::table('customer_usdt_balance_entries')->sole()->amount_micro);
         $this->assertSame(1, DB::table('external_money_receipts')->count());
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'usdt_top_up.review_resolved')->count());
-        $notice = DB::table('telegram_outbound_effects')->where('target_type', 'admin')->sole();
+        $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
         $this->assertSame($target->id, $notice->source_id);
-        $this->assertStringContainsString('Saldo dikreditkan: 2 USD', json_decode($notice->outcome_metadata, true, flags: JSON_THROW_ON_ERROR)['message']);
+        $this->assertArrayNotHasKey('message', $notice->outcome_metadata);
+        (new SendUsdtTopUpReceipt($notice->id))->handle(app(UsdtTopUpOutbound::class));
+        $sends = Http::recorded(fn (Request $request) => str_ends_with($request->url(), '/sendMessage'));
+        $message = $sends->sole()[0];
+        $this->assertSame($notice->telegram_chat_id, (string) $message['chat_id']);
+        $this->assertStringContainsString('Pembeli: Ayu &amp; Budi (771020)', $message['text']);
+        $this->assertStringContainsString('Metode: Binance Pay', $message['text']);
+        $this->assertStringContainsString('Saldo dikreditkan: 2 USD', $message['text']);
         $this->assertSame('settled', DB::table('customer_usdt_top_up_settlement_work')->value('state'));
     }
 

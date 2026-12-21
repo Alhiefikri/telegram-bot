@@ -160,10 +160,14 @@ final class BinanceFundingPresentationTest extends TestCase
         $this->assertSame('771050', (string) TelegramOutboundEffect::query()->where('target_type', 'customer')->sole()->telegram_chat_id);
         $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
         $this->assertSame('998877', (string) $notice->telegram_chat_id);
-        $this->assertStringContainsString('Pembeli: Buyer Test (771050)', $notice->outcome_metadata['message']);
-        $this->assertStringContainsString('Metode: Binance Pay', $notice->outcome_metadata['message']);
-        $this->assertStringContainsString('Diterima: 0.3 USDT', $notice->outcome_metadata['message']);
-        $this->assertStringContainsString('Saldo dikreditkan: 0.3 USD', $notice->outcome_metadata['message']);
+        app(UsdtTopUpOutbound::class)->deliver($notice);
+        $ownerMessage = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage')
+            && (string) $request['chat_id'] === '998877')->sole()[0]['text'];
+        $this->assertStringContainsString('Pembeli: Buyer Test (771050)', $ownerMessage);
+        $this->assertStringContainsString('Metode: Binance Pay', $ownerMessage);
+        $this->assertStringContainsString('Diterima: 0.3 USDT', $ownerMessage);
+        $this->assertStringContainsString('Saldo dikreditkan: 0.3 USD', $ownerMessage);
+        $this->assertStringContainsString('Waktu kredit: ', $ownerMessage);
         $this->assertSame(1, CustomerUsdtTopUp::count());
     }
 

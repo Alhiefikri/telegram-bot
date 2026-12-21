@@ -151,6 +151,7 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame(1, DB::table('customer_usdt_balance_entries')->count());
 
         $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
+        $this->assertArrayNotHasKey('message', $notice->outcome_metadata);
         $this->assertSame(2, app(UsdtTopUpOutbound::class)->recover());
         Queue::assertPushed(SendUsdtTopUpReceipt::class, fn (SendUsdtTopUpReceipt $job) => $job->effectId === $notice->id);
 
@@ -171,6 +172,7 @@ final class SharedBscTopUpTest extends TestCase
     #[DataProvider('toleranceAmounts')]
     public function test_shared_tolerance_credits_actual_less_snapshotted_fee(string $raw, int $credit): void
     {
+        config(['services.telegram.token' => 'test-token']);
         CustomerUsdtFundingPolicy::current()->update(['application_fee_micro' => 10000]);
         $target = $this->legacyTarget($this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent)->topUp);
         $this->rpc->receipt['logs'] = [$this->rpc->log(amount: $raw)];
@@ -182,7 +184,10 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame($raw, DB::table('external_money_receipts')->value('amount_units'));
         $this->assertSame('settled', DB::table('customer_usdt_top_up_resolutions')->value('kind'));
         $notice = TelegramOutboundEffect::query()->where('target_type', 'admin')->sole();
-        $this->assertStringContainsString('Saldo dikreditkan: '.UsdtMicroAmount::formatUnits($credit).' USDT', $notice->outcome_metadata['message']);
+        Http::fake(['https://api.telegram.org/*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 711]])]);
+        (new SendUsdtTopUpReceipt($notice->id))->handle(app(UsdtTopUpOutbound::class));
+        $message = Http::recorded()->sole()[0];
+        $this->assertStringContainsString('Saldo dikreditkan: '.UsdtMicroAmount::formatUnits($credit).' USDT', $message['text']);
     }
 
     public static function toleranceAmounts(): array

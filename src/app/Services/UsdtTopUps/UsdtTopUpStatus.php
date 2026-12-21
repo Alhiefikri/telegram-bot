@@ -57,6 +57,7 @@ final class UsdtTopUpStatus
         public readonly ?int $receivedMicro,
         public readonly ?int $balanceBeforeMicro,
         public readonly ?int $balanceAfterMicro,
+        public readonly ?CarbonImmutable $creditedAt,
     ) {}
 
     public static function for(
@@ -81,6 +82,7 @@ final class UsdtTopUpStatus
             receivedMicro: $receivedMicro,
             balanceBeforeMicro: $entry === null ? null : (int) $entry->balance_after_micro - (int) $entry->amount_micro,
             balanceAfterMicro: $entry === null ? null : (int) $entry->balance_after_micro,
+            creditedAt: $entry?->created_at?->toImmutable(),
         );
     }
 

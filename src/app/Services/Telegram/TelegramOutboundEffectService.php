@@ -2,7 +2,6 @@
 
 namespace App\Services\Telegram;
 
-use App\Enums\CustomerUsdtFundingRail;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceEntryKind;
@@ -533,9 +532,7 @@ class TelegramOutboundEffectService
         $chatId = $this->adminTargetChatId();
         if ($chatId === null
             || $topUp->status !== StoreBalanceTopUpStatus::Paid
-            || $topUp->settled_at === null
-            || StoreChannelSetting::current()->logGroupFor($topUp->settled_at) !== null
-            || $this->forBalanceTopUpChannelProof((string) $topUp->getKey())?->target_type === 'store_log_group') {
+            || $topUp->settled_at === null) {
             return null;
         }
 
@@ -664,9 +661,7 @@ class TelegramOutboundEffectService
         $locale = $customer->locale ?? 'id';
         $translations = app(TelegramLocale::class);
         $status = app(UsdtTopUpStatusReader::class)->for($target);
-        $snapshot = is_array($target->payment_snapshot) ? $target->payment_snapshot : [];
-        $rail = $target->rail instanceof CustomerUsdtFundingRail ? $target->rail->value : (string) ($target->rail ?? '');
-        $isBinance = ($rail !== '' ? $rail : (string) ($snapshot['rail'] ?? '')) === CustomerUsdtFundingRail::BinancePay->value;
+        $isBinance = $target->isBinancePay();
         $message = implode("\n", [
             $translations->translateLocale($locale, 'balance.usdt.receipt.title'),
             $translations->translateLocale($locale, 'balance.usdt.receipt.submitted', [
@@ -703,27 +698,13 @@ class TelegramOutboundEffectService
         $receipt = $this->persistUsdtTopUpReceipt($target, 'customer', $chatId, $locale, $message);
 
         if ($status->isSettled() && ($adminChatId = $this->adminTargetChatId()) !== null) {
-            $username = ltrim(trim((string) $customer->username), '@');
-            $buyer = $username === '' ? (Str::squish((string) $customer->first_name) ?: 'Customer') : '@'.$username;
-            $credit = UsdtMicroAmount::formatUnits($entry->amount_micro);
-            $this->persistUsdtTopUpReceipt($target, 'admin', $adminChatId, 'id', implode("\n", [
-                '🔔 Top-up USDT berhasil',
-                '━━━━━━━━━━━━━━',
-                'Invoice: '.$target->reference,
-                'Pembeli: '.$buyer.' ('.$chatId.')',
-                'Metode: '.($isBinance ? 'Binance Pay' : 'USDT BEP20'),
-                ...($status->receivedMicro !== null ? [
-                    'Diterima: '.UsdtMicroAmount::formatUnits($status->receivedMicro).' USDT',
-                ] : []),
-                'Saldo dikreditkan: '.$credit.($isBinance ? ' USD' : ' USDT'),
-                'Waktu kredit: '.$entry->created_at->copy()->timezone((string) config('app.timezone'))->format('d M Y, H:i T'),
-            ]));
+            $this->persistUsdtTopUpReceipt($target, 'admin', $adminChatId, 'id');
         }
 
         return $receipt;
     }
 
-    private function persistUsdtTopUpReceipt(CustomerUsdtTopUp $target, string $recipient, string $chatId, string $locale, string $message): TelegramOutboundEffect
+    private function persistUsdtTopUpReceipt(CustomerUsdtTopUp $target, string $recipient, string $chatId, string $locale, ?string $message = null): TelegramOutboundEffect
     {
         $admin = $recipient === 'admin';
         $key = 'usdt-top-up:'.$target->id.($admin ? ':admin-paid:v1' : ':receipt:v1');
@@ -736,7 +717,8 @@ class TelegramOutboundEffectService
             'queue' => TelegramOutboundEffect::CHECKOUT_QUEUE, 'telegram_method' => 'sendMessage',
             'locale' => $locale, 'template_version' => $admin ? 'usdt-top-up-admin-paid-v1' : 'usdt-top-up-receipt-v1',
             'state' => TelegramOutboundEffectState::Pending->value, 'attempts' => 0, 'next_attempt_at' => now(),
-            'outcome_metadata' => ['delivery_context' => $admin ? 'usdt_top_up_paid_notification' : 'usdt_top_up_receipt', 'message' => $message],
+            'outcome_metadata' => ['delivery_context' => $admin ? 'usdt_top_up_paid_notification' : 'usdt_top_up_receipt']
+                + ($message === null ? [] : ['message' => $message]),
         ]);
     }
 

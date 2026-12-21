@@ -69,7 +69,7 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
     }
 
     #[DataProvider('walletBanners')]
-    public function test_group_receives_one_anonymous_idr_log_instead_of_routine_owner_notice(?string $bannerPath, bool $hasBanner): void
+    public function test_group_receives_one_anonymous_idr_log_alongside_private_owner_notice(?string $bannerPath, bool $hasBanner): void
     {
         Storage::fake('public');
         if ($hasBanner) {
@@ -114,7 +114,12 @@ final class StoreBalanceTopUpChannelProofTest extends TelegramBotTestSupport
         if ($hasBanner) {
             $this->assertSame('wallet banner bytes', $this->telegramRequestField($request, 'photo'));
         }
-        $this->assertDatabaseMissing('telegram_outbound_effects', ['source_id' => (string) $topUp->id, 'effect_type' => TelegramOutboundEffectType::BalanceTopUpPaidNotification->value]);
+        $this->assertDatabaseHas('telegram_outbound_effects', [
+            'source_id' => (string) $topUp->id,
+            'effect_type' => TelegramOutboundEffectType::BalanceTopUpPaidNotification->value,
+            'target_type' => 'admin',
+            'telegram_chat_id' => '998877',
+        ]);
         $this->assertSame(1, StoreBalanceEntry::query()->where('kind', StoreBalanceEntryKind::TopUpCredit)->count());
     }
 

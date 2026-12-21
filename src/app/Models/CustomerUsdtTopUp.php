@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\CustomerUsdtFundingRail;
 use Illuminate\Database\Eloquent\Model;
 
 class CustomerUsdtTopUp extends Model
@@ -9,6 +10,13 @@ class CustomerUsdtTopUp extends Model
     public $timestamps = false;
 
     protected $guarded = [];
+
+    public function isBinancePay(): bool
+    {
+        $rail = $this->rail ?: ($this->payment_snapshot['rail'] ?? null);
+
+        return $rail === CustomerUsdtFundingRail::BinancePay->value || $rail === CustomerUsdtFundingRail::BinancePay;
+    }
 
     protected function casts(): array
     {

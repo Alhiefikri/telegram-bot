@@ -8,6 +8,8 @@ use App\Models\Customer;
 use App\Models\StoreBalanceTopUp;
 use App\Models\TelegramOutboundEffect;
 use App\Support\Money;
+use App\Support\PaymentProvider;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -97,6 +99,7 @@ final class BalanceTopUpOwnerAlertDeliveryPipeline
             $response = $this->bot->sendMessage(
                 (string) $claimed->telegram_chat_id,
                 $paidNotification ? $this->paidMessage($topUp) : $this->message($topUp),
+                options: $paidNotification ? ['parse_mode' => 'HTML'] : [],
             );
             $messageId = $this->responseValidator->messageIdFromResponse($response, 'Store Balance owner alert');
 
@@ -140,20 +143,27 @@ final class BalanceTopUpOwnerAlertDeliveryPipeline
         if (filled($customer?->telegram_id)) {
             $buyer .= ' ('.$customer->telegram_id.')';
         }
+        $name = Str::squish((string) $customer?->first_name);
+        $provider = $topUp->settled_provider ?: $topUp->provider;
+        $method = $provider === PaymentProvider::MANUAL
+            ? 'QR manual'
+            : strtoupper((string) ($topUp->provider_payment_method ?: $provider));
+        $total = $topUp->settledPaymentTotal();
 
         return implode("\n", [
-            $this->uiIcons->renderLegacyIcons('🔔 Hasil topup balance'),
+            $this->uiIcons->renderTextIcon('message.notification').' Hasil topup balance',
             '━━━━━━━━━━━━━━',
-            'Invoice: '.$topUp->merchant_ref,
-            'Pembeli: '.$buyer,
+            'Invoice: '.e($topUp->merchant_ref),
+            'Pembeli: '.e($buyer),
+            ...($username !== '' && $name !== '' ? ['Nama: '.e($name)] : []),
             'Sumber: Telegram Bot',
             'Status pembayaran: Paid',
             'Saldo dikreditkan: '.Money::rupiah($topUp->amount),
-            ...($topUp->provider_total_payment !== null
-                ? ['Total pembayaran: '.Money::rupiah($topUp->provider_total_payment)]
+            ...($total !== null
+                ? ['Total pembayaran: '.Money::rupiah($total)]
                 : []),
-            'Metode: '.strtoupper((string) ($topUp->provider_payment_method ?: $topUp->provider)),
-            'Provider: '.strtoupper((string) $topUp->provider),
+            'Metode: '.e($method),
+            'Provider: '.e(strtoupper((string) $provider)),
             '',
             'Paid at: '.($topUp->paid_at ?? $topUp->settled_at)
                 ->copy()->timezone((string) config('app.timezone'))->format('d M Y, H:i'),

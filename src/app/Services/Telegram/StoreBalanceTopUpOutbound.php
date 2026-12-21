@@ -242,22 +242,16 @@ final class StoreBalanceTopUpOutbound
 
     public function recoverMissingPaidNotifications(int $chunk = 100): int
     {
-        $cutover = StoreChannelSetting::current()->log_group_activated_at;
-
         return $this->recoverMissingFromQuery(
             'topup_paid_notifications',
             $this->topUpsQuery()
                 ->where('status', StoreBalanceTopUpStatus::Paid->value)
                 ->where('settled_at', '>=', now()->subDays(7))
-                ->when($cutover !== null, fn (Builder $query) => $query->where('settled_at', '<', $cutover))
                 ->whereNotExists(function ($effects): void {
                     $effects->selectRaw('1')
                         ->from('telegram_outbound_effects')
                         ->where('telegram_outbound_effects.source_type', StoreBalanceTopUp::class)
-                        ->where(fn ($notice) => $notice->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpPaidNotification->value)
-                            ->orWhere(fn ($group) => $group
-                                ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpChannelProof->value)
-                                ->where('telegram_outbound_effects.target_type', 'store_log_group')))
+                        ->where('telegram_outbound_effects.effect_type', TelegramOutboundEffectType::BalanceTopUpPaidNotification->value)
                         ->whereRaw('telegram_outbound_effects.source_id = CAST(store_balance_top_ups.id AS TEXT)');
                 })
                 ->orderBy('id'),
