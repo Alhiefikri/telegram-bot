@@ -56,6 +56,8 @@ final class SupplierAdminTest extends TestCase
         Http::fake();
         $supplier = $this->supplier();
         $catalog = $this->item($supplier);
+        $detached = $this->source(Product::factory()->create(), $catalog);
+        $detached->delete();
         $other = $this->supplier(['name' => 'Keep this connection']);
         $otherCatalog = $this->item($other);
         DB::table('supplier_health_states')->insert(['supplier_id' => $supplier->id, 'error_codes' => '[]']);
@@ -67,6 +69,7 @@ final class SupplierAdminTest extends TestCase
 
         $this->assertModelMissing($supplier);
         $this->assertModelMissing($catalog);
+        $this->assertModelMissing($detached);
         $this->assertModelExists($other);
         $this->assertModelExists($otherCatalog);
         $this->assertDatabaseMissing('supplier_health_states', ['supplier_id' => $supplier->id]);
@@ -1111,7 +1114,7 @@ final class SupplierAdminTest extends TestCase
         $this->delete(route('admin.suppliers.detach', $item), $this->detachInput($product, $target, $supplier))
             ->assertRedirect(route('admin.products.workspace', ['product' => $product, 'section' => 'supplier']));
 
-        $this->assertModelMissing($target);
+        $this->assertSoftDeleted($target);
         $this->assertSame([10, 2], [$first->fresh()->priority, $first->fresh()->version]);
         $this->assertSame([20, 8], [$last->fresh()->priority, $last->fresh()->version]);
         $this->assertSame(2, $supplier->fresh()->version);
@@ -1149,7 +1152,7 @@ final class SupplierAdminTest extends TestCase
     }
 
     #[DataProvider('detachHistoryCases')]
-    public function test_detach_blocks_all_related_history_without_mutation(string $kind): void
+    public function test_detach_blocks_unresolved_history_without_mutation(string $kind): void
     {
         $this->owner();
         $supplier = $this->supplier();
@@ -1157,6 +1160,9 @@ final class SupplierAdminTest extends TestCase
         $product = Product::factory()->create(['supplier_available_stock' => 7, 'supplier_available_until' => now()->addMinutes(5)]);
         $source = $this->source($product, $catalog);
         $fulfillment = $this->detachFulfillment($product);
+        if ($kind !== 'purchase:awaiting_delivery') {
+            $fulfillment->update(['state' => 'reserved']);
+        }
         if (str_starts_with($kind, 'purchase:')) {
             SupplierPurchase::create([
                 'supplier_fulfillment_id' => $fulfillment->id, 'supplier_id' => $supplier->id,
@@ -1181,7 +1187,7 @@ final class SupplierAdminTest extends TestCase
         if (in_array($kind, ['unreadable', 'malformed'], true)) {
             $response->assertJsonPath('message', 'Riwayat pemenuhan tidak dapat dibaca. Jangan lepas mapping; pulihkan APP_KEY/backup atau hubungi operator.');
         } else {
-            $response->assertJsonPath('message', 'Mapping sudah digunakan pada pemenuhan/pembelian. Nonaktifkan saja agar riwayat dan pemulihan tetap aman.');
+            $response->assertJsonPath('message', 'Mapping masih terkait dengan pemenuhan atau pembelian supplier yang belum selesai. Selesaikan pemenuhan atau review sebelum melepas mapping.');
         }
         $this->assertSame($before, [$product->fresh()->getAttributes(), $supplier->fresh()->getAttributes(), $source->fresh()->getAttributes(), $fulfillment->fresh()->getAttributes()]);
         $this->assertSame(0, AuditLog::where('action', 'supplier.source_detached')->count());
@@ -1200,9 +1206,10 @@ final class SupplierAdminTest extends TestCase
         $product = Product::factory()->create();
         $source = $this->source($product, $catalog);
         for ($i = 0; $i < 100; $i++) {
-            $this->detachFulfillment($product);
+            $this->detachFulfillment($product)->update(['state' => 'reserved']);
         }
         $last = $this->detachFulfillment($product, [['catalog_item_id' => $catalog->id]]);
+        $last->update(['state' => 'reserved']);
         $this->deleteJson(route('admin.suppliers.detach', $catalog), $this->detachInput($product, $source, $supplier))->assertStatus(409);
         $last->update(['sources_snapshot' => []]);
         $unrelated = $this->detachFulfillment(Product::factory()->create(), [['catalog_item_id' => $catalog->id]]);
@@ -1213,7 +1220,7 @@ final class SupplierAdminTest extends TestCase
         $unreadable = $this->detachFulfillment(Product::factory()->create());
         DB::table('supplier_fulfillments')->where('id', $unreadable->id)->update(['sources_snapshot' => self::KEY]);
         $this->delete(route('admin.suppliers.detach', $catalog), $this->detachInput($product, $source, $supplier))->assertRedirect();
-        $this->assertModelMissing($source);
+        $this->assertSoftDeleted($source);
         $this->assertModelExists($unrelated);
         $this->assertSame(1, SupplierPurchase::count());
     }
@@ -1240,7 +1247,7 @@ final class SupplierAdminTest extends TestCase
 
     public static function detachStaleCases(): array
     {
-        return [['product_id'], ['source_id'], ['version'], ['supplier_version']];
+        return [['product_id'], ['source_id'], ['version']];
     }
 
     public function test_detach_requires_store_operations_authorization_at_http_and_manager_boundaries(): void

@@ -126,6 +126,7 @@ final class SupplierManager
                 || SupplierFulfillment::query()->where('reserved_supplier_id', $connection->id)->orWhereIn('reserved_catalog_item_id', $catalogIds)->exists()
                 || SupplierAccountUnit::query()->where('supplier_id', $connection->id)->exists()
                 || SupplierDeposit::query()->where('supplier_id', $connection->id)->exists()
+                || DB::table('supplier_retry_approvals')->where('supplier_id', $connection->id)->orWhereIn('supplier_catalog_item_id', $catalogIds)->exists()
                 || DB::table('supplier_webhook_events')->where('supplier_id', $connection->id)->exists()) {
                 throw ValidationException::withMessages(['connection' => $historyMessage]);
             }
@@ -152,6 +153,7 @@ final class SupplierManager
                 }
             }
             $this->audit->log('supplier.deleted', $connection, ['supplier_id' => $connection->id, 'provider' => $connection->provider, 'version' => $connection->version], null, $actor, $ip);
+            ProductSupplierSource::onlyTrashed()->whereIn('supplier_catalog_item_id', $catalogIds)->forceDelete();
             SupplierCatalogItem::query()->where('supplier_id', $connection->id)->delete();
             $connection->delete();
         }, 5);

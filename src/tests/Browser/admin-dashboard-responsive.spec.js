@@ -6297,6 +6297,27 @@ test("supplier picker filters and searches SKU and shows unit cost estimates", a
   await search.fill("browser-private-sku");
   await expect(item).toBeVisible();
   await expectNoDocumentOverflow(page);
+
+  await item.getByRole("radio").check();
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "Tambahkan sumber" }).click();
+  await expect(dialog).toBeHidden();
+  const source = page.locator("#workspace-panel-supplier .workspace-source");
+  await expect(source).toContainText("1 USDT");
+  await expect(source).toContainText("16.000");
+  await expect(source.getByRole("definition").last()).toHaveText("10");
+
+  await page.locator("#workspace-trigger-price").click();
+  const priceSource = page.locator("#workspace-panel-price .workspace-source");
+  await expect(priceSource).toContainText("1 USDT");
+  await expect(priceSource).toContainText("16.000");
+  await expect(priceSource.getByRole("definition").last()).toHaveText("10");
+  await expectNoDocumentOverflow(page);
+
+  await page.locator("#workspace-trigger-supplier").click();
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await source.getByRole("button", { name: "Lepas mapping" }).click();
+  await expect(source).toHaveCount(0);
 });
 
 test("workspace saves product detail and appearance independently without losing drafts", async ({

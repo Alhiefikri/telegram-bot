@@ -345,6 +345,7 @@ export default function productWorkspace(
             : payload.message || "Perubahan belum tersimpan. Coba lagi."
         );
         failure.errors = payload.errors ?? {};
+        failure.serverMessage = payload.message;
         throw failure;
       }
       return payload;
@@ -568,7 +569,7 @@ export default function productWorkspace(
       if (
         action === "detach" &&
         !globalThis.confirm(
-          "Lepas mapping yang belum digunakan? Mapping dengan riwayat tidak dapat dilepas; nonaktifkan sumber tersebut."
+          "Lepas mapping supplier ini dari produk? Riwayat pembelian tetap tersimpan."
         )
       )
         return;
@@ -604,7 +605,7 @@ export default function productWorkspace(
         return true;
       } catch (error) {
         if (this.destroyed) return false;
-        this.feedback.supplier = error.message;
+        this.feedback.supplier = error.serverMessage || error.message;
         this.errors.supplier = error.errors ?? {};
         return false;
       } finally {

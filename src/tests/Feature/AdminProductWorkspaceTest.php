@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\UserRole;
 use App\Models\AuditLog;
 use App\Models\Category;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductFamily;
 use App\Models\ProductPriceChangeEvent;
@@ -14,10 +15,12 @@ use App\Models\StoreChannelSetting;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierCurrencyRate;
+use App\Models\SupplierFulfillment;
 use App\Models\SupplierPricePolicy;
 use App\Models\User;
 use App\Services\Admin\AdminProductWorkspaceData;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -554,6 +557,67 @@ final class AdminProductWorkspaceTest extends TestCase
         $source = $this->source(Product::factory()->create(), $item);
         $this->deleteJson(route('admin.suppliers.detach', $item), ['product_id' => $product->id, 'source_id' => $source->id, 'version' => 1, 'supplier_version' => 1])->assertUnprocessable();
         $this->assertNotNull($source->fresh());
+    }
+
+    public function test_detach_after_completed_fulfillment_keeps_history_and_allows_a_new_mapping(): void
+    {
+        $this->manager();
+        $product = Product::factory()->create();
+        $item = $this->catalogItem();
+        $source = $this->source($product, $item);
+        $orderItem = OrderItem::factory()->create(['product_id' => $product->id]);
+        $snapshot = [['catalog_item_id' => $item->id, 'source_id' => $source->id]];
+        $fulfillment = SupplierFulfillment::create([
+            'order_id' => $orderItem->order_id, 'order_item_id' => $orderItem->id,
+            'quantity' => 1, 'state' => 'delivered', 'maximum_cost_idr' => 20000, 'sources_snapshot' => $snapshot,
+        ]);
+        $supplierVersionBeforeSync = $item->supplier->version;
+        $item->supplier->forceFill(['version' => $supplierVersionBeforeSync + 1])->save();
+        $approvalId = DB::table('supplier_retry_approvals')->insertGetId([
+            'token_hash' => str_repeat('a', 64), 'owner_id' => User::factory()->create()->id,
+            'supplier_fulfillment_id' => $fulfillment->id, 'source_id' => $source->id, 'source_version' => $source->version,
+            'supplier_id' => $item->supplier_id, 'supplier_catalog_item_id' => $item->id,
+            'supplier_version' => $supplierVersionBeforeSync, 'quantity' => 1, 'currency' => 'USDT',
+            'exchange_rate_idr' => 16000, 'cost_micros' => 1000000, 'cost_idr' => 16000,
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        $detachInput = [
+            'product_id' => $product->id, 'source_id' => $source->id,
+            'version' => $source->version, 'supplier_version' => $supplierVersionBeforeSync,
+        ];
+        $this->deleteJson(route('admin.suppliers.detach', $item), $detachInput)
+            ->assertOk()->assertJsonCount(0, 'workspace.sources');
+        $this->assertSoftDeleted($source);
+        $this->assertSame($snapshot, $fulfillment->fresh()->sources_snapshot);
+        $this->assertDatabaseHas('supplier_retry_approvals', ['id' => $approvalId, 'source_id' => $source->id]);
+
+        $this->postJson(route('admin.suppliers.map', $item), [
+            'product_id' => $product->id, 'version' => 0, 'supplier_version' => $item->supplier->fresh()->version,
+            'priority' => 10, 'is_active' => true, 'equivalent_confirmed' => true,
+        ])->assertOk()->assertJsonCount(1, 'workspace.sources');
+        $replacement = $product->supplierSources()->sole();
+        $this->assertNotSame($source->id, $replacement->id);
+
+        $this->deleteJson(route('admin.suppliers.detach', $item), $detachInput)
+            ->assertUnprocessable()->assertJsonValidationErrors('source_id');
+        $this->assertSame($replacement->id, $product->supplierSources()->sole()->id);
+    }
+
+    public function test_workspace_distinguishes_out_of_stock_from_an_unknown_stock_count(): void
+    {
+        $this->manager();
+        $product = Product::factory()->create();
+        $empty = $this->catalogItem(null, ['stock' => 0, 'orderable' => false]);
+        $unknown = $this->catalogItem($empty->supplier, ['external_id' => 'unknown', 'stock' => null, 'orderable' => false]);
+        $this->source($product, $empty);
+        $this->source($product, $unknown);
+
+        $this->getJson(route('admin.products.workspace', $product))->assertOk()
+            ->assertJsonPath('sources.0.catalog.stock', 0)
+            ->assertJsonPath('sources.0.cost.unit', '1')
+            ->assertJsonStructure(['sources' => [1 => ['catalog' => ['stock']]]])
+            ->assertJsonPath('sources.1.catalog.stock', null);
     }
 
     public function test_import_redirects_directly_to_draft_workspace_and_is_repeatable(): void

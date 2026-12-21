@@ -52,7 +52,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -909,11 +908,11 @@ final class SupplierPostgresConcurrencyTest extends TestCase
                     app(ProductSupplierManager::class)->detach($product, $sku, $input, $actor, null);
 
                     return ['outcome' => 'detached'];
-                } catch (ValidationException $exception) {
-                    return ['outcome' => 'stale', 'errors' => array_keys($exception->errors())];
+                } catch (HttpException $exception) {
+                    return ['outcome' => 'blocked', 'status' => $exception->getStatusCode()];
                 }
             });
-        $this->assertSame([['outcome' => 'reserved'], ['outcome' => 'stale', 'errors' => ['version']]], $results);
+        $this->assertSame([['outcome' => 'reserved'], ['outcome' => 'blocked', 'status' => 409]], $results);
         $this->assertModelExists($source);
         $fulfillment = SupplierFulfillment::sole();
         $this->assertSame($sku->id, $fulfillment->reserved_catalog_item_id);
@@ -948,7 +947,7 @@ final class SupplierPostgresConcurrencyTest extends TestCase
             },
             fn (): array => $this->checkoutOutcome($cart->id));
         $this->assertSame([['outcome' => 'detached'], ['outcome' => 'unavailable']], $results);
-        $this->assertModelMissing($source);
+        $this->assertSoftDeleted($source);
         $this->assertSame(0, SupplierFulfillment::count());
         $this->assertSame(0, Order::count());
         $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);

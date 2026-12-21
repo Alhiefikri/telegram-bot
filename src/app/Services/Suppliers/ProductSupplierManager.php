@@ -143,7 +143,7 @@ final class ProductSupplierManager
                 throw ValidationException::withMessages(['source_id' => 'Pemetaan supplier tidak ditemukan untuk produk ini.']);
             }
             $this->version((int) $source->version, (int) $input['version']);
-            $this->version((int) $supplier->version, (int) $input['supplier_version']);
+            // Catalog sync advances the supplier version even when this mapping has not changed.
             $this->guardDetachHistory($locked, $catalog);
 
             $ordered = $sources->sortBy(fn (ProductSupplierSource $row): array => [(int) $row->priority, (int) $row->id])->values();
@@ -153,6 +153,7 @@ final class ProductSupplierManager
                 'priority' => $source->priority, 'rank' => $ordered->search(fn ($row): bool => $row->id === $source->id) + 1,
                 'version' => $source->version, 'supplier_version' => $supplier->version,
             ], null, $actor, $ip);
+            $source->forceFill(['is_active' => false])->save();
             $source->delete();
             foreach ($ordered->reject(fn ($row): bool => $row->id === $source->id)->values() as $position => $row) {
                 $priority = ($position + 1) * 10;
@@ -168,15 +169,23 @@ final class ProductSupplierManager
 
     private function guardDetachHistory(Product $product, SupplierCatalogItem $catalog): void
     {
-        $message = 'Mapping sudah digunakan pada pemenuhan/pembelian. Nonaktifkan saja agar riwayat dan pemulihan tetap aman.';
+        $message = 'Mapping masih terkait dengan pemenuhan atau pembelian supplier yang belum selesai. Selesaikan pemenuhan atau review sebelum melepas mapping.';
         $fulfillments = SupplierFulfillment::query()->whereHas('orderItem', fn ($query) => $query->where('product_id', $product->id));
-        abort_if((clone $fulfillments)->where('reserved_catalog_item_id', $catalog->id)->exists(), 409, $message);
+        $openFulfillments = (clone $fulfillments)->where(fn ($query) => $query
+            ->whereNotIn('state', ['delivered', 'cancelled'])
+            ->orWhere('reserved_quantity', '>', 0)
+            ->orWhere('reserved_cost_micros', '>', 0));
+        abort_if((clone $openFulfillments)->where('reserved_catalog_item_id', $catalog->id)->exists(), 409, $message);
         abort_if(SupplierPurchase::query()->where('supplier_catalog_item_id', $catalog->id)
-            ->whereHas('fulfillment.orderItem', fn ($query) => $query->where('product_id', $product->id))->exists(), 409, $message);
+            ->whereIn('supplier_fulfillment_id', $fulfillments->select('id'))
+            ->where(fn ($query) => $query
+                ->whereNotIn('state', ['delivered', 'settled', 'rejected', 'cancelled'])
+                ->orWhereIn('supplier_fulfillment_id', (clone $openFulfillments)->select('id')))
+            ->exists(), 409, $message);
 
         $unreadable = 'Riwayat pemenuhan tidak dapat dibaca. Jangan lepas mapping; pulihkan APP_KEY/backup atau hubungi operator.';
         // Encrypted retained snapshots cannot be searched as SQL JSON. Only decrypt this Product's bounded batches.
-        foreach ($fulfillments->select(['id', 'sources_snapshot'])->lazyById(100) as $fulfillment) {
+        foreach ($openFulfillments->select(['id', 'sources_snapshot'])->lazyById(100) as $fulfillment) {
             try {
                 $snapshot = $fulfillment->sources_snapshot;
             } catch (DecryptException|JsonException) {

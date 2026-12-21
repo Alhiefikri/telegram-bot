@@ -606,6 +606,44 @@ test("cancelled historical mapping detach confirmation never sends request", asy
   const state = create(() => assert.fail("Cancelled detach"));
   await state.sourceAction({ urls: {} }, "detach");
 });
+test("supplier detach shows the server reason instead of a stale draft message", async () => {
+  const message = "Mapping masih terkait dengan pemenuhan yang belum selesai.";
+  const source = { id: 4 };
+  const state = productWorkspace(
+    { ...fixture(), sources: [source] },
+    { fetchRequest: async () => response({ message }, 409) }
+  );
+  state.draft.price.usdt_price_amount = "2.500";
+
+  assert.equal(await state.mutateSupplier("/detach", {}, "DELETE"), false);
+  assert.equal(state.feedback.supplier, message);
+  assert.deepEqual(state.workspace.sources, [source]);
+  assert.equal(state.draft.price.usdt_price_amount, "2.500");
+  assert.equal(state.saving.supplier, false);
+});
+test("successful detach replaces supplier data but keeps a dirty price draft and its version", async () => {
+  const next = fixture();
+  const remaining = {
+    id: 8,
+    version: 3,
+    priority: 10,
+    cost: { unit: "3.925", currency: "USDT", idr: 61975 },
+    catalog: { stock: 0 },
+  };
+  next.sources = [remaining];
+  next.versions.price = "price-2";
+  const state = productWorkspace(
+    { ...fixture(), sources: [{ id: 4 }, { id: 8, priority: 20 }] },
+    { fetchRequest: async () => response({ workspace: next }) }
+  );
+  state.draft.price.usdt_price_amount = "2.500";
+
+  assert.equal(await state.mutateSupplier("/detach", {}, "DELETE"), true);
+  assert.deepEqual(state.workspace.sources, [remaining]);
+  assert.equal(state.draft.price.usdt_price_amount, "2.500");
+  assert.equal(state.workspace.versions.price, "price-1");
+  assert.equal(state.dirty("price"), true);
+});
 test("catalog searches encode user input and ignore stale results and stale errors", async () => {
   const first = deferred(),
     second = deferred();

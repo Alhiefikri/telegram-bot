@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Models\ProductFamily;
 use App\Models\ProductSupplierSource;
 use App\Models\SupplierCatalogItem;
+use App\Models\SupplierCurrencyRate;
 use App\Models\SupplierPricePolicy;
 use App\Services\ProductStockIntake;
 use App\Services\Suppliers\SupplierExchangeRate;
@@ -91,6 +92,7 @@ final class AdminProductWorkspaceData
             ->orderBy('priority')->orderBy('id')->limit(101)->get();
         $sourcesTruncated = $sources->count() > 100;
         $sources = $sources->take(100);
+        $usdRate = $sources->isEmpty() ? null : SupplierCurrencyRate::query()->whereKey('USD')->value('exchange_rate_idr');
         $policy = SupplierPricePolicy::query()->where('product_id', $product->id)->first();
         $policyData = $policy?->only(['version', 'mode', 'markup_basis_points', 'profit_idr', 'minimum_profit_idr', 'rounding_idr']) ?? ['version' => 0, 'mode' => 'manual', 'markup_basis_points' => 0, 'profit_idr' => 0, 'minimum_profit_idr' => 0, 'rounding_idr' => 1];
 
@@ -101,10 +103,10 @@ final class AdminProductWorkspaceData
             'urls' => ['workspace' => route('admin.products.workspace', $product), 'update' => route('admin.products.update', $product), 'catalog_search' => route('admin.products.workspace.catalog', $product), 'price' => route('admin.products.supplier-pricing', $product), 'price_preview' => route('admin.products.supplier-pricing.preview', $product), 'family_update' => route('admin.products.family.update', $product), 'dashboard' => route('admin.dashboard', ['tab' => 'produk'])],
             'stock' => ['stock' => $product->stock, 'reserved_stock' => $product->reserved_stock, 'available_stock' => $product->localAvailableStock(), 'available_stock_item_count' => $product->availableStockItemCount(), 'supplier_available_stock' => $product->supplierAvailableStock(), 'supplier_available_until' => $product->supplier_available_until?->toISOString(), 'total_available_stock' => $product->availableStock(), 'summary' => $stockSummary],
             'stock_payload' => $stockPayload, 'edit_payload' => $editPayload,
-            'sources' => $sources->map(function (ProductSupplierSource $source): array {
+            'sources' => $sources->map(function (ProductSupplierSource $source) use ($usdRate): array {
                 $item = $source->catalogItem;
 
-                return ['id' => $source->id, 'version' => $source->version, 'priority' => $source->priority, 'is_active' => $source->is_active, 'catalog_item_id' => $item->id, 'supplier_version' => $item->supplier->version, 'supplier' => $this->supplier($item), 'catalog' => $this->catalog($item), 'cost' => $this->cost($item), 'urls' => ['map' => route('admin.suppliers.map', $item), 'move' => route('admin.suppliers.move', $item), 'detach' => route('admin.suppliers.detach', $item)]];
+                return ['id' => $source->id, 'version' => $source->version, 'priority' => $source->priority, 'is_active' => $source->is_active, 'catalog_item_id' => $item->id, 'supplier_version' => $item->supplier->version, 'supplier' => $this->supplier($item), 'catalog' => $this->catalog($item), 'cost' => $this->cost($item, $usdRate), 'urls' => ['map' => route('admin.suppliers.map', $item), 'move' => route('admin.suppliers.move', $item), 'detach' => route('admin.suppliers.detach', $item)]];
             })->all(),
             'sources_truncated' => $sourcesTruncated,
             'policy' => $policyData,
@@ -132,29 +134,11 @@ final class AdminProductWorkspaceData
         ];
     }
 
-    public function cost(SupplierCatalogItem $item): array
-    {
-        $micros = $this->pricing->costMicros($item, 1);
-        try {
-            $idr = $micros === null ? null : SupplierMoney::costIdr($micros, $item->supplier->exchange_rate_idr);
-        } catch (InvalidArgumentException) {
-            $idr = null;
-        }
-
-        return [
-            'unit' => $micros === null ? null : rtrim(rtrim(SupplierMoney::decimal($micros), '0'), '.'),
-            'idr' => $idr,
-            // A rate outside the plausible band (e.g. rupiah per USDT on a VND wallet)
-            // still prints its arithmetic, but the card must not present it as usable cost.
-            'implausible' => ! SupplierExchangeRate::isStorable($item->supplier->currency, $item->supplier->exchange_rate_idr),
-        ];
-    }
-
     /**
-     * Catalog estimates use the already-resolved global USD rate; never query it
+     * Cost estimates use the already-resolved global USD rate; never query it
      * while serializing individual items.
      */
-    public function catalogCost(SupplierCatalogItem $item, int|string|null $usdRate): array
+    public function cost(SupplierCatalogItem $item, int|string|null $usdRate = null): array
     {
         $micros = $this->pricing->costMicros($item, 1);
         $currency = $item->currency ?? $item->supplier->currency;
@@ -163,13 +147,13 @@ final class AdminProductWorkspaceData
         $idr = null;
         $usd = $micros !== null && in_array($currency, ['USD', 'USDT'], true) ? SupplierMoney::decimal($micros) : null;
 
-        if ($micros !== null && ! $implausible) {
+        if ($micros !== null && $currency === $item->supplier->currency) {
             try {
                 $idr = SupplierMoney::costIdr($micros, $rate);
             } catch (InvalidArgumentException) {
                 // An overflowing estimate is not a usable cost.
             }
-            if ($idr !== null && $currency !== 'USD' && $currency !== 'USDT'
+            if ($idr !== null && ! $implausible && $currency !== 'USD' && $currency !== 'USDT'
                 && $usdRate !== null && SupplierExchangeRate::isStorable('USD', $usdRate)) {
                 try {
                     $usd = SupplierMoney::decimal(SupplierMoney::usdMicrosFromIdr($idr, $usdRate));
@@ -181,10 +165,21 @@ final class AdminProductWorkspaceData
 
         return [
             'unit' => $micros === null ? null : (rtrim(rtrim(SupplierMoney::decimal($micros), '0'), '.') ?: '0'),
+            'currency' => $currency,
             'idr' => $idr,
             'usd' => $usd,
             'implausible' => $implausible,
         ];
+    }
+
+    public function catalogCost(SupplierCatalogItem $item, int|string|null $usdRate): array
+    {
+        $cost = $this->cost($item, $usdRate);
+        if ($cost['implausible']) {
+            $cost['idr'] = null;
+        }
+
+        return $cost;
     }
 
     private function usdt(?int $micros): ?string

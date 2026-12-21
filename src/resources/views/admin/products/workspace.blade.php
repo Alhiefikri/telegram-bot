@@ -96,9 +96,7 @@
                     <div class="workspace-source-list"><template x-for="(source, index) in workspace.sources" :key="source.id">
                         <article class="workspace-source">
                             <div class="workspace-panel-heading"><div><h4 x-text="source.supplier.name"></h4><p x-text="source.catalog.name"></p><p class="workspace-muted workspace-wrap" x-text="'SKU ' + source.catalog.external_id"></p></div><span class="workspace-status" x-bind:class="source.is_active ? 'workspace-success' : 'workspace-warning'" x-text="!source.is_active ? 'Nonaktif' : 'Urutan ' + (index + 1)"></span></div>
-                            <dl class="workspace-source-cost"><div><dt>Harga beli / unit</dt><dd x-text="money(source.cost?.idr)"></dd></div><div><dt>Kapasitas katalog eksternal</dt><dd x-text="source.catalog.stock ?? 'Belum tersedia'"></dd></div></dl>
-                            <p class="workspace-warning" x-show="source.cost?.implausible" x-cloak>Kurs koneksi supplier ini di luar rentang wajar, jadi angka harga beli di atas tidak dapat dipakai. Perbaiki kurs di dashboard Supplier Reseller, lalu sinkronkan.</p>
-                            <p class="workspace-warning" x-show="source.supplier.is_fresh === false">Data supplier kedaluwarsa. Kapasitas dan basis harga otomatis tidak memakai observasi lama; sinkronkan supplier.</p>
+                            @include('admin.products.supplier-unit-cost')
                             <p class="workspace-warning" x-show="!source.supplier.is_active">Koneksi supplier nonaktif. Mapping ini tidak dipakai untuk pembelian otomatis.</p>
                             <p class="workspace-warning" x-show="source.catalog.requires_input || !source.catalog.orderable">Sumber belum mendukung pembelian tanpa input tambahan. Tidak dapat diaktifkan untuk pengiriman otomatis.</p>
                             <div class="workspace-actions">
@@ -107,12 +105,22 @@
                                 <button type="button" class="workspace-button" x-on:click="sourceAction(source, 'map')" x-bind:disabled="mutationBusy() || (!source.is_active && (source.catalog.requires_input || !source.catalog.orderable))" x-text="source.is_active ? 'Nonaktifkan sumber' : 'Aktifkan sumber'"></button>
                                 <button type="button" class="workspace-button workspace-danger" x-on:click="sourceAction(source, 'detach')" x-bind:disabled="mutationBusy()">Lepas mapping</button>
                             </div>
-                            <p class="workspace-muted">Mapping dengan riwayat pemenuhan/pembelian tidak boleh dilepas. Nonaktifkan sumber agar riwayat dan pemulihan tetap aman.</p>
+                            <p class="workspace-muted">Mapping bisa dilepas setelah pemenuhan atau pembelian yang terkait selesai.</p>
                         </article>
                     </template></div>
                     <p class="workspace-warning" x-show="workspace.sources_truncated">Daftar sumber dibatasi. Gunakan katalog privat supplier untuk melihat seluruh mapping.</p>
                     <p class="workspace-save-feedback" x-text="saving.supplier ? 'Menyimpan sumber…' : feedback.supplier" role="status" aria-live="polite"></p><ul class="workspace-field-error" role="alert"><template x-for="message in messages('supplier')" :key="message"><li x-text="message"></li></template></ul>
                 @elseif($section === 'price')
+                    <div class="workspace-fieldset" x-show="workspace.sources.length">
+                        <h4>Referensi harga beli supplier</h4>
+                        <p class="workspace-muted">Harga dan stok dari sinkronisasi terakhir. Rupiah dihitung dengan kurs koneksi supplier.</p>
+                        <div class="workspace-source-list"><template x-for="source in workspace.sources" :key="source.id">
+                            <article class="workspace-source">
+                                <h5 x-text="source.supplier.name + ' · ' + source.catalog.name + ' (SKU ' + source.catalog.external_id + ')'"></h5>
+                                @include('admin.products.supplier-unit-cost')
+                            </article>
+                        </template></div>
+                    </div>
                     <form data-workspace-form="price" x-on:submit.prevent="save('price')"><h4>Harga dasar, reseller & harga bertingkat</h4><p class="workspace-muted">Harga IDR diisi sendiri pada mode manual. Pada mode otomatis, perubahan harga supplier dapat memperbarui harga IDR. USDT dan tingkat harga tetap diatur di sini. Harga reseller opsional per mata uang, hanya dipakai pesanan API, dan menggantikan harga bertingkat untuk mata uang itu.</p>
                         <div class="workspace-grid">
                             <label>Harga jual IDR (Rp)<input name="price_amount" type="number" min="0" step="1" required x-model="draft.price.price_amount" x-bind:readonly="workspace.policy.mode !== 'manual'" x-bind:aria-invalid="Boolean(error('price', 'price_amount'))" aria-describedby="workspace-error-price"><span class="workspace-muted" x-show="workspace.policy.mode !== 'manual'">Mengikuti kebijakan supplier otomatis. Simpan kebijakan manual untuk mengisi harga sendiri.</span><span id="workspace-error-price" class="workspace-field-error" x-text="error('price', 'price_amount')"></span></label>
