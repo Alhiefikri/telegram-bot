@@ -19,6 +19,7 @@ final readonly class TelegramReceiptPlan
      * @param  list<TelegramMessageUnit>  $photoUnits
      * @param  list<TelegramMessageUnit>  $textUnits
      * @param  list<array{title: string, url: string}>  $guides
+     * @param  list<TelegramDocumentPayload>  $documents
      */
     public function __construct(
         private array $photoUnits,
@@ -28,7 +29,7 @@ final readonly class TelegramReceiptPlan
         private array $guides = [],
         private bool $documentDelivery = false,
         private bool $copyableCredentials = true,
-        private ?TelegramDocumentPayload $document = null,
+        private array $documents = [],
     ) {
         if ($this->photoUnits === [] || $this->textUnits === []) {
             throw new InvalidArgumentException('Telegram receipt plan must contain deliverable units.');
@@ -56,9 +57,9 @@ final readonly class TelegramReceiptPlan
         return $this->documentDelivery;
     }
 
-    public function documentPayload(): TelegramDocumentPayload
+    public function documentPayload(int $sequence): TelegramDocumentPayload
     {
-        return $this->document ?? throw new LogicException('Telegram receipt document is unavailable.');
+        return $this->documents[$sequence - 2] ?? throw new LogicException('Telegram receipt document is unavailable.');
     }
 
     public function usesCopyableCredentials(): bool

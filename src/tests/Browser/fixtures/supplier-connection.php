@@ -11,14 +11,18 @@ use App\Models\ProductSupplierSource;
 use App\Models\Supplier;
 use App\Models\SupplierCatalogItem;
 use App\Models\SupplierCurrencyRate;
+use App\Models\SupplierFulfillment;
 use App\Models\SupplierPricePolicy;
+use App\Models\SupplierPurchase;
 use App\Models\User;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\OrderCheckoutService;
 use App\Services\OrderLifecycle;
+use App\Services\Suppliers\SupplierAvailability;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 require __DIR__.'/../../../vendor/autoload.php';
 $app = require __DIR__.'/../../../bootstrap/app.php';
@@ -34,6 +38,46 @@ if (($argv[1] ?? null) === 'prepare') {
         throw new RuntimeException('Disposable supplier connection migrations failed.');
     }
     echo '{"prepared":true}';
+    exit;
+}
+if (($argv[1] ?? null) === 'mwapi-debit') {
+    $supplier = Supplier::forceCreate([
+        'name' => 'MWAPI Browser', 'provider' => 'mwapi', 'api_key' => 'rsk_browser_fixture_not_live',
+        'currency' => 'USDT', 'currency_confirmed' => true, 'exchange_rate_idr' => 16_000, 'is_active' => true,
+        'balance_micros' => 10_000_000, 'balance_observed_at' => now(), 'synced_at' => now(), 'sync_expires_at' => now()->addMinutes(5),
+    ]);
+    $product = Product::factory()->create(['name' => 'MWAPI Browser Product', 'stock' => 0, 'reserved_stock' => 0, 'price_amount' => 40_000]);
+    $sku = SupplierCatalogItem::create([
+        'supplier_id' => $supplier->id, 'external_id' => '12', 'name' => 'Private SKU', 'currency' => 'USDT',
+        'unit_price_micros' => 1_000_000, 'stock' => 2, 'orderable' => true, 'synced_at' => now(),
+    ]);
+    ProductSupplierSource::create(['product_id' => $product->id, 'supplier_catalog_item_id' => $sku->id, 'is_active' => true, 'priority' => 10]);
+    SupplierPricePolicy::create(['product_id' => $product->id, 'mode' => 'manual', 'minimum_profit_idr' => 0, 'rounding_idr' => 1]);
+    app(SupplierAvailability::class)->refreshProducts([$product->id]);
+    $cart = Cart::factory()->create(['expires_at' => now()->addHour()]);
+    CartItem::factory()->create(['cart_id' => $cart->id, 'product_id' => $product->id, 'quantity' => 1]);
+    $order = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+    app(OrderLifecycle::class)->applyManualCompletion($order);
+    $fulfillment = SupplierFulfillment::query()->where('order_id', $order->id)->sole();
+    $purchase = SupplierPurchase::create([
+        'supplier_fulfillment_id' => $fulfillment->id, 'supplier_id' => $supplier->id, 'supplier_catalog_item_id' => $sku->id,
+        'reference' => (string) Str::uuid(), 'supplier_order_id' => '5012', 'quantity' => 1, 'expected_cost_micros' => 1_000_000,
+        'exchange_rate_idr' => 16_000, 'state' => 'review', 'dispatched_at' => now()->subMinutes(5),
+    ]);
+    $fulfillment->update(['state' => 'review', 'current_purchase_id' => $purchase->id]);
+    echo json_encode([
+        'path' => route('admin.suppliers.purchases', ['invoice' => $order->invoice_number], absolute: false),
+        'purchase' => $purchase->id,
+    ], JSON_THROW_ON_ERROR);
+    exit;
+}
+if (($argv[1] ?? null) === 'mwapi-debit-state') {
+    $purchase = SupplierPurchase::findOrFail((int) $argv[2]);
+    echo json_encode([
+        'hold' => $purchase->supplier->reserved_balance_micros,
+        'cost' => $purchase->actual_cost_micros,
+        'order' => $purchase->fulfillment->order->order_status->value,
+    ], JSON_THROW_ON_ERROR);
     exit;
 }
 if (($argv[1] ?? null) === 'unlimited-review') {

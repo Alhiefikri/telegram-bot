@@ -42,11 +42,14 @@ use App\Services\ProductCredentialAllocator;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramOutboundEffectDispatcher;
 use App\Services\Telegram\TelegramOutboundEffectService;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use JsonException;
 use Throwable;
 
 final class SupplierFulfillmentService
@@ -308,16 +311,25 @@ final class SupplierFulfillmentService
 
             return;
         }
-        [$purchase, $supplier, $sku, $token, $read] = $request;
-        if (! $read && ! $this->startDispatch($purchase, $token)) {
-            return;
-        }
-        try {
-            $result = $read ? $this->client->order($supplier, $purchase->supplier_order_id, $sku->external_id, $purchase->reference) : $this->client->purchase($supplier, $sku, $purchase->quantity, $purchase->reference);
-        } catch (SupplierUnavailable $exception) {
-            $result = new SupplierOrderResult('ambiguous', errorCode: $exception->errorCode);
-        } catch (Throwable) {
-            $result = new SupplierOrderResult('ambiguous', errorCode: 'transport_unavailable');
+        [$purchase, $supplier, $sku, $token, $read, $result] = $request;
+        if ($result === null) {
+            if (! $read && ! $this->startDispatch($purchase, $token)) {
+                return;
+            }
+            try {
+                $result = $read
+                    ? $this->client->order($supplier, $purchase->supplier_order_id, $sku->external_id, $purchase->reference)
+                    : $this->client->purchase($supplier, $sku, $purchase->quantity, $purchase->reference, (int) $purchase->expected_cost_micros);
+            } catch (SupplierUnavailable $exception) {
+                $result = new SupplierOrderResult('ambiguous', errorCode: $exception->errorCode);
+            } catch (Throwable) {
+                $result = new SupplierOrderResult('ambiguous', errorCode: 'transport_unavailable');
+            }
+            if (! $read && $supplier->provider === SupplierProvider::MwApi->value) {
+                // Save the one-time response before waiting for financial locks.
+                DB::table('supplier_purchase_dispatches')->where('claim_token', $token)->whereNull('finished_at')->whereNull('response_payload')
+                    ->update(['response_payload' => Crypt::encryptString(json_encode($result, JSON_THROW_ON_ERROR))]);
+            }
         }
         DB::transaction(fn () => $this->finalize($fulfillmentId, $purchase->id, $token, $result, $read), 5);
         app(AdminOrderNotificationDeliveryPipeline::class)->wakePaidOrder((string) $purchase->fulfillment->order_id);
@@ -410,9 +422,25 @@ final class SupplierFulfillmentService
             return null;
         }
         if ($purchase?->state === 'sending' && $purchase->supplier_order_id === null) {
-            DB::table('supplier_purchase_dispatches')->where('claim_token', $purchase->claim_token)
-                ->whereNull('finished_at')->update(['finished_at' => now(), 'outcome' => 'unknown', 'error_code' => 'dispatch_outcome_unknown']);
-            $provider = SupplierProvider::tryFrom($suppliers->get($purchase->supplier_id)->provider);
+            $supplier = $suppliers->get($purchase->supplier_id);
+            $provider = SupplierProvider::tryFrom($supplier->provider);
+            $dispatch = DB::table('supplier_purchase_dispatches')->where('claim_token', $purchase->claim_token)->whereNull('finished_at');
+            if ($provider === SupplierProvider::MwApi && $purchase->dispatched_at !== null) {
+                $response = (clone $dispatch)->lockForUpdate()->value('response_payload');
+                if ($response !== null) {
+                    try {
+                        $result = new SupplierOrderResult(...json_decode(Crypt::decryptString($response), true, flags: JSON_THROW_ON_ERROR));
+                    } catch (DecryptException|JsonException) {
+                        $result = new SupplierOrderResult('ambiguous', errorCode: 'dispatch_response_unreadable');
+                    }
+                    $lease = now()->addMinutes(2);
+                    $purchase->update(['lease_expires_at' => $lease]);
+                    $f->update(['next_attempt_at' => $lease]);
+
+                    return [$purchase, $supplier, $catalog->get($purchase->supplier_catalog_item_id), $purchase->claim_token, false, $result];
+                }
+            }
+            $dispatch->update(['finished_at' => now(), 'outcome' => 'unknown', 'error_code' => 'dispatch_outcome_unknown']);
             if ($purchase->dispatched_at === null) {
                 // No transport intent was committed. No financial HTTP was authorized.
                 $purchase->update(['state' => 'reserved']);
@@ -460,7 +488,7 @@ final class SupplierFulfillmentService
         $purchase->update(['state' => $read ? 'awaiting_delivery' : 'sending', 'claim_token' => $token, 'lease_expires_at' => $lease]);
         $f->update(['state' => $read ? 'awaiting_delivery' : 'purchasing', 'next_attempt_at' => $lease]);
 
-        return [$purchase, $suppliers->get($purchase->supplier_id), $catalog->get($purchase->supplier_catalog_item_id), $token, $read];
+        return [$purchase, $suppliers->get($purchase->supplier_id), $catalog->get($purchase->supplier_catalog_item_id), $token, $read, null];
     }
 
     /** Validate the exact financial intent again before committing a POST. */
@@ -512,7 +540,7 @@ final class SupplierFulfillmentService
         }
         if (! $read) {
             DB::table('supplier_purchase_dispatches')->where('claim_token', $token)->whereNull('finished_at')
-                ->update(['finished_at' => now(), 'outcome' => $result->outcome, 'error_code' => $result->errorCode]);
+                ->update(['finished_at' => now(), 'outcome' => $result->outcome, 'error_code' => $result->errorCode, 'response_payload' => null]);
         }
         $purchase->forceFill(['claim_token' => null, 'lease_expires_at' => null, 'last_error' => $result->errorCode]);
         $transient = in_array($result->errorCode, ['transport', 'transport_unavailable', 'upstream', 'rate_limited', 'snapshot_timeout'], true);
@@ -837,18 +865,22 @@ final class SupplierFulfillmentService
     private function materialize(SupplierFulfillment $f, SupplierPurchase $purchase, array $deliveries): void
     {
         $item = OrderItem::findOrFail($f->order_item_id);
+        $allocated = ProductStockItem::query()->where('supplier_purchase_id', $purchase->id)->pluck('supplier_unit_index')->flip();
         $candidates = [];
         foreach (array_values($deliveries) as $index => $secret) {
-            if (! ProductStockItem::query()->where('supplier_purchase_id', $purchase->id)->where('supplier_unit_index', $index + 1)->exists()) {
-                $candidates[] = new ProductStockItem(['product_id' => $item->product_id, 'secret' => $secret]);
+            if (! $allocated->has($index + 1)) {
+                $candidates[] = new ProductStockItem([
+                    'product_id' => $item->product_id,
+                    'order_item_id' => $item->id,
+                    'supplier_purchase_id' => $purchase->id,
+                    'supplier_unit_index' => $index + 1,
+                    'secret' => $secret,
+                ]);
             }
         }
         app(UniqueCredentialEmailPolicy::class)->assertCanAssign($item, $candidates);
-        foreach (array_values($deliveries) as $index => $secret) {
-            ProductStockItem::firstOrCreate(
-                ['supplier_purchase_id' => $purchase->id, 'supplier_unit_index' => $index + 1],
-                ['product_id' => $item->product_id, 'order_item_id' => $item->id, 'secret' => $secret],
-            );
+        foreach ($candidates as $candidate) {
+            $candidate->save();
         }
         $f->update(['state' => 'delivered', 'delivered_at' => now(), 'next_attempt_at' => null]);
     }
@@ -1335,7 +1367,7 @@ final class SupplierFulfillmentService
         $this->recoverOrderWithEvidence($id, $orderId);
     }
 
-    public function confirmDebit(int $id, User $actor, string $orderId, int $quantity, int $costMicros, string $note, ?string $ip = null, ?int $expectedPurchaseId = null, ?int $historyReconciliationId = null, ?string $expectedPurchaseVersion = null): SupplierPurchase
+    public function confirmDebit(int $id, User $actor, string $orderId, int $quantity, int $costMicros, string $note, ?string $ip = null, ?int $expectedPurchaseId = null, ?int $historyReconciliationId = null, ?string $expectedPurchaseVersion = null, ?string $providerReference = null): SupplierPurchase
     {
         if ($quantity < 1 || $costMicros < 1 || trim($note) === '') {
             throw new InvalidOrderTransition('Supplier order, jumlah, biaya, dan catatan bukti wajib valid.');
@@ -1344,18 +1376,33 @@ final class SupplierFulfillmentService
             throw new InvalidOrderTransition('Invalid order identity.');
         }
 
-        $existing = DB::transaction(function () use ($id, $orderId, $quantity, $costMicros, $expectedPurchaseId, $historyReconciliationId, $expectedPurchaseVersion): ?SupplierPurchase {
+        $evidence = [
+            'actor' => $actor,
+            'order_id' => $orderId,
+            'quantity' => $quantity,
+            'cost_micros' => $costMicros,
+            'note' => trim($note),
+            'ip' => $ip,
+            'purchase_id' => $expectedPurchaseId,
+            'history_reconciliation_id' => $historyReconciliationId,
+            'purchase_version' => $expectedPurchaseVersion,
+        ];
+        $confirmed = DB::transaction(function () use ($id, $orderId, $quantity, $costMicros, $expectedPurchaseId, $historyReconciliationId, $expectedPurchaseVersion, $providerReference, $evidence): ?SupplierPurchase {
             $initial = SupplierFulfillment::query()->findOrFail($id);
             $order = Order::query()->lockForUpdate()->findOrFail($initial->order_id);
             Payment::query()->where('order_id', $order->id)->orderBy('id')->lockForUpdate()->get();
-            [$fulfillments] = $this->lockedOrderResources($order);
+            [$fulfillments, $suppliers, $catalog] = $this->lockedOrderResources($order);
             $fulfillment = $fulfillments->get($id);
             $purchase = $fulfillment?->current_purchase_id === null
                 ? null
-                : SupplierPurchase::query()->whereKey($fulfillment->current_purchase_id)->lockForUpdate()->first();
+                : SupplierPurchase::query()->where('supplier_fulfillment_id', $id)->whereKey($fulfillment->current_purchase_id)->lockForUpdate()->first();
             if ($expectedPurchaseId !== null && $purchase?->id !== $expectedPurchaseId) {
                 throw new InvalidOrderTransition('Purchase berubah sejak form dibuka. Muat ulang bukti.');
             }
+            if ($purchase !== null && $suppliers->get($purchase->supplier_id)?->provider === SupplierProvider::MwApi->value) {
+                return $this->confirmMwApiDebit($order, $fulfillment, $purchase, $suppliers, $catalog, $evidence, trim($providerReference ?? ''));
+            }
+
             $evidence = $purchase?->evidence()->where('kind', SupplierPurchaseEvidence::KIND_DEBIT_CONFIRMED)->first();
             if ($historyReconciliationId !== null) {
                 if ($purchase === null) {
@@ -1375,21 +1422,10 @@ final class SupplierFulfillmentService
 
             return $purchase;
         }, 5);
-        if ($existing !== null) {
-            return $existing;
+        if ($confirmed !== null) {
+            return $confirmed;
         }
 
-        $evidence = [
-            'actor' => $actor,
-            'order_id' => $orderId,
-            'quantity' => $quantity,
-            'cost_micros' => $costMicros,
-            'note' => trim($note),
-            'ip' => $ip,
-            'purchase_id' => $expectedPurchaseId,
-            'history_reconciliation_id' => $historyReconciliationId,
-            'purchase_version' => $expectedPurchaseVersion,
-        ];
         $this->recoverOrderWithEvidence($id, $orderId, $evidence);
 
         $purchase = SupplierFulfillment::query()->findOrFail($id)->currentPurchase;
@@ -1399,6 +1435,88 @@ final class SupplierFulfillmentService
         }
 
         return $purchase->fresh();
+    }
+
+    private function confirmMwApiDebit(Order $order, SupplierFulfillment $fulfillment, SupplierPurchase $purchase, Collection $suppliers, Collection $catalog, array $evidence, string $providerReference): SupplierPurchase
+    {
+        ['actor' => $actor, 'order_id' => $orderId, 'quantity' => $quantity, 'cost_micros' => $costMicros, 'note' => $note] = $evidence;
+        if ($actor->role !== UserRole::Owner
+            || User::query()->whereKey($actor->id)->where('role', UserRole::Owner->value)->doesntExist()) {
+            throw new InvalidOrderTransition('Only the Owner may confirm MWAPI debit evidence.');
+        }
+        if ($evidence['purchase_id'] === null || $evidence['history_reconciliation_id'] !== null
+            || (string) (int) $orderId !== $orderId || (int) $orderId < 1
+            || $providerReference === '' || $providerReference === $orderId || mb_strlen($providerReference) > 255
+            || preg_match('/[\x00-\x1f\x7f]/', $providerReference) === 1) {
+            throw new InvalidOrderTransition('Referensi kasus MWAPI yang terpisah dan nomor order yang valid wajib diisi.');
+        }
+
+        $source = 'owner_provider_case';
+        $recorded = $purchase->evidence()->where('kind', SupplierPurchaseEvidence::KIND_DEBIT_CONFIRMED)->first();
+        if ($recorded !== null) {
+            if ($purchase->committed_at === null || $purchase->supplier_order_id !== $orderId
+                || $purchase->observed_quantity !== $quantity || $purchase->actual_cost_micros !== $costMicros
+                || $recorded->evidence_source !== $source || $recorded->provider_reference !== $providerReference
+                || $recorded->actor_user_id !== $actor->id || $recorded->note !== $note) {
+                throw new InvalidOrderTransition('Bukti debit MWAPI sudah direkam dengan data berbeda.');
+            }
+
+            return $purchase;
+        }
+
+        $this->assertActive($order);
+        if (! in_array($fulfillment->state, ['review', 'delivered'], true)
+            || ! in_array($purchase->state, ['ambiguous', 'review'], true)
+            || $purchase->dispatched_at === null || $purchase->committed_at !== null || $purchase->lease_expires_at?->isFuture()
+            || $purchase->quantity !== $quantity
+            || ($purchase->supplier_order_id !== null && $purchase->supplier_order_id !== $orderId)
+            || ($purchase->observed_quantity !== null && $purchase->observed_quantity !== $quantity)
+            || ($purchase->actual_cost_micros !== null && $purchase->actual_cost_micros !== $costMicros)
+            || $purchase->evidence()->where('kind', SupplierPurchaseEvidence::KIND_NO_DEBIT)->exists()
+            || SupplierPurchase::query()->where('supplier_id', $purchase->supplier_id)->where('supplier_order_id', $orderId)->whereKeyNot($purchase->id)->exists()) {
+            throw new InvalidOrderTransition('Bukti debit MWAPI tidak cocok dengan purchase yang belum terselesaikan.');
+        }
+
+        $supplier = $suppliers->get($purchase->supplier_id);
+        if (($supplier->balance_micros ?? 0) < PHP_INT_MIN + $costMicros) {
+            throw new InvalidOrderTransition('MWAPI debit exceeds the wallet projection range.');
+        }
+        $overBudget = SupplierMoney::costIdr($costMicros, $purchase->exchange_rate_idr) > $fulfillment->maximum_cost_idr;
+        $purchase->forceFill([
+            'supplier_order_id' => $orderId,
+            'observed_quantity' => $quantity,
+            'actual_cost_micros' => $costMicros,
+            'state' => 'settled',
+            'claim_token' => null,
+            'lease_expires_at' => null,
+            'next_attempt_at' => null,
+            'last_error' => match (true) {
+                $overBudget => 'cost_mismatch',
+                $fulfillment->state !== 'delivered' => 'delivery_unavailable',
+                default => null,
+            },
+        ]);
+        $this->commitDebit($fulfillment, $purchase, $suppliers, $catalog);
+        $purchase->save();
+        $purchase->evidence()->create([
+            'actor_user_id' => $actor->id,
+            'kind' => SupplierPurchaseEvidence::KIND_DEBIT_CONFIRMED,
+            'evidence_source' => $source,
+            'provider_reference' => $providerReference,
+            'note' => $note,
+            'observed_at' => now(),
+        ]);
+        $this->audit->log('supplier_purchase.debit_confirmed', $purchase, null, [
+            'supplier_order_id' => $orderId,
+            'quantity' => $quantity,
+            'cost_micros' => $costMicros,
+            'currency' => $supplier->currency,
+            'evidence_source' => $source,
+            'evidence_reference' => $providerReference,
+        ], $actor, $evidence['ip']);
+        $this->availability->refreshProducts($order->orderItems()->pluck('product_id')->all());
+
+        return $purchase;
     }
 
     private function recoverOrderWithEvidence(int $id, string $orderId, ?array $debitEvidence = null): void
@@ -1417,6 +1535,10 @@ final class SupplierFulfillmentService
             $f = $fulfillments->get($id);
             $this->assertActive($order);
             $purchase = SupplierPurchase::findOrFail($f->current_purchase_id);
+            $supplier = $suppliers->get($purchase->supplier_id);
+            if ($supplier->provider === SupplierProvider::MwApi->value) {
+                throw new InvalidOrderTransition('MWAPI Reseller does not provide exact-order recovery.');
+            }
             if (($debitEvidence['purchase_id'] ?? null) !== null && $purchase->id !== $debitEvidence['purchase_id']) {
                 throw new InvalidOrderTransition('Purchase berubah sejak form dibuka. Muat ulang bukti.');
             }
@@ -1435,7 +1557,7 @@ final class SupplierFulfillmentService
             $token = (string) Str::uuid();
             $purchase->update(['claim_token' => $token, 'lease_expires_at' => now()->addMinutes(2)]);
 
-            return [$purchase, $suppliers->get($purchase->supplier_id), $token];
+            return [$purchase, $supplier, $token];
         }, 5);
         [$purchase, $supplier, $token] = $request;
         try {

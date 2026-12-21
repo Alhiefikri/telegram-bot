@@ -5,24 +5,36 @@ namespace App\Services\Telegram;
 use App\Enums\BalancePaymentPreference;
 use App\Enums\TelegramNavigationScreen;
 use App\Models\Customer;
+use Carbon\CarbonImmutable;
 
 final class TelegramCustomerApiIntents
 {
-    public function __construct(private TelegramLocale $locale, private TelegramUiIcons $icons) {}
+    public function __construct(
+        private TelegramLocale $locale,
+        private TelegramUiIcons $icons,
+        private TelegramHtmlCaption $html,
+    ) {}
 
     public function management(Customer $customer, array $summary, ?string $notice = null): TelegramNavigationSurface
     {
-        $text = $this->text($customer, 'menu.api')."\n\n".$this->text($customer, 'account.api.backend');
+        $title = trim($this->icons->renderTextIcon('menu.api').' '.$this->text($customer, 'menu.api'));
+        $text = '<b>'.$title."</b>\n\n".$this->text($customer, 'account.api.backend')
+            ."\n\n".$this->html->blockquote($this->text($customer, 'account.api.keep_key_private'));
         if ($notice !== null) {
             $text .= "\n\n".$this->text($customer, $notice);
         }
         $rows = [];
         if ($summary['active']) {
-            $text .= "\n\n".$this->text($customer, 'account.api.metadata', [
-                'mask' => $summary['masked_identifier'], 'created' => $summary['created_at'],
-                'last' => $summary['last_used_at'] ?? $this->text($customer, 'account.api.no_usage'),
+            $text .= "\n\n".$this->html->blockquote($this->text($customer, 'account.api.metadata', [
+                'mask' => $summary['masked_identifier'],
+                'created' => $summary['created_at'] === null
+                    ? '—'
+                    : $this->locale->formatDate($customer, CarbonImmutable::parse($summary['created_at'])),
+                'last' => $summary['last_used_at'] === null
+                    ? $this->text($customer, 'account.api.no_usage')
+                    : $this->locale->formatDate($customer, CarbonImmutable::parse($summary['last_used_at'])),
                 'count' => $summary['account_request_count'],
-            ])."\n".$this->text($customer, 'account.api.usage_note');
+            ]))."\n<i>".$this->text($customer, 'account.api.usage_note').'</i>';
             $rows[] = [$this->button($customer, 'account.api.regenerate', 'api:rotate')];
             $rows[] = [$this->button($customer, 'account.api.disable', 'api:disable')];
         } else {

@@ -58,9 +58,8 @@ final class AdminSupplierController extends Controller
     public function store(SupplierAdminRequest $request, SupplierManager $manager)
     {
         app(SupplierOperationConfirmation::class)->requireRecent($request);
-        $manager->save(null, $request->validated(), $request->attributes->get('adminUser'), $request->ip());
 
-        return $this->saved('Supplier dibuat. Sinkronkan sebelum mengaktifkan pemetaan.');
+        return $this->mutate(fn () => $manager->save(null, $request->validated(), $request->attributes->get('adminUser'), $request->ip()), 'Supplier dibuat. Sinkronkan sebelum mengaktifkan pemetaan.');
     }
 
     public function update(SupplierAdminRequest $request, Supplier $supplier, SupplierManager $manager)
@@ -263,7 +262,8 @@ final class AdminSupplierController extends Controller
         $fulfillments = SupplierFulfillment::query()->with([
             'currentPurchase.supplier', 'currentPurchase.latestHistoryReconciliation',
             'reservedSupplier', 'manualHandoffs:id,supplier_fulfillment_id,quantity',
-            'order:id,customer_id,invoice_number,order_status,payment_status,currency,telegram_receipt_sent_at,expires_at,created_at',
+            'order' => fn ($query) => $query->select(['id', 'customer_id', 'invoice_number', 'order_status', 'payment_status', 'currency', 'telegram_receipt_sent_at', 'expires_at', 'created_at'])
+                ->withExists(['manualFulfillmentReviews as supplier_refund_uncertain' => fn ($reviews) => $reviews->where('state', ManualFulfillmentReview::STATE_REFUND_UNCERTAIN)]),
             'order.customer:id,telegram_id',
             'orderItem:id,product_name,unit_price',
         ])
@@ -334,6 +334,7 @@ final class AdminSupplierController extends Controller
                     $request->string('proof_note')->toString(),
                     $request->ip(),
                     $request->integer('purchase_id'),
+                    providerReference: $request->filled('proof_reference') ? $request->string('proof_reference')->toString() : null,
                 ),
                 'history' => $history->reconcile(
                     (int) $fulfillment->id,
@@ -373,6 +374,10 @@ final class AdminSupplierController extends Controller
             $mutation();
         } catch (ValidationException $exception) {
             $conflict = array_key_exists('version', $exception->errors()) || array_key_exists('connection', $exception->errors());
+
+            if (array_key_exists('api_key', $exception->errors())) {
+                return response()->json(['message' => $exception->validator->errors()->first('api_key'), 'errors' => $exception->errors()], 422);
+            }
 
             return response()->json(['message' => $conflict ? 'Konfigurasi berubah atau komitmen supplier masih aktif. Muat ulang.' : 'Pemetaan atau kebijakan tidak valid.', 'errors' => $exception->errors()], $conflict ? 409 : 422);
         }

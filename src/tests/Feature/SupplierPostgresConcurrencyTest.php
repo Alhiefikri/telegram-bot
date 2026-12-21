@@ -45,6 +45,7 @@ use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramOutboundEffectLedgerProtocol;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Artisan;
@@ -645,6 +646,52 @@ final class SupplierPostgresConcurrencyTest extends TestCase
         $this->assertSame(1, SupplierPurchaseEvidence::query()->where('supplier_purchase_id', $purchase->id)->where('kind', 'no_debit')->count());
         $this->assertSame(1, AuditLog::query()->where('action', 'supplier_purchase.no_debit_confirmed')->count());
         $this->assertSame(1, SupplierPurchase::query()->count());
+    }
+
+    public function test_duplicate_mwapi_key_race_creates_only_one_wallet_connection(): void
+    {
+        $create = function (): string {
+            try {
+                Supplier::forceCreate([
+                    'name' => 'MWAPI concurrent fixture', 'provider' => 'mwapi', 'api_key' => 'rsk_concurrent_fixture_not_live',
+                    'currency' => 'USDT', 'currency_confirmed' => true, 'exchange_rate_idr' => 16_000, 'is_active' => true,
+                ]);
+
+                return 'created';
+            } catch (UniqueConstraintViolationException) {
+                return 'duplicate';
+            }
+        };
+
+        $this->assertEqualsCanonicalizing(['created', 'duplicate'], $this->race([$create, $create]));
+        $this->assertSame(1, Supplier::query()->where('provider', 'mwapi')->count());
+    }
+
+    public function test_concurrent_mwapi_debit_confirmations_settle_one_wallet_hold(): void
+    {
+        [, $supplier, $sku, $cart] = $this->fixture();
+        $supplier->update(['provider' => 'mwapi']);
+        $order = $this->checkout($cart);
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        $fulfillment = SupplierFulfillment::query()->where('order_id', $order->id)->sole();
+        $purchase = SupplierPurchase::create([
+            'supplier_fulfillment_id' => $fulfillment->id, 'supplier_id' => $supplier->id, 'supplier_catalog_item_id' => $sku->id,
+            'reference' => (string) Str::uuid(), 'quantity' => 1, 'expected_cost_micros' => 1_000_000,
+            'exchange_rate_idr' => 1000, 'state' => 'ambiguous', 'dispatched_at' => now()->subMinute(),
+        ]);
+        $fulfillment->update(['state' => 'review', 'current_purchase_id' => $purchase->id]);
+        $actor = User::factory()->create(['role' => UserRole::Owner]);
+        $confirm = fn (): string => app(SupplierFulfillmentService::class)->confirmDebit(
+            $fulfillment->id, $actor, '5012', 1, 1_000_000, 'Supplier support confirmed the debit.',
+            expectedPurchaseId: $purchase->id, providerReference: 'MW-CASE-5012',
+        )->state;
+
+        $this->assertSame(['settled', 'settled'], $this->race([$confirm, $confirm]));
+        $this->assertSame(9_000_000, $supplier->fresh()->balance_micros);
+        $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);
+        $this->assertSame(0, $sku->fresh()->reserved_quantity);
+        $this->assertSame(1, $purchase->evidence()->count());
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
     }
 
     #[Group('postgres-release')]

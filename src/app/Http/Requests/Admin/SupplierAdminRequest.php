@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Admin;
 
 use App\Enums\SupplierProvider;
+use App\Enums\UserRole;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -34,7 +35,16 @@ final class SupplierAdminRequest extends FormRequest
 
     public function authorize(): bool
     {
-        return $this->attributes->get('adminUser')?->role?->canManageStoreOperations() === true;
+        $role = $this->attributes->get('adminUser')?->role;
+
+        return $role?->canManageStoreOperations() === true
+            && ($role === UserRole::Owner || ! $this->isMwApiDebitConfirmation());
+    }
+
+    private function isMwApiDebitConfirmation(): bool
+    {
+        return $this->route()->getActionMethod() === 'operate' && $this->input('action') === 'debit_confirmed'
+            && $this->route('fulfillment')?->currentPurchase?->supplier?->provider === SupplierProvider::MwApi->value;
     }
 
     public function rules(): array
@@ -103,9 +113,9 @@ final class SupplierAdminRequest extends FormRequest
                 'supplier_order_id' => ['required_if:action,recover,debit_confirmed,history_confirm', 'nullable', 'string', 'max:128', 'regex:/\A[A-Za-z0-9_.:\-]+\z/'],
                 'credentials' => ['required_if:action,manual', 'nullable', 'string', 'max:64000'],
                 'proof_source' => ['required_if:action,no_debit', 'nullable', Rule::in(['provider_case', 'provider_statement', 'provider_history'])],
-                'proof_reference' => [Rule::requiredIf(fn () => $this->input('action') === 'no_debit' && in_array($this->input('proof_source'), ['provider_case', 'provider_statement'], true)), 'nullable', 'string', 'max:255'],
+                'proof_reference' => [Rule::requiredIf(fn () => $this->isMwApiDebitConfirmation() || ($this->input('action') === 'no_debit' && in_array($this->input('proof_source'), ['provider_case', 'provider_statement'], true))), 'nullable', 'string', 'max:255'],
                 'proof_note' => ['required_if:action,no_debit,debit_confirmed,history_confirm', 'nullable', 'string', 'max:4000'],
-                'history_reconciliation_id' => [Rule::requiredIf(fn () => $this->input('action') === 'history_confirm' || ($this->input('action') === 'no_debit' && $this->input('proof_source') === 'provider_history')), 'nullable', 'integer', 'exists:supplier_order_history_reconciliations,id'],
+                'history_reconciliation_id' => [Rule::prohibitedIf(fn () => $this->isMwApiDebitConfirmation()), Rule::requiredIf(fn () => $this->input('action') === 'history_confirm' || ($this->input('action') === 'no_debit' && $this->input('proof_source') === 'provider_history')), 'nullable', 'integer', 'exists:supplier_order_history_reconciliations,id'],
                 'history_timezone' => [Rule::requiredIf(fn () => $this->input('action') === 'history' && $this->route('fulfillment')?->currentPurchase?->supplier?->provider === 'toolorax'), 'nullable', 'timezone'],
                 'debit_quantity' => ['required_if:action,debit_confirmed', 'nullable', 'integer', 'min:1', 'max:10000'],
                 'debit_cost_micros' => ['required_if:action,debit_confirmed', 'nullable', 'integer', 'min:1', 'max:9000000000000000000'],

@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Http;
 use Mockery;
 use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\TelegramBotTestSupport;
 
 final class TelegramCustomerApiManagementTest extends TelegramBotTestSupport
@@ -208,14 +209,50 @@ final class TelegramCustomerApiManagementTest extends TelegramBotTestSupport
         app(CustomEmojiCapability::class)->markAvailable();
         $this->start();
         $custom = collect($this->homeButtons())->firstWhere('callback_data', 'api:menu');
+        $this->assertSame('RESELLER API', $custom['text']);
         $this->assertSame('5368324170671202286', $custom['icon_custom_emoji_id']);
         $this->assertSame('primary', $custom['style']);
+        $this->press('api:menu');
+        $surface = $this->lastEdit();
+        $this->assertStringContainsString('<b><tg-emoji emoji-id="5368324170671202286">🔌</tg-emoji> RESELLER API</b>', $surface['text'] ?? $surface['caption']);
         app(CustomEmojiCapability::class)->markUnavailable('Synthetic unsupported custom emoji');
         $this->postTelegramWebhook($this->messageUpdate(++$this->update, '/start', [], 88770))->assertOk();
         $fallback = collect($this->homeButtons())->firstWhere('callback_data', 'api:menu');
         $this->assertSame($custom['callback_data'], $fallback['callback_data']);
         $this->assertArrayNotHasKey('icon_custom_emoji_id', $fallback);
-        $this->assertStringContainsString('🔌', $fallback['text']);
+        $this->assertSame('🔌 RESELLER API', $fallback['text']);
+    }
+
+    #[TestWith(['en', 'Oct', 'API requests recorded', 'Default balance for API orders', 'IDR first, then USD'])]
+    #[TestWith(['id', 'Okt', 'Permintaan API tercatat', 'Saldo utama untuk pesanan API', 'IDR dahulu, lalu USD'])]
+    #[TestWith(['ms', 'Okt', 'Permintaan API direkodkan', 'Baki utama untuk pesanan API', 'IDR dahulu, kemudian USD'])]
+    public function test_reseller_api_uses_readable_localized_key_usage_and_payment_details(
+        string $locale,
+        string $month,
+        string $countLabel,
+        string $paymentHeading,
+        string $preference,
+    ): void {
+        config(['app.timezone' => 'Asia/Jakarta']);
+        $customer = $this->start($locale);
+        $button = collect($this->homeButtons())->firstWhere('callback_data', 'api:menu');
+        $this->assertStringContainsString('RESELLER API', $button['text']);
+        $this->press('api:menu');
+        $this->press('api:generate');
+        DB::table('customer_api_usage')->insert([
+            'customer_id' => $customer->id,
+            'request_count' => 35,
+            'last_used_at' => '2026-10-18 15:58:00',
+        ]);
+        $this->press('api:menu');
+
+        $surface = $this->lastEdit();
+        $content = $surface['text'] ?? $surface['caption'];
+        $this->assertSame('HTML', $surface['parse_mode']);
+        $this->assertStringContainsString('<blockquote>', $content);
+        $this->assertStringContainsString("18 {$month} 2026 22:58 WIB\n{$countLabel}: 35</blockquote>", $content);
+        $this->assertStringContainsString("<b>{$paymentHeading}</b>\n{$preference}", $content);
+        $this->assertStringNotContainsString($this->secret(), $content);
     }
 
     public function test_off_hides_the_fresh_home_and_stale_callbacks_render_only_localized_maintenance(): void
@@ -286,9 +323,9 @@ final class TelegramCustomerApiManagementTest extends TelegramBotTestSupport
         $this->assertSame(BalancePaymentPreference::IdrFirst, $customer->fresh()->balance_payment_preference);
     }
 
-    private function start(): Customer
+    private function start(string $locale = 'en'): Customer
     {
-        $customer = Customer::factory()->create(['telegram_id' => 88770, 'locale' => 'en']);
+        $customer = Customer::factory()->create(['telegram_id' => 88770, 'locale' => $locale]);
         $this->postTelegramWebhook($this->messageUpdate(++$this->update, '/start', [], 88770))->assertOk();
 
         return $customer;

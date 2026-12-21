@@ -37,6 +37,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class BscPaymentVerificationTest extends TestCase
@@ -228,6 +229,47 @@ class BscPaymentVerificationTest extends TestCase
         $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
         $this->assertSame('transfer_matches_another_invoice', $payment->bscDetail()->firstOrFail()->evidence_payload['reason']);
         $this->assertDatabaseMissing('bsc_payment_transfer_evidence', ['tx_hash' => $hash]);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_exact_hash_only_excludes_an_invoice_whose_other_transaction_was_claimed_before_the_transfer(bool $claimedBeforeTransfer): void
+    {
+        Queue::fake();
+        $this->freezeSecond();
+        $earlier = $this->payment();
+        $earlierHash = '0x'.str_repeat('a', 64);
+        $this->configureReceipt($earlier, $earlierHash);
+        $verifier = app(BscPaymentVerification::class);
+        $submission = $verifier->submitTransactionHash($earlier->order_id, $earlierHash);
+        $this->assertTrue($submission->accepted());
+        $this->assertSame(BscVerificationOutcome::Confirmed, $verifier->verify($earlier->id, submissionVersion: $submission->version)->outcome);
+
+        if ($claimedBeforeTransfer) {
+            $this->travel(2)->minutes();
+        }
+        $payment = $this->payment('0x3333333333333333333333333333333333333333');
+        $payment->bscDetail()->update(['receiver_address' => $earlier->bscDetail->receiver_address]);
+        $hash = '0x'.str_repeat('b', 64);
+        $this->configureReceipt($payment, $hash, blockNumber: 101, latestBlock: 103, blockTimestamp: now()->subSeconds(10));
+
+        $submission = $verifier->submitTransactionHash($payment->order_id, $hash);
+        $this->assertTrue($submission->accepted());
+        (new VerifyBscPayment($payment->id, $submission->version))->handle($verifier);
+
+        $this->assertDatabaseHas('external_money_receipt_parent_claims', ['tx_hash' => $earlierHash, 'target_id' => $earlier->id]);
+        if (! $claimedBeforeTransfer) {
+            $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
+            $this->assertDatabaseHas('manual_fulfillment_reviews', ['payment_id' => $payment->id, 'reason' => 'bsc_ambiguous']);
+            $this->assertDatabaseMissing('external_money_receipt_parent_claims', ['tx_hash' => $hash]);
+
+            return;
+        }
+
+        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
+        $this->assertSame($hash, $payment->fresh()->provider_reference);
+        $this->assertDatabaseHas('external_money_receipt_parent_claims', ['tx_hash' => $hash, 'target_id' => $payment->id]);
+        $this->assertDatabaseMissing('manual_fulfillment_reviews', ['payment_id' => $payment->id, 'reason' => 'bsc_ambiguous']);
     }
 
     public function test_owner_cannot_resolve_a_bsc_review_without_verified_evidence(): void

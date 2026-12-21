@@ -8,6 +8,12 @@ use App\Models\SupplierCatalogItem;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Handler\CurlFactory;
+use GuzzleHttp\Handler\CurlFactoryInterface;
+use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\Handler\EasyHandle;
+use GuzzleHttp\Psr7\Utils as Psr7Utils;
+use GuzzleHttp\Utils as GuzzleUtils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
@@ -17,11 +23,20 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
+use JsonException;
+use Psr\Http\Message\RequestInterface;
+use stdClass;
 use Throwable;
 
 final class SupplierClient
 {
     private const MAX_BYTES = 2_097_152;
+
+    private const MWAPI_MAX_CREDENTIAL_BYTES = 8 * 1024;
+
+    private const MWAPI_MAX_JSON_TOKENS = 50_000;
+
+    private const MWAPI_PREFLIGHT_NS = 8_000_000_000;
 
     private const MAX_PRODUCTS = 500;
 
@@ -39,6 +54,9 @@ final class SupplierClient
         $deadline = min($deadline ?? PHP_INT_MAX, hrtime(true) + 40_000_000_000);
         if ($provider === SupplierProvider::Akunding) {
             return $this->akundingSnapshot($supplier, $deadline);
+        }
+        if ($provider === SupplierProvider::MwApi) {
+            return $this->mwApiSnapshot($supplier, $deadline);
         }
         $account = $this->read($supplier, in_array($provider, [SupplierProvider::ProdSeller, SupplierProvider::Canboso, SupplierProvider::Nastele, SupplierProvider::MiraiApi], true) ? '/balance' : '/me', $deadline);
         $catalog = $this->read($supplier, $provider === SupplierProvider::MiraiApi ? '/packages' : '/products', $deadline);
@@ -115,7 +133,7 @@ final class SupplierClient
         return new SupplierCatalogSnapshot($balance, $supplier->currency, $products, productDetailReads: $detailCount);
     }
 
-    public function purchase(Supplier $supplier, SupplierCatalogItem $item, int $quantity, string $reference): SupplierOrderResult
+    public function purchase(Supplier $supplier, SupplierCatalogItem $item, int $quantity, string $reference, ?int $expectedCostMicros = null): SupplierOrderResult
     {
         try {
             $provider = $this->ready($supplier);
@@ -135,6 +153,13 @@ final class SupplierClient
             }
             if ($provider === SupplierProvider::Akunding) {
                 $this->integer(ctype_digit($id) && strlen($id) <= 10 ? (int) $id : null, 1, 2_147_483_647);
+            }
+            if ($provider === SupplierProvider::MwApi) {
+                if ((int) $id < 1 || (string) (int) $id !== $id) {
+                    throw new SupplierUnavailable('unsupported_product');
+                }
+
+                return $this->mwApiPurchase($supplier, (int) $id, $quantity, $expectedCostMicros);
             }
             $body = match ($provider) {
                 SupplierProvider::Akunding => ['product_id' => (int) $id, 'quantity' => $quantity],
@@ -240,6 +265,9 @@ final class SupplierClient
     public function order(Supplier $supplier, string $orderId, ?string $productId = null, ?string $reference = null): SupplierOrderResult
     {
         $provider = $this->ready($supplier, allowInactive: true);
+        if ($provider === SupplierProvider::MwApi) {
+            throw new SupplierUnavailable('order_lookup_unsupported');
+        }
         $orderId = $this->identifier($orderId);
         if ($provider === SupplierProvider::Akunding) {
             $orderId = (string) $this->integer(ctype_digit($orderId) && strlen($orderId) <= 10 ? (int) $orderId : null, 1, 2_147_483_647);
@@ -556,12 +584,24 @@ final class SupplierClient
     {
         $provider = $this->ready($supplier, $allowInactive);
         // Synchronous bulk purchases need longer than reads, with room for exact-order hydration in the 120s worker.
-        $requestTimeout = $method === 'POST' && $provider === SupplierProvider::Akunding ? 60 : ($method === 'POST' ? 90 : 12);
+        $requestTimeout = $method === 'POST' ? match ($provider) {
+            SupplierProvider::Akunding => 60,
+            SupplierProvider::MwApi => 30,
+            default => 90,
+        } : 12;
         $options = $method === 'POST' ? ['json' => $body] : [];
         if ($provider === SupplierProvider::Canboso && $method === 'GET') {
             parse_str(parse_url($path, PHP_URL_QUERY) ?? '', $query);
             $path = explode('?', $path, 2)[0];
             $options = ['query' => ['key' => $supplier->api_key] + $query];
+        }
+        if ($provider === SupplierProvider::MwApi && $method === 'POST') {
+            // A reused connection or HTTP/2 stream can trigger a libcurl retry.
+            $options['version'] = '1.1';
+            $options['expect'] = false;
+            if (defined('CURLOPT_FRESH_CONNECT')) {
+                $options['curl'] = [CURLOPT_FRESH_CONNECT => true];
+            }
         }
         while (true) {
             $this->budget($supplier, $provider, $method === 'GET');
@@ -699,7 +739,7 @@ final class SupplierClient
             default => ['X-API-Key' => $supplier->api_key],
         };
 
-        return $request->acceptJson()->asJson()->timeout($timeout)->connectTimeout(min(4, $timeout))
+        $request = $request->acceptJson()->asJson()->timeout($timeout)->connectTimeout(min(4, $timeout))
             ->withHeaders($authentication + $headers)
             ->withOptions([
                 'allow_redirects' => false,
@@ -715,6 +755,47 @@ final class SupplierClient
                     }
                 },
             ]);
+
+        if ($supplier->provider === SupplierProvider::MwApi->value) {
+            $request->setHandler($this->mwApiHandler());
+        }
+
+        return $request;
+    }
+
+    private function mwApiHandler(): \Closure
+    {
+        return static function (RequestInterface $request, array $options) {
+            // Laravel's fake handler runs before this PSR-7 sink is installed.
+            $options['sink'] = new SupplierResponseSink(self::MAX_BYTES);
+            $options['decode_content'] = true;
+            $handler = $request->getMethod() === 'POST' && function_exists('curl_exec')
+                ? new CurlHandler(['handle_factory' => new class(new CurlFactory(0)) implements CurlFactoryInterface
+                {
+                    private bool $used = false;
+
+                    public function __construct(private readonly CurlFactory $factory) {}
+
+                    public function create(RequestInterface $request, array $options): EasyHandle
+                    {
+                        // Guzzle can retry a failed rewind before returning control to us.
+                        if ($this->used) {
+                            throw new SupplierUnavailable('transport');
+                        }
+                        $this->used = true;
+
+                        return $this->factory->create($request, $options);
+                    }
+
+                    public function release(EasyHandle $easy): void
+                    {
+                        $this->factory->release($easy);
+                    }
+                }])
+                : GuzzleUtils::chooseHandler();
+
+            return $handler($request, $options);
+        };
     }
 
     private function retryAfterSeconds(SupplierProvider $provider, Response $response): int
@@ -765,8 +846,8 @@ final class SupplierClient
             SupplierProvider::Arrs, SupplierProvider::Warzone, SupplierProvider::NyStore => [3, 1, 2],
             SupplierProvider::AiVault => [60, 60, 45],
             SupplierProvider::CSxStore => [60, 60, 45],
-            // ShopBot publishes no rate-limit contract; stay deliberately small.
-            SupplierProvider::ToolOrax => [30, 60, 20],
+            // These providers publish no request limit; keep read headroom for purchases.
+            SupplierProvider::ToolOrax, SupplierProvider::MwApi => [30, 60, 20],
             SupplierProvider::Canboso => [30, 60, 20],
             SupplierProvider::Nastele, SupplierProvider::MiraiApi => [60, 60, 45],
         };
@@ -837,6 +918,234 @@ final class SupplierClient
         $inspect($payload);
 
         return $payload;
+    }
+
+    /** @return array{int, list<mixed>} */
+    private function mwApiInfo(Supplier $supplier, int $deadline, bool $preflight = false): array
+    {
+        $headers = $preflight ? ['Cache-Control' => 'no-cache, no-store'] : [];
+        $response = $this->send($supplier, 'GET', '/info', headers: $headers, deadline: $deadline, retrySnapshot: ! $preflight);
+        try {
+            if (! $response->successful()) {
+                throw new SupplierUnavailable($this->httpCode($response->status()),
+                    $response->status() === 429 ? $this->retryAfterSeconds(SupplierProvider::MwApi, $response) : 0);
+            }
+            $payload = $this->mwApiPayload($this->mwApiBody($response));
+        } finally {
+            $response->close();
+        }
+        if (($payload->currency ?? null) !== 'USDT') {
+            throw new SupplierUnavailable('currency_mismatch');
+        }
+        $balance = $this->integer($payload->balance_micro ?? null, 0, PHP_INT_MAX);
+        $rows = $payload->products ?? null;
+        if (! is_array($rows) || count($rows) > self::MAX_PRODUCTS) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+
+        return [$balance, $rows];
+    }
+
+    private function mwApiBody(Response $response): string
+    {
+        $stream = $response->toPsrResponse()->getBody();
+        if ($stream->getSize() > self::MAX_BYTES) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+        try {
+            if ($stream->isSeekable()) {
+                $stream->rewind();
+            }
+            $body = Psr7Utils::copyToString($stream, self::MAX_BYTES + 1);
+        } catch (Throwable) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+        if (strlen($body) > self::MAX_BYTES) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+
+        return $body;
+    }
+
+    private function mwApiPayload(string $body): stdClass
+    {
+        // Bound PHP's decoded allocation before handing the body to json_decode.
+        $length = strlen($body);
+        $tokens = 0;
+        for ($offset = 0; $offset < $length;) {
+            $offset += strcspn($body, '",[{', $offset);
+            if ($offset >= $length) {
+                break;
+            }
+            if ($body[$offset++] !== '"') {
+                if (++$tokens > self::MWAPI_MAX_JSON_TOKENS) {
+                    throw new SupplierUnavailable('invalid_payload');
+                }
+
+                continue;
+            }
+            while ($offset < $length) {
+                $offset += strcspn($body, '"\\', $offset);
+                if ($offset >= $length || $body[$offset++] === '"') {
+                    break;
+                }
+                $offset++;
+            }
+        }
+        try {
+            $payload = json_decode($body, false, 32, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+        if (! $payload instanceof stdClass) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+
+        return $payload;
+    }
+
+    private function mwApiSnapshot(Supplier $supplier, int $deadline): SupplierCatalogSnapshot
+    {
+        [$balance, $rows] = $this->mwApiInfo($supplier, $deadline);
+        $key = $supplier->api_key;
+        $products = [];
+        $seen = [];
+        foreach ($rows as $row) {
+            if (! $row instanceof stdClass || ! is_int($row->product_id ?? null) || $row->product_id < 1) {
+                continue;
+            }
+            $id = $row->product_id;
+            if (isset($seen[$id])) {
+                throw new SupplierUnavailable('invalid_payload');
+            }
+            $seen[$id] = true;
+            if (($row->currency ?? null) !== 'USDT') {
+                continue;
+            }
+            try {
+                $name = $this->text($row->name ?? null, 255 * 4);
+                if (mb_strlen($name, 'UTF-8') > 255 || str_contains($name, $key)) {
+                    continue;
+                }
+                $stock = $this->integer($row->available ?? null, 0, 1_000_000_000);
+                $unit = $this->integer($row->unit_price ?? null, 0, PHP_INT_MAX);
+            } catch (SupplierUnavailable) {
+                continue;
+            }
+
+            $products[] = new SupplierProductData((string) $id, $name, null, $unit, $stock, $stock > 0, false);
+        }
+
+        return new SupplierCatalogSnapshot($balance, 'USDT', $products);
+    }
+
+    private function mwApiPreflight(Supplier $supplier, int $productId, int $quantity, ?int $expectedCostMicros): void
+    {
+        if ($expectedCostMicros === null || $expectedCostMicros < 0) {
+            throw new SupplierUnavailable('expected_cost_missing');
+        }
+        [$balance, $rows] = $this->mwApiInfo($supplier, hrtime(true) + self::MWAPI_PREFLIGHT_NS, preflight: true);
+        $product = null;
+        foreach ($rows as $row) {
+            if ($row instanceof stdClass && ($row->product_id ?? null) === $productId) {
+                if ($product !== null) {
+                    throw new SupplierUnavailable('invalid_payload');
+                }
+                $product = $row;
+            }
+        }
+        if ($product === null) {
+            throw new SupplierUnavailable('product_unavailable');
+        }
+        if (($product->currency ?? null) !== 'USDT') {
+            throw new SupplierUnavailable('currency_mismatch');
+        }
+        $unit = $this->integer($product->unit_price ?? null, 0, PHP_INT_MAX);
+        if ($unit > intdiv($expectedCostMicros, $quantity)) {
+            throw new SupplierUnavailable('price_increased');
+        }
+        if ($this->integer($product->available ?? null, 0, 1_000_000_000) < $quantity) {
+            throw new SupplierUnavailable('insufficient_stock');
+        }
+        if ($balance < $unit * $quantity) {
+            throw new SupplierUnavailable('insufficient_balance');
+        }
+    }
+
+    private function mwApiPurchase(Supplier $supplier, int $productId, int $quantity, ?int $expectedCostMicros): SupplierOrderResult
+    {
+        try {
+            $this->mwApiPreflight($supplier, $productId, $quantity, $expectedCostMicros);
+        } catch (SupplierUnavailable $exception) {
+            return new SupplierOrderResult('rejected', errorCode: 'preflight_'.$exception->errorCode);
+        }
+
+        // /buy does not accept a max price; its price may change after /info.
+        $response = $this->send($supplier, 'POST', '/buy', ['items' => [['product_id' => $productId, 'quantity' => $quantity]]]);
+        try {
+            $body = $this->mwApiBody($response);
+            if (! $response->successful()) {
+                $status = $response->status();
+
+                return new SupplierOrderResult($this->mwApiNoPurchase($status, $body) ? 'rejected' : 'ambiguous', errorCode: $this->httpCode($status));
+            }
+
+            return $this->mwApiResult($this->mwApiPayload($body), $productId, $quantity, $supplier->api_key);
+        } catch (SupplierUnavailable) {
+            return new SupplierOrderResult('ambiguous', errorCode: 'invalid_payload');
+        } finally {
+            $response->close();
+        }
+    }
+
+    private function mwApiResult(stdClass $payload, int $productId, int $quantity, string $key): SupplierOrderResult
+    {
+        $orders = $payload->orders ?? null;
+        if (! is_array($orders) || count($orders) !== 1 || ! $orders[0] instanceof stdClass) {
+            throw new SupplierUnavailable('invalid_payload');
+        }
+        $order = $orders[0];
+        if (($order->product_id ?? null) !== $productId) {
+            return new SupplierOrderResult('ambiguous', errorCode: 'payload_mismatch');
+        }
+        $id = (string) $this->integer($order->order_id ?? null, 1, PHP_INT_MAX);
+        if (($order->quantity ?? null) !== $quantity || ($order->currency ?? null) !== 'USDT') {
+            return new SupplierOrderResult('ambiguous', $id, errorCode: 'delivery_unavailable', identityTrusted: true);
+        }
+
+        $items = $order->items ?? null;
+        $deliveries = [];
+        $oversized = false;
+        if (is_array($items) && count($items) <= $quantity) {
+            foreach ($items as $item) {
+                try {
+                    $item = $this->text($item, self::MAX_BYTES);
+                    if (str_contains($item, $key)) {
+                        continue;
+                    }
+                    $deliveries[] = $item;
+                    $oversized = $oversized || strlen($item) > self::MWAPI_MAX_CREDENTIAL_BYTES;
+                } catch (SupplierUnavailable) {
+                    continue;
+                }
+            }
+        }
+        try {
+            $cost = $this->integer($order->total_price ?? null, 0, PHP_INT_MAX);
+            $unit = $this->integer($order->unit_price ?? null, 0, PHP_INT_MAX);
+            if (SupplierMoney::checkedMultiply($unit, $quantity) !== $cost) {
+                throw new SupplierUnavailable('payload_mismatch');
+            }
+        } catch (SupplierUnavailable|\InvalidArgumentException) {
+            // Keep correlated goods for review: the supplier sends them only once.
+            return new SupplierOrderResult('ambiguous', $id, $quantity, deliveries: $deliveries, errorCode: 'delivery_unavailable', identityTrusted: true);
+        }
+        $complete = ! $oversized && count($deliveries) === $quantity && count(array_unique($deliveries, SORT_STRING)) === $quantity;
+
+        return new SupplierOrderResult(
+            $complete ? 'delivered' : 'ambiguous', $id, $quantity, $cost, $deliveries,
+            $complete ? null : 'delivery_unavailable', identityTrusted: true, deliveryTrusted: $complete,
+        );
     }
 
     private function akundingSnapshot(Supplier $supplier, int $deadline): SupplierCatalogSnapshot
@@ -1519,6 +1828,30 @@ final class SupplierClient
             $complete && $metadataMatches ? null : ($success ? 'incomplete_delivery' : null),
             identityTrusted: true, deliveryTrusted: $success,
         );
+    }
+
+    private function mwApiNoPurchase(int $status, string $body): bool
+    {
+        if (in_array($status, [400, 401, 415], true)) {
+            return true;
+        }
+        if ($status === 422 && str_starts_with($body, 'Failed to deserialize the JSON body into the target type')) {
+            return true;
+        }
+        $expected = match ($status) {
+            402 => 'insufficient_balance',
+            409 => 'insufficient_stock',
+            422 => 'unsupported_currency',
+            default => null,
+        };
+        if ($expected === null) {
+            return false;
+        }
+        try {
+            return ($this->mwApiPayload($body)->error ?? null) === $expected;
+        } catch (SupplierUnavailable) {
+            return false;
+        }
     }
 
     private function noPurchase(SupplierProvider $provider, Response $response, ?string $key = null): bool

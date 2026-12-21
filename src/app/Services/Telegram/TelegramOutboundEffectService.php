@@ -2603,6 +2603,7 @@ class TelegramOutboundEffectService
         $first = null;
         for ($sequence = 1; $sequence <= $unitCount; $sequence++) {
             $unit = $textFallback ? $plan->textUnit($sequence) : $plan->photoUnit($sequence);
+            $document = $plan->usesDocument() && $sequence > 1;
             $metadata = [
                 ...$planMetadata,
                 'contains_credentials' => $unit->containsCredentials(),
@@ -2611,8 +2612,8 @@ class TelegramOutboundEffectService
                 'receipt_chunk_index' => $sequence - 1,
             ];
             $metadata['receipt_actions_version'] = self::RECEIPT_ACTIONS_OPT_IN_VERSION;
-            if ((! $textFallback && $sequence === 1) || ($plan->usesDocument() && $sequence === 2)) {
-                $metadata['attachment_type'] = $sequence === 2 ? 'document' : 'photo';
+            if ((! $textFallback && $sequence === 1) || $document) {
+                $metadata['attachment_type'] = $document ? 'document' : 'photo';
                 $metadata['attachment_present'] = true;
             }
             if ($explicit) {
@@ -2634,7 +2635,7 @@ class TelegramOutboundEffectService
                     'target_type' => 'customer',
                     'telegram_chat_id' => (string) $customer->telegram_id,
                     'queue' => self::RECEIPT_QUEUE,
-                    'telegram_method' => $plan->usesDocument() && $sequence === 2
+                    'telegram_method' => $document
                         ? 'sendDocument'
                         : ($textFallback ? 'sendMessage' : ($sequence === 1 ? 'sendPhoto' : 'sendMessage')),
                     'locale' => $customer->locale,

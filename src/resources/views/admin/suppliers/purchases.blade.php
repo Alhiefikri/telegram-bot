@@ -104,27 +104,56 @@
                     @endif
                 </div>
             @endif
+                <?php
+                    $purchase = $fulfillment->currentPurchase;
+                    $isMwApi = ($purchase?->supplier ?? $fulfillment->reservedSupplier)?->provider === \App\Enums\SupplierProvider::MwApi->value;
+                    $canNoDebit = $purchase && in_array($purchase->state, ['ambiguous', 'review'], true) && $purchase->supplier_order_id === null;
+                    $canResolveMwApi = $isMwApi && $purchase && in_array($purchase->state, ['ambiguous', 'review'], true)
+                        && $purchase->committed_at === null && ! $purchase->lease_expires_at?->isFuture();
+                    $canConfirmMwApiDebit = $canResolveMwApi && $purchase->dispatched_at !== null
+                        && ($purchase->observed_quantity === null || $purchase->observed_quantity === $purchase->quantity)
+                        && in_array($fulfillment->state, ['review', 'delivered'], true)
+                        && $fulfillment->order->payment_status === \App\Enums\PaymentStatus::Paid
+                        && in_array($fulfillment->order->order_status, [\App\Enums\OrderStatus::Processing, \App\Enums\OrderStatus::Completed], true)
+                        && ! $fulfillment->order->supplier_refund_uncertain
+                        && request()->attributes->get('adminUser')?->role === \App\Enums\UserRole::Owner;
+                    $canNoDebit = $canNoDebit && (! $isMwApi || $canResolveMwApi);
+                ?>
+                @if($isMwApi)
+                    <p class="mt-3 text-sm text-admin-muted">MWAPI tidak menyediakan pencarian order melalui API.</p>
+                @endif
+                @if(! $isMwApi || $canConfirmMwApiDebit || $canNoDebit)
                 <div class="mt-3 border-t border-admin-line pt-3">
                     <form method="POST" action="{{ route('admin.suppliers.operate', $fulfillment) }}" class="grid gap-3">
                         @csrf
                         <input type="hidden" name="purchase_id" value="{{ $fulfillment->current_purchase_id }}">
                         <input type="hidden" name="purchase_version" value="{{ $fulfillment->currentPurchase?->updated_at?->format('Y-m-d H:i:s') }}">
+                        @if($canConfirmMwApiDebit)
+                            <p class="text-sm text-admin-muted">Catat debit hanya jika dukungan MWAPI telah mengonfirmasi transaksi untuk invoice ini. Masukkan nomor order, jumlah, dan total dari konfirmasi tersebut. Tindakan ini tidak mengirim akun atau membeli ulang.</p>
+                        @endif
                         <x-admin-dashboard.field-label>
                             Tindakan
                             <x-admin-dashboard.select class="mt-1" name="action">
-                                <option value="recover">Pulihkan dengan ID supplier order yang terverifikasi (GET)</option>
+                                @if(! $isMwApi)
+                                    <option value="recover">Pulihkan dengan ID supplier order yang terverifikasi (GET)</option>
+                                @endif
                                 @if($fulfillment->currentPurchase && in_array($fulfillment->currentPurchase->state, ['ambiguous', 'review'], true) && $fulfillment->currentPurchase->supplier_order_id === null && in_array($fulfillment->currentPurchase->supplier?->provider, ['toolorax', 'csxstore'], true))
                                     <option value="history">Baca riwayat order {{ $fulfillment->currentPurchase->supplier->provider === 'csxstore' ? 'CSxStore (halaman pertama)' : 'ToolOraX' }} (GET, maks. 100)</option>
                                 @endif
-                                @if($fulfillment->currentPurchase && in_array($fulfillment->currentPurchase->state, ['ambiguous', 'review'], true) && $fulfillment->currentPurchase->supplier_order_id === null)
+                                @if($canConfirmMwApiDebit)
+                                    <option value="debit_confirmed">Catat debit dari konfirmasi dukungan MWAPI</option>
+                                @elseif(! $isMwApi && $canNoDebit)
                                     <option value="debit_confirmed">Konfirmasi debit dengan order ID, jumlah dan biaya</option>
+                                @endif
+                                @if($canNoDebit)
                                     <option value="no_debit">Konfirmasi no-debit dengan bukti provider</option>
                                 @endif
                             </x-admin-dashboard.select>
                         </x-admin-dashboard.field-label>
+                        @if(! $isMwApi || $canConfirmMwApiDebit)
                         <x-admin-dashboard.field-label>
                             ID supplier order terverifikasi
-                            <x-admin-dashboard.input name="supplier_order_id" maxlength="128" autocomplete="off" class="mt-1" />
+                            <x-admin-dashboard.input name="supplier_order_id" :value="$isMwApi ? $purchase->supplier_order_id : null" maxlength="128" autocomplete="off" class="mt-1" />
                         </x-admin-dashboard.field-label>
                         <x-admin-dashboard.field-label>
                             Jumlah pada bukti debit
@@ -134,6 +163,8 @@
                             Biaya aktual pada bukti debit (micros mata uang supplier)
                             <x-admin-dashboard.input type="number" name="debit_cost_micros" min="1" step="1" class="mt-1" />
                         </x-admin-dashboard.field-label>
+                        @endif
+                        @if(! $isMwApi || $canNoDebit)
                         <x-admin-dashboard.field-label>
                             Sumber bukti no-debit
                             <x-admin-dashboard.select class="mt-1" name="proof_source">
@@ -144,10 +175,12 @@
                                 @endif
                             </x-admin-dashboard.select>
                         </x-admin-dashboard.field-label>
+                        @endif
                         <x-admin-dashboard.field-label>
-                            Referensi bukti provider
-                            <x-admin-dashboard.input name="proof_reference" maxlength="255" autocomplete="off" placeholder="ID case / dokumen provider" class="mt-1" />
+                            {{ $isMwApi ? 'Referensi kasus dukungan MWAPI (bukan ID order)' : 'Referensi bukti provider' }}
+                            <x-admin-dashboard.input name="proof_reference" maxlength="255" autocomplete="off" class="mt-1" />
                         </x-admin-dashboard.field-label>
+                        @if(! $isMwApi)
                         <x-admin-dashboard.field-label>
                             ID hasil history no-order (khusus bukti provider_history)
                             <x-admin-dashboard.input type="number" name="history_reconciliation_id" min="1" value="{{ $fulfillment->currentPurchase?->latestHistoryReconciliation?->outcome === \App\Models\SupplierOrderHistoryReconciliation::OUTCOME_NO_ORDER ? $fulfillment->currentPurchase->latestHistoryReconciliation->id : '' }}" class="mt-1" />
@@ -159,6 +192,7 @@
                                 <small class="mt-1 block text-xs font-normal leading-5 text-admin-muted">Masukkan timezone timestamp ShopBot yang sudah dikonfirmasi dari provider. Timestamp tanpa offset yang timezone-nya tidak diketahui tidak membuktikan coverage.</small>
                             </x-admin-dashboard.field-label>
                         @endif
+                        @endif
                         <x-admin-dashboard.field-label>
                             Catatan verifikasi / bukti
                             <x-admin-dashboard.textarea name="proof_note" maxlength="4000" rows="4" class="mt-1" />
@@ -166,6 +200,7 @@
                         <x-admin-dashboard.button type="submit" variant="primary" size="sm">Jalankan tindakan fulfillment</x-admin-dashboard.button>
                     </form>
                 </div>
+                @endif
             </details>
         </x-admin-dashboard.card>
     @empty

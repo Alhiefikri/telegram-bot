@@ -2,6 +2,9 @@
 
 namespace App\Services\Bsc;
 
+use App\Enums\ExternalMoneyReceiptStatus;
+use App\Enums\ExternalMoneyReceiptTargetType;
+use App\Enums\PaymentStatus;
 use Brick\Math\BigInteger;
 use Brick\Math\RoundingMode;
 use Illuminate\Support\Carbon;
@@ -30,6 +33,7 @@ final class BscInvoiceAttribution
         Carbon $blockTimestamp,
         ?string $paymentId = null,
         ?string $topUpIntentId = null,
+        ?string $checkoutTxHash = null,
     ): bool {
         $actual = BigInteger::of($amountUnits);
         $exactTarget = $actual->isEqualTo($expectedAmountUnits);
@@ -51,6 +55,20 @@ final class BscInvoiceAttribution
             ->where('details.token_decimals', $decimals)
             ->whereBetween('details.expected_token_units', [(string) $lower, (string) $upper])
             ->when($paymentId !== null, fn ($q) => $q->where('payments.id', '<>', $paymentId))
+            // Only an earlier, separately claimed payment can clear a conflict for an exact checkout TXID.
+            ->when($checkoutTxHash !== null && $exactTarget, fn ($q) => $q->whereNotExists(
+                fn ($claim) => $claim->selectRaw('1')
+                    ->from('external_money_receipt_parent_claims as claims')
+                    ->where('payments.status', PaymentStatus::Paid->value)
+                    ->where('payments.paid_at', '<', $at)
+                    ->where('claims.target_type', ExternalMoneyReceiptTargetType::OrderPayment->value)
+                    ->whereRaw('claims.target_id = CAST(payments.id AS TEXT)')
+                    ->whereColumn('claims.chain_id', 'details.chain_id')
+                    ->whereRaw('claims.tx_hash = LOWER(payments.provider_reference)')
+                    ->where('claims.tx_hash', '<>', $checkoutTxHash)
+                    ->where('claims.status', ExternalMoneyReceiptStatus::Claimed->value)
+                    ->where('claims.created_at', '<', $at),
+            ))
             ->exists()) {
             return true;
         }

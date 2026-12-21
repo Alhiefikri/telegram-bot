@@ -60,7 +60,7 @@ final class TelegramReceiptPlanTest extends TestCase
             productCount: 1,
             accountCount: 1,
             documentDelivery: true,
-            document: new TelegramDocumentPayload($documentSecret, 'receipt.txt'),
+            documents: [new TelegramDocumentPayload($documentSecret, 'receipt.txt')],
         );
 
         $this->assertArrayNotHasKey('text', $plan->__debugInfo());

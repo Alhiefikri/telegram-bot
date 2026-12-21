@@ -2,16 +2,40 @@
 
 namespace App\Models;
 
+use App\Enums\SupplierProvider;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use SensitiveParameter;
 
 #[Fillable(['name', 'provider', 'api_key', 'currency', 'currency_confirmed', 'exchange_rate_idr', 'is_active', 'low_balance_threshold_micros'])]
-#[Hidden(['api_key', 'sync_token', 'webhook_secret', 'external_account_id', 'account_metadata'])]
+#[Hidden(['api_key', 'sync_token', 'webhook_secret', 'external_account_id', 'account_metadata', 'mwapi_credential_fingerprint'])]
 class Supplier extends Model
 {
     public const OBSERVATION_FRESHNESS_SECONDS = 300;
+
+    protected static function booted(): void
+    {
+        static::saving(function (self $supplier): void {
+            if (! $supplier->isDirty(['provider', 'api_key'])) {
+                return;
+            }
+
+            if ($supplier->provider === SupplierProvider::MwApi->value) {
+                $supplier->mwapi_credential_fingerprint = self::mwApiCredentialFingerprint($supplier->api_key);
+            } elseif ($supplier->getRawOriginal('provider') === SupplierProvider::MwApi->value) {
+                $supplier->mwapi_credential_fingerprint = null;
+            }
+        });
+    }
+
+    public static function mwApiCredentialFingerprint(#[SensitiveParameter] string $key): string
+    {
+        // MWAPI exposes no account ID, so different keys for the same wallet cannot be matched.
+        // Its random keys allow a stable fingerprint that survives APP_KEY rotation.
+        return hash('sha256', "supplier:mwapi\0".$key);
+    }
 
     protected function casts(): array
     {

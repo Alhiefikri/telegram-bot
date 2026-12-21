@@ -15,6 +15,7 @@ enum SupplierProvider: string
     case Canboso = 'canboso';
     case Nastele = 'nastele';
     case MiraiApi = 'miraiapi';
+    case MwApi = 'mwapi';
 
     public function baseUrl(): string
     {
@@ -30,6 +31,7 @@ enum SupplierProvider: string
             self::Canboso => 'https://canboso.com/api/v2/telegram-buyer',
             self::Nastele => 'https://nastele.online/api/partner',
             self::MiraiApi => 'https://api.miraiapi.com/api/reseller/v1',
+            self::MwApi => 'https://telebot.mwapi.dev/api/reseller',
         };
     }
 
@@ -47,6 +49,7 @@ enum SupplierProvider: string
             self::Canboso => 'Canboso',
             self::Nastele => 'Nastele',
             self::MiraiApi => 'MiraiAPI',
+            self::MwApi => 'MWAPI Reseller',
         };
     }
 
@@ -57,13 +60,17 @@ enum SupplierProvider: string
 
     public function maxOrderQuantity(): int
     {
-        return $this === self::Akunding ? 1000 : 10_000;
+        return match ($this) {
+            self::Akunding => 1_000,
+            self::MwApi => 50,
+            default => 10_000,
+        };
     }
 
     public function defaultCurrency(): string
     {
         return match ($this) {
-            self::ProdSeller, self::Akunding => 'USDT',
+            self::ProdSeller, self::Akunding, self::MwApi => 'USDT',
             self::Nastele, self::MiraiApi => 'VND',
             default => 'USD',
         };

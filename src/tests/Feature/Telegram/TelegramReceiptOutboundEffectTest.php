@@ -1204,6 +1204,36 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
         $this->assertTrue($effects->every(fn ($effect): bool => $effect->state === TelegramOutboundEffectState::Sent));
     }
 
+    public function test_receipt_sends_oversized_credentials_as_ordered_document_parts(): void
+    {
+        Queue::fake();
+        $order = $this->multiChunkPaidOrder(18_000);
+        $first = app(TelegramOutboundEffectService::class)->recordReceipt($order);
+        $effects = TelegramOutboundEffect::query()->where('effect_group_key', $first->effect_group_key)->orderBy('sequence')->get();
+        $this->assertSame(['sendPhoto', 'sendDocument', 'sendDocument'], $effects->pluck('telegram_method')->all());
+        $this->fakeTelegramHttp([
+            'https://api.telegram.org/*/sendDocument' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['message_id' => 820002]])
+                ->push(['ok' => true, 'result' => ['message_id' => 820003]]),
+        ]);
+        $pipeline = app(ReceiptDeliveryPipeline::class);
+        foreach ($effects as $effect) {
+            $pipeline->deliver($effect, dispatchNext: false);
+        }
+        $parts = app(TelegramPaidOrderTxtExporter::class)->exportParts($order, $order->customer);
+        $documents = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendDocument'))->values();
+        $this->assertCount(2, $documents);
+        $contents = '';
+        foreach ($parts as $index => $part) {
+            $this->assertTrue($documents[$index][0]->hasFile('document', $part->documentContents(), $part->filename()));
+            $contents .= $part->documentContents();
+        }
+        for ($index = 0; $index < 60; $index++) {
+            $this->assertSame(1, substr_count($contents, 'buyer'.$index.'@example.test'));
+        }
+        $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
+    }
+
     public function test_document_continuation_rechecks_credentials_after_the_summary_attempt(): void
     {
         Queue::fake();
@@ -1917,7 +1947,7 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
         return $order->fresh();
     }
 
-    private function multiChunkPaidOrder(): Order
+    private function multiChunkPaidOrder(int $credentialBytes = 70): Order
     {
         $customer = Customer::factory()->create(['telegram_id' => 98765, 'locale' => 'id']);
         $product = Product::factory()->create(['name' => 'Credential Bundle']);
@@ -1939,7 +1969,7 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
             ProductStockItem::create([
                 'product_id' => $product->id,
                 'order_item_id' => $item->id,
-                'secret' => 'buyer'.$index.'@example.test|Password-'.$index.'-'.str_repeat('x', 70).'|MFA-'.$index,
+                'secret' => 'buyer'.$index.'@example.test|Password-'.$index.'-'.str_repeat('x', $credentialBytes).'|MFA-'.$index,
             ]);
         }
 

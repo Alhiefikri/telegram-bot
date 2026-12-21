@@ -145,8 +145,8 @@ class TelegramReceiptNotifier
                     throw new \InvalidArgumentException('Telegram receipt document requires a private Customer chat.');
                 }
                 // Validate the complete export before materializing a durable plan.
-                $document = app(TelegramPaidOrderTxtExporter::class)->export($order, $customer);
-                if ($document === null) {
+                $documents = app(TelegramPaidOrderTxtExporter::class)->exportParts($order, $customer);
+                if ($documents === []) {
                     throw new \InvalidArgumentException('Telegram receipt document is unavailable.');
                 }
                 $payment = $this->canonicalPaidPayment($order);
@@ -166,16 +166,17 @@ class TelegramReceiptNotifier
                     $this->locale->translate($customer, 'receipt.txt.automatic')."\n\n".$this->locale->translate($customer, 'receipt.save_details'),
                     containsCredentials: true,
                 );
+                $units = [$summary, ...array_fill(0, count($documents), $caption)];
 
                 return new TelegramReceiptPlan(
-                    photoUnits: [$summary, $caption],
-                    textUnits: [$summary, $caption],
+                    photoUnits: $units,
+                    textUnits: $units,
                     productCount: $this->credentialRenderer->receiptProductCount($delivery),
                     accountCount: $delivery->accountCount(),
                     guides: $delivery->usageGuides(),
                     documentDelivery: true,
                     copyableCredentials: $copyableCredentials,
-                    document: $document,
+                    documents: $documents,
                 );
             }
             if ($delivery->isEmpty()) {
@@ -469,8 +470,8 @@ class TelegramReceiptNotifier
             $this->assertReceiptPlanMatchesEffect($plan, $effect, textFallback: false);
             $unit = $plan->photoUnit((int) $effect->sequence);
 
-            if ($plan->usesDocument() && (int) $effect->sequence === 2) {
-                return $this->sendReceiptDocument($plan->documentPayload(), $customer, $unit);
+            if ($plan->usesDocument() && (int) $effect->sequence > 1) {
+                return $this->sendReceiptDocument($plan->documentPayload((int) $effect->sequence), $customer, $unit);
             }
 
             if ((int) $effect->sequence === 1) {
@@ -502,8 +503,8 @@ class TelegramReceiptNotifier
             $plan = $this->receiptPlanForEffect($order, $effect);
             $this->assertReceiptPlanMatchesEffect($plan, $effect, textFallback: true);
             $unit = $plan->textUnit((int) $effect->sequence);
-            if ($plan->usesDocument() && (int) $effect->sequence === 2) {
-                return $this->sendReceiptDocument($plan->documentPayload(), $customer, $unit);
+            if ($plan->usesDocument() && (int) $effect->sequence > 1) {
+                return $this->sendReceiptDocument($plan->documentPayload((int) $effect->sequence), $customer, $unit);
             }
 
             return $this->bot->sendMessage(

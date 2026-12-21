@@ -14,6 +14,7 @@ use App\Models\SupplierPurchase;
 use App\Models\User;
 use App\Services\AuditLogger;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
@@ -84,7 +85,17 @@ final class SupplierManager
                 $connection->last_error = null;
             }
             $connection->version = $created ? 1 : (int) $connection->version + 1;
-            $connection->save();
+            try {
+                $connection->save();
+            } catch (UniqueConstraintViolationException $exception) {
+                $constraint = (string) ($exception->errorInfo[2] ?? '');
+                if (str_contains($constraint, 'supplier_mwapi_credential_unique')
+                    || $constraint === 'UNIQUE constraint failed: suppliers.mwapi_credential_fingerprint') {
+                    throw ValidationException::withMessages(['api_key' => 'API key MWAPI sudah digunakan oleh koneksi lain, termasuk koneksi nonaktif.']);
+                }
+
+                throw $exception;
+            }
             if (! $rateOnly) {
                 foreach ($products as $product) {
                     $product->supplier_available_until = null;

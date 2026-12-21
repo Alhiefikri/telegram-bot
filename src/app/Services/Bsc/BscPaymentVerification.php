@@ -1850,6 +1850,9 @@ final class BscPaymentVerification
             (int) $detail->token_decimals,
             $evidence->blockTimestamp,
             paymentId: (string) $payment->id,
+            checkoutTxHash: $detail->verification_mode === PaymentBscDetail::VERIFICATION_MODE_TRANSACTION_HASH
+                ? $evidence->txHash
+                : null,
         );
     }
 

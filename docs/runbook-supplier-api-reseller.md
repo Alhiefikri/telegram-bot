@@ -132,6 +132,35 @@ Automatic base retail uses the quantity-one supplier cost, matching saved-policy
 refresh; supplier quantity discounts affect total purchase cost and profit, not
 that base. Product retail tiers apply afterward.
 
+### MWAPI Reseller
+
+Pilih **MWAPI Reseller** di **Admin → Supplier Reseller**, simpan API key yang
+diterbitkan supplier, lalu pilih **Sinkron katalog dan saldo**. Koneksi memakai
+kurs global **USD / USDT**. Sinkron membaca satu `GET /api/reseller/info` dan
+hanya memasukkan SKU USDT, dengan harga reseller `unit_price` setelah diskon.
+Saldo berasal dari wallet bot supplier yang terikat ke API key. Satu API key
+MWAPI hanya boleh disimpan di satu koneksi, termasuk koneksi nonaktif. Rotasi
+key lewat koneksi yang sama. MWAPI tidak mengirim ID wallet, jadi jangan
+memetakan dua key berbeda yang terhubung ke wallet yang sama.
+
+Sebelum `POST /api/reseller/buy`, bot mengecek ulang harga, ketersediaan SKU, dan
+saldo melalui `/info`. Bot tidak membeli jika harga naik di atas hold yang
+disetujui. Ini bukan kunci harga: MWAPI tidak menerima batas biaya pada `/buy`,
+sehingga perubahan harga setelah pengecekan tetap bisa terjadi. Jika biaya aktual
+melampaui batas order, debit dicatat dan akun ditahan untuk review.
+
+MWAPI hanya mengirim barang sekali, dalam respons pembelian. Tidak ada API untuk
+mengambil ulang order atau barang. Respons yang sudah ditangkap disimpan terenkripsi
+sebelum finalisasi; worker dapat melanjutkannya tanpa mengirim buy lagi. Jika
+respons hilang, timeout, atau hasil pembelian tidak jelas, jangan beli ulang.
+Periksa riwayat di bot supplier dan hubungi dukungan MWAPI. Owner dapat mencatat
+debit yang sudah dikonfirmasi di **Pemeriksaan lanjutan supplier** dengan
+referensi kasus dukungan, nomor order, jumlah, dan total biaya. Saldo berubah
+saja bukan bukti debit. Pencatatan debit tidak mengirim barang. Gunakan alur
+review manual untuk mengirim barang yang berhasil dipulihkan.
+
+Referensi: [MWAPI Reseller API](https://telebot.mwapi.dev/reseller/docs/).
+
 ### Menghapus koneksi duplikat atau tidak terpakai
 
 Di **Admin → Supplier Reseller**, tekan **Hapus supplier** pada kartu koneksi yang

@@ -118,6 +118,9 @@ test("supplier creation confirms password without losing the unsaved API key", a
   await form.getByLabel("Pilih supplier").selectOption("akunding");
   await expect(form.locator('[name="name"]')).toHaveValue("Akunding");
   await expect(form).toContainText("Mata uang otomatis: USDT");
+  await form.getByLabel("Pilih supplier").selectOption("mwapi");
+  await expect(form.locator('[name="name"]')).toHaveValue("MWAPI Reseller");
+  await expect(form).toContainText("Mata uang otomatis: USDT");
   await form.getByLabel("Pilih supplier").selectOption("prodseller");
   await expect(form).toContainText("Kurs global");
   await form
@@ -380,6 +383,61 @@ test("Owner can finish an unlimited invoice with manual accounts after a validat
   await expect(page.locator("body")).not.toContainText(
     "synthetic-customer-account"
   );
+});
+
+test("Owner can reconcile a known MWAPI debit without delivering accounts", async ({
+  page,
+}) => {
+  test.setTimeout(35_000);
+  const fixture = path.join(directory, "fixtures/supplier-connection.php");
+  const { path: purchasePath, purchase } = JSON.parse(
+    run([fixture, "mwapi-debit"])
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(environment.APP_URL + "/admin/login");
+  await page.locator('[name="email"]').fill("supplier-browser@example.test");
+  await page.locator('[name="password"]').fill("synthetic-browser-password");
+  await page.getByRole("button", { name: "Masuk Dashboard" }).click();
+  await page.waitForURL(environment.APP_URL + "/admin");
+  await page.goto(environment.APP_URL + "/admin/confirm-password");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic-browser-password");
+  await page.getByRole("button", { name: "Konfirmasi", exact: true }).click();
+  await page.waitForURL(environment.APP_URL + "/admin");
+  await page.goto(environment.APP_URL + purchasePath);
+  await page
+    .getByText("Pemeriksaan lanjutan supplier", { exact: true })
+    .click();
+  const action = page.locator('select[name="action"]');
+  await expect(action.locator('option[value="recover"]')).toHaveCount(0);
+  await action.selectOption("debit_confirmed");
+  await expect(page.getByLabel("ID supplier order terverifikasi")).toHaveValue(
+    "5012"
+  );
+  await page.getByLabel("Jumlah pada bukti debit").fill("1");
+  await page
+    .getByLabel("Biaya aktual pada bukti debit", { exact: false })
+    .fill("1000000");
+  await page
+    .getByLabel("Referensi kasus dukungan MWAPI", { exact: false })
+    .fill("MW-CASE-543");
+  await page
+    .getByLabel("Catatan verifikasi / bukti")
+    .fill("Dukungan mengonfirmasi debit order 5012 untuk invoice ini.");
+  await page
+    .getByRole("button", { name: "Jalankan tindakan fulfillment" })
+    .click();
+  await expect(
+    page.getByText("Tindakan supplier diproses.", { exact: false })
+  ).toBeVisible();
+  expect(
+    JSON.parse(run([fixture, "mwapi-debit-state", String(purchase)]))
+  ).toEqual({
+    hold: 0,
+    cost: 1_000_000,
+    order: "processing",
+  });
 });
 
 function supplierState(keys) {

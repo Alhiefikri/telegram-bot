@@ -109,7 +109,7 @@ class SupplierClientTest extends TestCase
     public static function providers(): array
     {
         // Provider-specific contracts are covered by their dedicated suites.
-        return array_map(static fn ($provider) => [$provider->value], array_filter(SupplierProvider::cases(), fn ($provider) => ! in_array($provider, [SupplierProvider::Canboso, SupplierProvider::Nastele, SupplierProvider::MiraiApi, SupplierProvider::Akunding], true)));
+        return array_map(static fn ($provider) => [$provider->value], array_filter(SupplierProvider::cases(), fn ($provider) => ! in_array($provider, [SupplierProvider::Canboso, SupplierProvider::Nastele, SupplierProvider::MiraiApi, SupplierProvider::Akunding, SupplierProvider::MwApi], true)));
     }
 
     #[DataProvider('providers')]

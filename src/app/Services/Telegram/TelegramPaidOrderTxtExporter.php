@@ -40,48 +40,70 @@ final class TelegramPaidOrderTxtExporter
     public function export(Order $order, Customer $customer): ?TelegramDocumentPayload
     {
         try {
-            $order->loadMissing([
-                'customer',
-                'payments',
-                'orderItems.stockItems',
-                'orderItems.product',
-            ]);
+            $contents = $this->renderForCustomer($order, $customer);
 
-            // This is the sole credential authorization/projection call. Do not
-            // accept credential data supplied by a callback or queue payload.
-            $delivery = $this->credentialPresentation->forCustomer($customer, $order);
-            $allocatedCredentialCount = $this->allocatedCredentialCount($order);
-
-            if ($delivery->accountCount() === 0) {
-                if ($allocatedCredentialCount === 0) {
-                    return null;
-                }
-
-                throw new InvalidArgumentException('TXT credential projection is unavailable.');
-            }
-
-            if ($delivery->accountCount() !== $allocatedCredentialCount) {
-                throw new InvalidArgumentException('TXT credential projection is incomplete.');
-            }
-
-            $contents = $this->contents($order, $delivery);
-            if ($contents === ''
-                || ! mb_check_encoding($contents, 'UTF-8')
-                || str_starts_with($contents, "\xEF\xBB\xBF")
-                || str_contains($contents, "\r")
-                || strlen($contents) > self::MAX_OUTPUT_BYTES) {
-                throw new InvalidArgumentException('TXT credential export is outside the configured bounds.');
-            }
-
-            return new TelegramDocumentPayload(
-                documentContents: $contents,
-                filename: $this->filename($order),
-            );
+            return $contents === null ? null : new TelegramDocumentPayload($contents, $this->filename($order));
         } catch (Throwable) {
             // Never let malformed persisted credential data or a renderer
             // detail become an exception/log value containing a secret.
             throw new InvalidArgumentException('TXT credential export is unavailable.');
         }
+    }
+
+    /** @return list<TelegramDocumentPayload> */
+    public function exportParts(Order $order, Customer $customer): array
+    {
+        try {
+            $contents = $this->renderForCustomer($order, $customer);
+            if ($contents === null) {
+                return [];
+            }
+            $filename = $this->filename($order);
+            $length = strlen($contents);
+            if ($length <= self::MAX_OUTPUT_BYTES) {
+                return [new TelegramDocumentPayload($contents, $filename)];
+            }
+
+            $parts = [];
+            $stem = substr($filename, 0, -4);
+            for ($offset = 0; $offset < $length;) {
+                $part = mb_strcut($contents, $offset, self::MAX_OUTPUT_BYTES, 'UTF-8');
+                if ($offset + strlen($part) < $length) {
+                    $boundary = strrpos($part, "\n\nAccount #") ?: strrpos($part, "\n");
+                    if ($boundary !== false && $boundary >= intdiv(self::MAX_OUTPUT_BYTES, 2)) {
+                        $part = substr($part, 0, $boundary);
+                    }
+                }
+                $parts[] = new TelegramDocumentPayload($part, $stem.'-part-'.(count($parts) + 1).'.txt');
+                $offset += strlen($part);
+            }
+
+            return $parts;
+        } catch (Throwable) {
+            throw new InvalidArgumentException('TXT credential export is unavailable.');
+        }
+    }
+
+    private function renderForCustomer(Order $order, Customer $customer): ?string
+    {
+        $order->loadMissing([
+            'customer',
+            'payments',
+            'orderItems.stockItems',
+            'orderItems.product',
+        ]);
+
+        // Only the owned order may supply credentials, never a callback or queue payload.
+        $delivery = $this->credentialPresentation->forCustomer($customer, $order);
+        $allocatedCredentialCount = $this->allocatedCredentialCount($order);
+        if ($delivery->accountCount() === 0 && $allocatedCredentialCount === 0) {
+            return null;
+        }
+        if ($delivery->accountCount() !== $allocatedCredentialCount) {
+            throw new InvalidArgumentException('TXT credential projection is incomplete.');
+        }
+
+        return $this->contents($order, $delivery);
     }
 
     private function contents(Order $order, CredentialDelivery $delivery): string
