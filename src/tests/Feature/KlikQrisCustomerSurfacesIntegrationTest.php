@@ -121,6 +121,7 @@ class KlikQrisCustomerSurfacesIntegrationTest extends TelegramBotTestSupport
         $native->shouldReceive('lifecycle')
             ->times(count($outcomes))
             ->andReturnUsing(fn (Payment $payment): KlikQrisNativeQrisLifecycleResult => $resultsByPayment[$payment->getKey()]);
+        $native->shouldReceive('ownerAlert')->times(count($outcomes))->andReturnNull();
         app()->instance(KlikQrisNativeQrisService::class, $native);
 
         $this->fakeTelegramHttp([
@@ -155,7 +156,9 @@ class KlikQrisCustomerSurfacesIntegrationTest extends TelegramBotTestSupport
             $this->assertStringNotContainsString('provider_create_state', $body);
             $this->assertStringNotContainsString('outcome_unknown', $body);
             $this->assertStringNotContainsString('signature', $body);
-            $this->assertStringContainsString('check payment', $body);
+            $this->assertStringNotContainsString('check payment', $body);
+            $buttons = collect($request['reply_markup']['inline_keyboard'] ?? [])->collapse();
+            $this->assertFalse($buttons->contains(fn (array $button): bool => str_starts_with($button['callback_data'], 'order:')));
         }
     }
 }
