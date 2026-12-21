@@ -177,10 +177,10 @@ class ManualFulfillmentResolutionService
                     $policy->assertCanAssign($item, $byProduct[$item->product_id]);
                 }
             }
-            foreach ($candidates as $itemId => $accounts) {
-                foreach ($accounts as $account) {
-                    $account->order_item_id = $itemId;
-                    $account->is_order_only = $orderOnly;
+            foreach ($items as $item) {
+                foreach ($candidates[$item->id] ?? [] as $account) {
+                    $account->order_item_id = $item->id;
+                    $account->is_order_only = $orderOnly || $item->manual_stock;
                     $account->save();
                 }
             }
@@ -403,6 +403,10 @@ class ManualFulfillmentResolutionService
             if (! $completion->newlyApplied) {
                 throw new InvalidOrderTransition('The BSC payment review could not be completed from its current state.');
             }
+            $review->refresh();
+            if ($review->acceptsLocalCredentials()) {
+                return $review;
+            }
         } else {
             if ($payment->status !== PaymentStatus::Paid || $order->payment_status !== PaymentStatus::Paid) {
                 throw new InvalidOrderTransition('Only paid manual fulfillment reviews can be fulfilled.');
@@ -419,16 +423,20 @@ class ManualFulfillmentResolutionService
             }
             $this->inventory->recordLatePaymentSales($order, $items, $products, $movements);
             foreach ($items as $item) {
-                if ($late && $item->manual_unlimited) {
+                if ($item->manual_stock || ($late && $item->manual_unlimited)) {
                     continue;
                 }
                 $product = $products[$item->product_id] ?? throw new InsufficientStock('Ordered product is no longer available.');
                 $this->credentials->allocate($item, $product, $item->quantity);
             }
-            if ($late && $items->contains('manual_unlimited', true) && app(SupplierFulfillmentService::class)->hasMissingLocalCredentials($order)) {
+            $manualStock = $items->contains('manual_stock', true);
+            if ($late && ($manualStock || $items->contains('manual_unlimited', true)) && app(SupplierFulfillmentService::class)->hasMissingLocalCredentials($order)) {
                 $order->update(['order_status' => OrderStatus::Processing]);
-                $review->update(['reason' => $items->where('manual_unlimited', true)->contains(fn (OrderItem $item) => $item->deferred_local_quantity > 0)
-                    ? ManualFulfillmentReview::REASON_MANUAL_UNLIMITED : ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING]);
+                $review->update(['reason' => match (true) {
+                    $items->where('manual_unlimited', true)->contains(fn (OrderItem $item) => $item->deferred_local_quantity > 0) => ManualFulfillmentReview::REASON_MANUAL_UNLIMITED,
+                    $manualStock => ManualFulfillmentReview::REASON_MANUAL_STOCK,
+                    default => ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING,
+                }]);
                 $this->audit->log('manual_fulfillment_review.late_delivery_approved', $review, new: ['reason' => $reason], user: $actor, ip: $ip);
 
                 return $review->fresh();

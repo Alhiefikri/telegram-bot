@@ -167,6 +167,10 @@ final class SupplierAvailability
         $itemMap = $catalogItems->keyBy('id');
         $byProduct = $sources->sortBy([['priority', 'asc'], ['id', 'asc']])->groupBy('product_id');
         foreach ($products as $product) {
+            if ($product->manual_stock) {
+                continue;
+            }
+
             // Retain the last observed combined state through transient read failure/expiry.
             // A later identical snapshot is not a restock. Checkout still uses the strict expiry gate.
             $before = $product->localAvailableStock() + max(0, (int) $product->supplier_available_stock);

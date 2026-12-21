@@ -22,7 +22,7 @@ final class TelegramLocalFulfillmentLink
 
         $reviews = ManualFulfillmentReview::query()->where('order_id', $order->id)->open()->limit(2)->get();
         $review = $reviews->count() === 1 ? $reviews->first() : null;
-        $eligibleReasons = [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING];
+        $eligibleReasons = [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, ManualFulfillmentReview::REASON_MANUAL_STOCK];
         if ($includeManualUnlimited) {
             $eligibleReasons[] = ManualFulfillmentReview::REASON_MANUAL_UNLIMITED;
         }

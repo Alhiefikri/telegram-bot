@@ -315,6 +315,8 @@ abstract class AdminProductFormRequest extends FormRequest
             'delivery_note' => ['nullable', 'string', 'max:2000'],
             'unique_credential_email' => ['sometimes', 'boolean'],
             'manual_unlimited' => ['sometimes', 'boolean'],
+            'manual_stock' => ['sometimes', 'boolean'],
+            'manual_stock_quantity' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'usage_guide_title' => ['nullable', 'string', 'max:160', 'required_with:usage_guide_url'],
             'usage_guide_url' => [
                 'nullable',

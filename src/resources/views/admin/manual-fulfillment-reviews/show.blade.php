@@ -33,6 +33,8 @@
                 <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran sudah diterima. Lengkapi akun lokal dengan email yang belum pernah dialokasikan kepada pelanggan ini untuk Product yang sama. Password berbeda tetap dihitung sebagai email yang sama.</x-admin-dashboard.notice>
             @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_MANUAL_UNLIMITED)
                 <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran dan pengiriman adalah status terpisah. Lengkapi seluruh akun lokal yang kurang; bot mengirim setelah semua unit siap.</x-admin-dashboard.notice>
+            @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_MANUAL_STOCK)
+                <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran sudah diterima. Isi kredensial untuk unit yang masih kurang agar pesanan bisa dikirim.</x-admin-dashboard.notice>
             @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)
                 <x-admin-dashboard.notice tone="warning" class="mt-4">Pembayaran sudah diterima. Cek invoice, pembeli, dan jumlah unit sebelum mengisi akun.</x-admin-dashboard.notice>
             @elseif ($review->reason === \App\Models\ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING)

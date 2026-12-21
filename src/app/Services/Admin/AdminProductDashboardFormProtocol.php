@@ -107,6 +107,9 @@ class AdminProductDashboardFormProtocol
                 'is_active' => $request->input('is_active'),
                 'unique_credential_email' => $request->input('unique_credential_email', 0),
                 'manual_unlimited' => $request->input('manual_unlimited', 0),
+                'manual_stock' => $request->input('manual_stock', 0),
+                'manual_stock_quantity' => $request->input('manual_stock_quantity'),
+                'manual_stock_expected' => $request->input('manual_stock_expected'),
                 'product_id' => $product->id,
             ]);
     }

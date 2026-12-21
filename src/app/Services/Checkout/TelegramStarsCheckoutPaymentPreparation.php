@@ -140,7 +140,7 @@ final readonly class TelegramStarsCheckoutPaymentPreparation implements Checkout
 
         foreach ($pricing->quotes() as $line) {
             $product = $products->get($line->productId);
-            if (! $product->isPublicVisible() || $product->manual_unlimited || ! $product->isCredentialManaged()
+            if (! $product->isPublicVisible() || $product->manual_unlimited || $product->manual_stock || ! $product->isCredentialManaged()
                 || $product->localAvailableStock() < $line->quantity || $product->supplierAvailableStock() > 0
                 || ($previewCustomerId !== null && $product->unique_credential_email
                     && ! $this->credentialEmails->canAllocate($previewCustomerId, $line->productId, $line->quantity))) {

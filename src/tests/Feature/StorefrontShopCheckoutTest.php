@@ -92,6 +92,24 @@ class StorefrontShopCheckoutTest extends TestCase
             ->assertSee('Hubungi WhatsApp Support dengan nomor invoice');
     }
 
+    public function test_guest_finite_manual_stock_shows_paid_but_waiting_for_delivery(): void
+    {
+        Queue::fake();
+        $product = $this->availableProduct(['manual_stock' => true, 'stock' => 3, 'reserved_stock' => 0]);
+        [$response, $order, $payment] = $this->successfulNativeQrisCheckout($product, 2, 'Guest Buyer');
+        $this->assertRedirectsToSignedOrderShow($response->headers->get('Location'), $order);
+        $this->assertSame(1, $product->fresh()->availableStock());
+
+        app(OrderStateMachine::class)->markPaymentPaid($payment);
+
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_STOCK, ManualFulfillmentReview::where('order_id', $order->id)->sole()->reason);
+        $this->get(URL::signedRoute('storefront.shop.orders.show', $order, null, false))
+            ->assertOk()
+            ->assertSee('Menunggu pemrosesan admin')
+            ->assertDontSee('Hubungi WhatsApp Support dengan nomor invoice');
+    }
+
     public function test_shop_named_route_contracts_are_registered(): void
     {
         $this->assertRouteContract('storefront.shop.index', 'GET', 'shop');

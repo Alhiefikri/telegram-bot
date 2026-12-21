@@ -154,7 +154,7 @@ class EloquentInventoryLedger implements InventoryLedger
                 'reserved_stock' => $product->reserved_stock - $localQuantity,
             ])->save();
             $becameUnavailable = ! $product->manual_unlimited && ! $item->manual_unlimited && ($product->stock <= 0
-                || ($product->isCredentialManaged()
+                 || (! $product->manual_stock && $product->isCredentialManaged()
                     && $product->reserved_stock <= 0
                     && $product->availableStockItemCount() <= 0));
             $sale = InventoryMovement::firstOrCreate(
@@ -196,6 +196,7 @@ class EloquentInventoryLedger implements InventoryLedger
                     ->localCatalogStock()->whereNull('retired_at')->count())
                 : $product->localAvailableStock();
             if ((! $product->isPublicVisible() && (! $item->manual_unlimited || $item->localStockQuantity() > 0))
+                || ($item->localStockQuantity() > 0 && (bool) $product->manual_stock !== (bool) $item->manual_stock)
                 || $available < $item->localStockQuantity()) {
                 throw new InsufficientStock('Ordered product no longer has valid available inventory.');
             }
@@ -204,7 +205,7 @@ class EloquentInventoryLedger implements InventoryLedger
             $product->decrement('stock', $item->localStockQuantity());
             $product->refresh();
             $becameUnavailable = ! $product->manual_unlimited && ! $item->manual_unlimited && ($product->stock <= 0
-                || ($product->isCredentialManaged() && $product->availableStockItemCount() <= 0));
+                || (! $product->manual_stock && $product->isCredentialManaged() && $product->availableStockItemCount() <= 0));
             $sale = InventoryMovement::firstOrCreate(
                 ['order_id' => $order->id, 'product_id' => $product->id, 'type' => InventoryMovementType::Sale],
                 [

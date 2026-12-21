@@ -464,6 +464,7 @@ class OrderCheckoutService
                 'supplier_quantity' => $supplierQuantity,
                 'unique_credential_email' => (bool) $product->unique_credential_email,
                 'manual_unlimited' => (bool) $product->manual_unlimited,
+                'manual_stock' => (bool) $product->manual_stock,
                 'quantity_price_tier_minimum' => $quote->appliedTierMinimum,
                 'unit_price' => $quote->effectiveIdrUnitAmount,
                 'usdt_unit_price' => $usdtUnitPrice,
@@ -472,7 +473,7 @@ class OrderCheckoutService
             ]);
             if ($orderItem->manual_unlimited) {
                 $this->credentials->reserveUnlimitedStock($orderItem, $product, $stockFloor);
-            } else {
+            } elseif (! $orderItem->manual_stock) {
                 $this->credentials->allocate($orderItem, $product, $localQuantity, allowDeferred: ! $isStars);
             }
             if ($isStars && $orderItem->stockItems()->whereNull('supplier_purchase_id')->whereNull('retired_at')->count() !== $item->quantity) {

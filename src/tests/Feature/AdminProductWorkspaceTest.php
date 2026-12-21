@@ -109,6 +109,51 @@ final class AdminProductWorkspaceTest extends TestCase
         $this->assertDatabaseHas('audit_logs', ['action' => 'product.updated', 'subject_id' => (string) $product->id]);
     }
 
+    public function test_manual_stock_can_be_created_and_edited_without_credentials(): void
+    {
+        $this->manager();
+        $this->post(route('admin.products.store'), [
+            'name' => 'Manual product',
+            'description' => 'Purchased manually',
+            'price_amount' => 5000,
+            'manual_stock' => 1,
+            'manual_stock_quantity' => 3,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $product = Product::where('name', 'Manual product')->sole();
+        $this->get(route('admin.products.workspace', $product))->assertOk()->assertSee('Input Manual (stok terbatas)');
+        $this->assertTrue($product->manual_stock);
+        $this->assertSame(3, $product->availableStock());
+
+        $this->saveSection($product, 'detail', ['manual_stock_quantity' => 4, 'manual_stock_expected' => 3])
+            ->assertOk()->assertJsonPath('workspace.stock.total_available_stock', 4);
+        $this->saveSection($product, 'detail', ['manual_stock_quantity' => 4, 'manual_stock_expected' => 3])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock_quantity');
+        $this->saveSection($product, 'detail', ['manual_unlimited' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock');
+        $this->assertSame(4, $product->fresh()->stock);
+        $this->assertFalse($product->stockItems()->exists());
+    }
+
+    public function test_manual_stock_cannot_discard_reservations_or_convert_ready_accounts(): void
+    {
+        $this->manager();
+        $manual = Product::factory()->create(['manual_stock' => true, 'stock' => 3, 'reserved_stock' => 2]);
+        $this->saveSection($manual, 'detail', ['manual_stock_quantity' => 1, 'manual_stock_expected' => 3])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock_quantity');
+        $this->saveSection($manual, 'detail', ['manual_stock_quantity' => 4])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock_expected');
+        $this->saveSection($manual, 'detail', ['manual_stock' => false])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock');
+        $this->assertSame(1, $manual->fresh()->availableStock());
+
+        $ready = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0]);
+        ProductStockItem::create(['product_id' => $ready->id, 'secret' => self::SECRET]);
+        $this->saveSection($ready, 'detail', ['manual_stock' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('manual_stock');
+        $this->assertFalse($ready->fresh()->manual_stock);
+        $this->assertSame(1, $ready->fresh()->availableStock());
+    }
+
     public function test_unlimited_mode_notifies_only_when_an_unavailable_product_becomes_available(): void
     {
         $this->manager();

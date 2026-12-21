@@ -449,6 +449,10 @@ class StorefrontShopSignedInvoice
             return 'automatic_available';
         }
 
+        if ($order->order_status === OrderStatus::Processing && $order->orderItems->contains('manual_stock', true)) {
+            return 'manual';
+        }
+
         return $this->expectsAutomaticCredentials($order) ? 'credentials_unavailable' : 'manual';
     }
 

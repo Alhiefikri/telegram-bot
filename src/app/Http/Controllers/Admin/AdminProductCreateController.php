@@ -12,6 +12,7 @@ use App\Services\Admin\AdminProductQuantityPricing;
 use App\Services\Admin\ProductFamilyManagementService;
 use App\Services\Admin\ProductImageOptimizer;
 use App\Services\AuditLogger;
+use App\Services\StockAdjustmentService;
 use App\Services\Telegram\TelegramProductNotificationService;
 use App\Support\AdminTelegramDogfoodTiming;
 use App\Support\DogfoodTiming;
@@ -27,6 +28,14 @@ class AdminProductCreateController extends Controller
         $user = $request->attributes->get('adminUser');
 
         $validated = $request->validated();
+        $manualStock = $request->boolean('manual_stock');
+        $stock = (int) ($validated['manual_stock_quantity'] ?? 0);
+        if ($manualStock && $request->boolean('manual_unlimited')) {
+            return $forms->productCreateBusinessValidationError($request, 'manual_stock', 'Pilih Input Manual atau Stok tak terbatas.');
+        }
+        if ($stock > 0 && ! $manualStock) {
+            return $forms->productCreateBusinessValidationError($request, 'manual_stock_quantity', 'Aktifkan Input Manual untuk mengisi stok berupa jumlah.');
+        }
 
         $imagePath = null;
         $telegramImagePath = null;
@@ -36,7 +45,7 @@ class AdminProductCreateController extends Controller
             $imagePath = $request->hasFile('image') ? $images->store($request->file('image')) : null;
             $telegramImagePath = $request->hasFile('telegram_image') ? $images->storeTelegram($request->file('telegram_image')) : null;
             $telegramChannelImagePath = $request->hasFile('telegram_channel_image') ? $images->storeTelegramChannel($request->file('telegram_channel_image')) : null;
-            $product = DB::transaction(function () use ($validated, $imagePath, $telegramImagePath, $telegramChannelImagePath, $auditLogger, $user, $request, $tierPricing, $families): Product {
+            $product = DB::transaction(function () use ($validated, $imagePath, $telegramImagePath, $telegramChannelImagePath, $auditLogger, $user, $request, $tierPricing, $families, $manualStock, $stock): Product {
                 $categoryId = $validated['category_id'] ?? null;
 
                 if ($categoryId !== null) {
@@ -68,6 +77,7 @@ class AdminProductCreateController extends Controller
                     'is_active' => true,
                     'unique_credential_email' => $request->boolean('unique_credential_email'),
                     'manual_unlimited' => $request->boolean('manual_unlimited'),
+                    'manual_stock' => $manualStock,
                 ]);
                 $product->stock = 0;
                 $product->reserved_stock = 0;
@@ -78,6 +88,7 @@ class AdminProductCreateController extends Controller
                 $newValues = $product->only(['category_id', 'name', 'icon', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank', 'stock', 'reserved_stock']);
                 $newValues['quantity_price_tiers'] = $tierChange['after'];
                 $newValues['telegram_plan_button_label'] = $product->telegram_plan_button_label;
+                $newValues['manual_stock'] = $manualStock;
 
                 $auditLogger->log(
                     'product.created',
@@ -91,6 +102,10 @@ class AdminProductCreateController extends Controller
                 $familyId = $validated['product_family_id'] ?? null;
                 if ($familyId !== null) {
                     $families->updateMembership($product, (int) $familyId, 0, null, $user, $request->ip());
+                }
+
+                if ($stock > 0) {
+                    return app(StockAdjustmentService::class)->adjust($product, $stock, 'Stok awal Input Manual', $user, $request->ip(), notify: false);
                 }
 
                 return $product;

@@ -7,16 +7,21 @@ use App\Enums\PaymentStatus;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Enums\UserRole;
+use App\Exceptions\InsufficientStock;
 use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductStockItem;
+use App\Models\SupplierFulfillment;
 use App\Models\TelegramOutboundEffect;
 use App\Models\User;
+use App\Services\Admin\ManualFulfillmentResolutionService;
 use App\Services\CartService;
 use App\Services\Checkout\CheckoutPaymentIntents;
+use App\Services\Credentials\CredentialDeliveryEligibility;
+use App\Services\CustomerApi\CustomerApiCatalog;
 use App\Services\CustomerApi\CustomerApiCredentials;
 use App\Services\CustomerApi\CustomerApiFailure;
 use App\Services\CustomerApi\CustomerApiOrderCheckout;
@@ -27,6 +32,7 @@ use App\Services\OrderLifecycle;
 use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\ReceiptDeliveryPipeline;
+use App\Services\Telegram\SalesProofEligibility;
 use App\Services\Telegram\TelegramAdminPaidOrderNotifier;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
@@ -55,6 +61,186 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
     public static function channels(): array
     {
         return [['api', 'IDR'], ['bot', 'IDR'], ['api', 'USDT'], ['bot', 'USDT']];
+    }
+
+    public function test_finite_manual_stock_uses_ordinary_reseller_catalog_and_delivery(): void
+    {
+        [$order, $replay, $principal, $product] = $this->purchase('api', manualStock: true);
+        $this->assertSame($order->id, $replay()->id);
+        $this->assertSame(2, $product->fresh()->stock);
+        $this->assertSame(0, $product->fresh()->reserved_stock);
+        $catalog = app(CustomerApiCatalog::class)->detail($principal, $product->id, 3, null)['data'];
+        $this->assertSame(['available' => 2, 'is_available' => true, 'quantity_available' => false], $catalog['stock']);
+        $this->assertArrayNotHasKey('manual_support', $catalog);
+        $orders = app(CustomerApiOrders::class);
+        $this->assertArrayNotHasKey('manual_support', $orders->detail($principal, $order->id)['data']);
+        $this->assertSame('not_ready', $orders->delivery($principal, $order->id)['data']['state']);
+        $this->assertFalse(SupplierFulfillment::where('order_id', $order->id)->exists());
+        $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_STOCK, $review->reason);
+
+        $item = $order->orderItems()->sole();
+        app(ManualFulfillmentResolutionService::class)->provideLocalCredentials(
+            $review, User::factory()->create(['role' => UserRole::Owner]), [$item->id => ['manual-account-fixture']],
+        );
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertTrue($item->stockItems()->sole()->is_order_only);
+        $this->assertCount(1, $orders->delivery($principal, $order->id)['data']['units']);
+        $this->assertSame(2, $product->fresh()->availableStock());
+    }
+
+    public function test_refunding_paid_manual_stock_credits_balance_once_without_reopening_delivery(): void
+    {
+        [$order, , $principal, $product] = $this->purchase('api', manualStock: true);
+        $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $service = app(ManualFulfillmentResolutionService::class);
+
+        $service->resolve($review, $owner, 'refund', 'Supplier no longer has this item');
+        $service->resolve($review, $owner, 'refund', 'Retry');
+
+        $this->assertSame(ManualFulfillmentReview::STATE_REFUNDED, $review->fresh()->state);
+        $this->assertSame(PaymentStatus::Refunded, $order->fresh()->payment_status);
+        $this->assertSame(20_000, app(StoreBalanceLedger::class)->snapshot($order->customer)->balance());
+        $this->assertSame(2, $product->fresh()->availableStock());
+        $this->assertFalse($order->orderItems()->sole()->stockItems()->exists());
+        $this->assertSame([], app(CustomerApiOrders::class)->delivery($principal, $order->id)['data']['units']);
+    }
+
+    public function test_finite_manual_stock_reserves_releases_and_rechecks_late_payments(): void
+    {
+        $product = Product::factory()->create(['stock' => 3, 'reserved_stock' => 0, 'manual_stock' => true,
+            'supplier_available_stock' => 10, 'supplier_available_until' => now()->addHour()]);
+        $customer = Customer::factory()->create();
+        $carts = app(CartService::class);
+        $cart = $carts->activeCartFor($customer);
+        $carts->addItem($cart, $product, 3);
+        $order = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        $this->assertSame(3, $product->fresh()->reserved_stock);
+        $this->assertSame(0, $product->fresh()->availableStock());
+        $this->assertFalse(Product::availableForPurchase()->whereKey($product->id)->exists());
+        $this->assertFalse(ManualFulfillmentReview::where('order_id', $order->id)->exists());
+        $otherCart = $carts->activeCartFor(Customer::factory()->create());
+        try {
+            $carts->addItem($otherCart, $product->fresh(), 1);
+            $this->fail('A second buyer must not be able to buy reserved manual stock.');
+        } catch (InsufficientStock) {
+            $this->assertSame(3, $product->fresh()->reserved_stock);
+        }
+
+        $lifecycle = app(OrderLifecycle::class);
+        $lifecycle->applyPendingCancellation($order);
+        $this->assertSame(3, $product->fresh()->availableStock());
+        $lifecycle->applyPaymentPaid($order->payments()->sole());
+        $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
+        $this->assertSame(ManualFulfillmentReview::REASON_LATE_PAYMENT, $review->reason);
+        $this->assertSame(3, $product->fresh()->availableStock());
+
+        $service = app(ManualFulfillmentResolutionService::class);
+        $review = $service->resolve($review, User::factory()->create(['role' => UserRole::Owner]), 'fulfill', 'Approve late payment');
+        $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_STOCK, $review->reason);
+        $this->assertSame(0, $product->fresh()->availableStock());
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+    }
+
+    public function test_expired_manual_stock_cannot_be_sold_to_a_late_payment_if_reserved_again(): void
+    {
+        $product = Product::factory()->create(['manual_stock' => true, 'stock' => 1, 'reserved_stock' => 0]);
+        $carts = app(CartService::class);
+        $place = function () use ($carts, $product): Order {
+            $cart = $carts->activeCartFor(Customer::factory()->create());
+            $carts->addItem($cart, $product->fresh(), 1);
+
+            return app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        };
+        $expired = $place();
+        $this->travel(1)->hours();
+        $lifecycle = app(OrderLifecycle::class);
+        $this->assertTrue($lifecycle->applyPendingExpiry($expired)->newlyApplied);
+        $this->assertFalse($lifecycle->applyPendingExpiry($expired->fresh())->newlyApplied);
+        $this->assertSame(1, $product->fresh()->availableStock());
+        $place();
+        $lifecycle->applyPaymentPaid($expired->payments()->sole());
+        $review = ManualFulfillmentReview::where('order_id', $expired->id)->sole();
+
+        try {
+            app(ManualFulfillmentResolutionService::class)->resolve(
+                $review, User::factory()->create(['role' => UserRole::Owner]), 'fulfill', 'Approve late payment',
+            );
+            $this->fail('Approval must not consume another buyer’s reservation.');
+        } catch (InsufficientStock) {
+            $this->assertSame(1, $product->fresh()->stock);
+            $this->assertSame(1, $product->fresh()->reserved_stock);
+            $this->assertSame(ManualFulfillmentReview::REASON_LATE_PAYMENT, $review->fresh()->reason);
+            $this->assertSame(OrderStatus::Expired, $expired->fresh()->order_status);
+        }
+    }
+
+    public function test_finite_manual_stock_holds_ready_cart_items_until_all_credentials_are_saved(): void
+    {
+        $customer = Customer::factory()->create();
+        $ready = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0]);
+        ProductStockItem::create(['product_id' => $ready->id, 'secret' => 'ready-fixture']);
+        $manual = Product::factory()->create(['manual_stock' => true, 'stock' => 2, 'reserved_stock' => 0]);
+        $carts = app(CartService::class);
+        $cart = $carts->activeCartFor($customer);
+        $carts->addItem($cart, $ready, 1);
+        $carts->addItem($cart, $manual, 2);
+        $order = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        $result = app(OrderLifecycle::class)->applyManualCompletion($order);
+        $this->assertFalse($result->receiptEligible);
+        $this->assertFalse($result->salesProofEligible);
+        $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $item = $order->orderItems()->where('product_id', $manual->id)->sole();
+        $outbound = app(TelegramOutboundEffectService::class);
+        $eligibility = app(CredentialDeliveryEligibility::class);
+        $this->assertNull($outbound->recordReceipt($order->fresh()));
+        $this->assertSame('fulfillment_processing', $eligibility->rejectionReason($order->fresh()));
+        $this->assertSame('Order fulfillment is processing.', app(SalesProofEligibility::class)->rejectionReason($order->fresh()));
+
+        $route = route('admin.manual-fulfillment-reviews.credentials', $review);
+        $this->actingAs($owner)->post($route, ['items' => [$item->id => [
+            'format' => 'legacy', 'credentials' => 'only-one-fixture',
+        ]]])->assertSessionHasErrors('credentials');
+        $this->assertFalse($item->stockItems()->exists());
+        $this->assertSame(ManualFulfillmentReview::STATE_PENDING, $review->fresh()->state);
+
+        $this->post($route, ['items' => [$item->id => [
+            'format' => 'legacy', 'credentials' => "first-fixture\nsecond-fixture",
+        ]]])->assertSessionHasNoErrors();
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(2, $item->stockItems()->where('is_order_only', true)->count());
+        $this->assertTrue($eligibility->allows($order->fresh()));
+        $this->assertNull(app(SalesProofEligibility::class)->rejectionReason($order->fresh()));
+        $receipt = $outbound->recordReceipt($order->fresh());
+        $this->assertNotNull($receipt);
+        $this->assertSame(3, $receipt->outcome_metadata['account_count']);
+        $this->assertTrue(TelegramOutboundEffect::where('effect_group_key', $receipt->effect_group_key)
+            ->get()->contains(fn (TelegramOutboundEffect $effect): bool => $effect->outcome_metadata['contains_credentials'] ?? false));
+    }
+
+    public function test_rejected_manual_stock_review_does_not_release_other_items(): void
+    {
+        $customer = Customer::factory()->create();
+        $ready = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0]);
+        ProductStockItem::create(['product_id' => $ready->id, 'secret' => 'ready-fixture']);
+        $manual = Product::factory()->create(['manual_stock' => true, 'stock' => 1, 'reserved_stock' => 0]);
+        $carts = app(CartService::class);
+        $cart = $carts->activeCartFor($customer);
+        $carts->addItem($cart, $ready, 1);
+        $carts->addItem($cart, $manual, 1);
+        $order = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        app(OrderLifecycle::class)->applyManualCompletion($order);
+        $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
+        app(ManualFulfillmentResolutionService::class)->resolve(
+            $review, User::factory()->create(['role' => UserRole::Owner]), 'reject', 'Manual delivery rejected',
+        );
+
+        $this->assertSame(ManualFulfillmentReview::STATE_REJECTED, $review->fresh()->state);
+        $this->assertFalse(app(CredentialDeliveryEligibility::class)->allows($order->fresh()));
+        $this->assertNull(app(TelegramOutboundEffectService::class)->recordReceipt($order->fresh()));
     }
 
     #[DataProvider('channels')]
@@ -539,11 +725,16 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertSame(1, TelegramOutboundEffect::where('source_type', ManualFulfillmentReview::class)->where('source_id', $review->id)->count());
     }
 
-    private function purchase(string $channel, bool $managed = false, string $currency = 'IDR', bool $unlimited = false): array
+    private function purchase(string $channel, bool $managed = false, string $currency = 'IDR', bool $unlimited = false, bool $manualStock = false): array
     {
         $customer = Customer::factory()->create(['telegram_id' => 765432109]);
         $product = Product::factory()->create(['price_amount' => 5000, 'usdt_price_amount' => 2_000_000,
-            'stock' => $unlimited ? 0 : ($managed ? 1 : 5), 'reserved_stock' => 0, 'manual_unlimited' => $unlimited]);
+            'stock' => match (true) {
+                $unlimited => 0,
+                $managed => 1,
+                $manualStock => 3,
+                default => 5,
+            }, 'reserved_stock' => 0, 'manual_unlimited' => $unlimited, 'manual_stock' => $manualStock]);
         if ($managed) {
             ProductStockItem::create(['product_id' => $product->id, 'secret' => 'fixture-credential']);
         }

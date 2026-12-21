@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\InventoryMovementType;
+use App\Jobs\SendProductStockNotifications;
 use App\Models\InventoryMovement;
 use App\Models\Product;
 use App\Models\ProductStockItem;
@@ -23,16 +24,16 @@ class StockAdjustmentService
     /**
      * @param  list<string>  $stockItems
      */
-    public function adjust(Product $product, int $delta, ?string $notes = null, ?User $user = null, ?string $ip = null, array $stockItems = []): Product
+    public function adjust(Product $product, int $delta, ?string $notes = null, ?User $user = null, ?string $ip = null, array $stockItems = [], bool $notify = true): Product
     {
-        return $this->adjustWithAvailability($product, $delta, $notes, $user, $ip, $stockItems)['product'];
+        return $this->adjustWithAvailability($product, $delta, $notes, $user, $ip, $stockItems, $notify)['product'];
     }
 
     /**
      * @param  list<string>  $stockItems
      * @return array{product: Product, available_before: int, available_after: int, movement_id: int}
      */
-    public function adjustWithAvailability(Product $product, int $delta, ?string $notes = null, ?User $user = null, ?string $ip = null, array $stockItems = []): array
+    public function adjustWithAvailability(Product $product, int $delta, ?string $notes = null, ?User $user = null, ?string $ip = null, array $stockItems = [], bool $notify = true): array
     {
         if ($delta === 0) {
             throw new InvalidArgumentException('Stock adjustment quantity must not be zero.');
@@ -64,11 +65,11 @@ class StockAdjustmentService
             ];
         }
 
-        return DB::transaction(function () use ($product, $delta, $notes, $user, $ip, $stockItems) {
+        return DB::transaction(function () use ($product, $delta, $notes, $user, $ip, $stockItems, $notify) {
             /** @var Product $locked */
             $locked = Product::query()->whereKey($product->getKey())->lockForUpdate()->firstOrFail();
             $old = ['stock' => $locked->stock, 'reserved_stock' => $locked->reserved_stock];
-            if ($locked->isCredentialManaged() && $stockItems === []) {
+            if (! $locked->manual_stock && $locked->isCredentialManaged() && $stockItems === []) {
                 throw new InvalidArgumentException('Credential-managed products must be adjusted through matching stock item rows.');
             }
             $availableBefore = $locked->finiteAvailableStock();
@@ -87,17 +88,26 @@ class StockAdjustmentService
                 ]);
             }
 
+            $availableAfter = $locked->finiteAvailableStock();
             $movement = InventoryMovement::create([
                 'product_id' => $locked->id,
                 'type' => InventoryMovementType::Adjustment,
                 'quantity' => $delta,
                 'available_before' => $availableBefore,
-                'available_after' => $locked->finiteAvailableStock(),
+                'available_after' => $availableAfter,
+                'became_unavailable' => $locked->manual_stock ? $availableBefore > 0 && $availableAfter === 0 : null,
                 'notes' => $notes,
                 'created_at' => now(),
             ]);
 
-            if ($delta > 0 && ! $locked->manual_unlimited) {
+            if ($notify && $locked->manual_stock) {
+                if ($this->stockNotifications->register($movement->id) !== null) {
+                    DB::afterCommit(fn () => SendProductStockNotifications::dispatch($movement->id)->onQueue(StockNotificationDeliveryPipeline::QUEUE));
+                }
+                if ($delta > 0) {
+                    $this->waitlistNotifications->scheduleForMovement($movement->id);
+                }
+            } elseif ($notify && $delta > 0 && ! $locked->manual_unlimited) {
                 $this->stockNotifications->materialize($movement->id);
                 $this->waitlistNotifications->scheduleForMovement($movement->id);
             }
@@ -109,7 +119,7 @@ class StockAdjustmentService
             return [
                 'product' => $adjusted,
                 'available_before' => $availableBefore,
-                'available_after' => $adjusted->finiteAvailableStock(),
+                'available_after' => $availableAfter,
                 'movement_id' => $movement->id,
             ];
         });

@@ -12,17 +12,17 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use InvalidArgumentException;
 
-#[Fillable(['category_id', 'product_family_id', 'family_sort_order', 'family_option_label', 'telegram_plan_button_label', 'family_id', 'family_order', 'option_label', 'name', 'icon', 'custom_emoji_id', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank'])]
+#[Fillable(['category_id', 'product_family_id', 'family_sort_order', 'family_option_label', 'telegram_plan_button_label', 'family_id', 'family_order', 'option_label', 'name', 'icon', 'custom_emoji_id', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'manual_stock', 'featured_rank'])]
 class Product extends Model
 {
     /** @use HasFactory<ProductFactory> */
     use HasFactory, SoftDeletes;
 
-    protected $hidden = ['unique_credential_email', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
+    protected $hidden = ['unique_credential_email', 'manual_stock', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
 
     protected function casts(): array
     {
-        return ['telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'featured_rank' => 'integer'];
+        return ['telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'manual_stock' => 'boolean', 'featured_rank' => 'integer'];
     }
 
     /**
@@ -93,10 +93,11 @@ class Product extends Model
 
         return $query
             ->orderByRaw(
-                "CASE WHEN {$productsTable}.manual_unlimited = ? OR ({$productsTable}.supplier_available_stock > 0 AND {$productsTable}.supplier_available_until > ?)
+                "CASE WHEN ({$productsTable}.manual_stock = FALSE AND ({$productsTable}.manual_unlimited = ? OR ({$productsTable}.supplier_available_stock > 0 AND {$productsTable}.supplier_available_until > ?)))
                     OR ({$productsTable}.stock > {$productsTable}.reserved_stock
                     AND (
-                        NOT EXISTS (
+                        {$productsTable}.manual_stock = TRUE
+                        OR NOT EXISTS (
                             SELECT 1
                             FROM {$stockItemsTable}
                             WHERE {$stockItemsTable}.product_id = {$productsTable}.id
@@ -127,14 +128,19 @@ class Product extends Model
     public function scopeAvailableForPurchase(Builder $query): Builder
     {
         return $query->where(function (Builder $available): void {
-            $available->where('manual_unlimited', true)->orWhere(function (Builder $local): void {
-                $local->whereColumn('stock', '>', 'reserved_stock')
-                    ->where(fn (Builder $query) => $query
-                        ->whereDoesntHave('stockItems', fn (Builder $items) => $items->localCatalogStock())
-                        ->orWhereHas('stockItems', fn (Builder $items) => $items->localCatalogStock()->whereNull('order_item_id')->whereNull('retired_at')));
-            })->orWhere(fn (Builder $external) => $external
-                ->where('supplier_available_stock', '>', 0)
-                ->where('supplier_available_until', '>', now()));
+            $available
+                ->whereColumn('stock', '>', 'reserved_stock')
+                ->where(fn (Builder $local) => $local
+                    ->where('manual_stock', true)
+                    ->orWhereDoesntHave('stockItems', fn (Builder $items) => $items->localCatalogStock())
+                    ->orWhereHas('stockItems', fn (Builder $items) => $items->localCatalogStock()->whereNull('order_item_id')->whereNull('retired_at')))
+                ->orWhere(fn (Builder $external) => $external
+                    ->where('manual_stock', false)
+                    ->where(fn (Builder $stock) => $stock
+                        ->where('manual_unlimited', true)
+                        ->orWhere(fn (Builder $supplier) => $supplier
+                            ->where('supplier_available_stock', '>', 0)
+                            ->where('supplier_available_until', '>', now()))));
         });
     }
 
@@ -147,7 +153,7 @@ class Product extends Model
     public function scopeWithAvailability(Builder $query): Builder
     {
         if ($query->getQuery()->columns !== null) {
-            $query->addSelect($this->qualifyColumn('manual_unlimited'), $this->qualifyColumn('supplier_available_stock'), $this->qualifyColumn('supplier_available_until'));
+            $query->addSelect($this->qualifyColumn('manual_unlimited'), $this->qualifyColumn('manual_stock'), $this->qualifyColumn('supplier_available_stock'), $this->qualifyColumn('supplier_available_until'));
         }
 
         return $query
@@ -163,7 +169,7 @@ class Product extends Model
 
     public function availableStock(): int
     {
-        return $this->manual_unlimited ? 2147483647 : $this->localAvailableStock() + $this->supplierAvailableStock();
+        return $this->manual_unlimited ? 2147483647 : $this->finiteAvailableStock();
     }
 
     public function finiteAvailableStock(): int
@@ -173,6 +179,10 @@ class Product extends Model
 
     public function supplierAvailableStock(): int
     {
+        if ($this->manual_stock) {
+            return 0;
+        }
+
         return $this->supplier_available_until?->isFuture()
             ? max(0, (int) $this->supplier_available_stock)
             : 0;
@@ -182,7 +192,7 @@ class Product extends Model
     {
         $numericAvailable = max(0, $this->stock - $this->reserved_stock);
 
-        if (! $this->isCredentialManaged()) {
+        if ($this->manual_stock || ! $this->isCredentialManaged()) {
             return $numericAvailable;
         }
 

@@ -69,6 +69,9 @@ function formsFor(workspace) {
     workspace.product?.unique_credential_email
   );
   detail.manual_unlimited = Boolean(workspace.product?.manual_unlimited);
+  detail.manual_stock = Boolean(workspace.product?.manual_stock);
+  detail.manual_stock_quantity = "";
+  detail.manual_stock_expected = workspace.stock?.stock ?? 0;
   return {
     detail,
     price: {
@@ -256,6 +259,8 @@ export default function productWorkspace(
       const product = this.workspace.product;
       if (section === "detail")
         return `${product.name} · ${product.family_name || "Tanpa family"}`;
+      if (section === "stock" && product.manual_stock)
+        return `${this.workspace.stock.available_stock} tersedia · ${this.workspace.stock.reserved_stock} ditahan`;
       if (section === "stock")
         return `${this.workspace.stock?.summary?.available ?? 0} tersedia · ${this.workspace.stock?.summary?.reserved ?? 0} dipesan · ${this.workspace.stock?.summary?.paid ?? 0} paid`;
       if (section === "supplier")
@@ -388,6 +393,12 @@ export default function productWorkspace(
         body.workspace_section = form;
         body.workspace_version = this.workspace.versions[form];
         body._method = "PATCH";
+        if (form === "detail") {
+          if (!body.manual_stock || body.manual_stock_quantity === "") {
+            delete body.manual_stock_quantity;
+            delete body.manual_stock_expected;
+          }
+        }
         if (form === "price") body.quantity_price_tiers_present = 1;
         if (form === "appearance") {
           const data = new FormData();

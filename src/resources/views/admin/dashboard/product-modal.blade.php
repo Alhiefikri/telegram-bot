@@ -193,6 +193,24 @@
                                 @error('manual_unlimited', 'productUpdate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
                             </div>
                         
+                            <div>
+                                <input type="hidden" name="manual_stock" value="0">
+                                <label class="flex min-h-11 items-center gap-3 text-sm font-medium text-admin-ink">
+                                    <input type="checkbox" name="manual_stock" value="1" x-model="productManualStock" class="h-5 w-5 shrink-0 rounded border-admin-line accent-admin-accent">
+                                    Input Manual (stok terbatas)
+                                </label>
+                                <p class="mt-1 text-xs leading-5 text-admin-muted">Pesanan yang sudah dibayar masuk Manual Review untuk diisi kredensialnya. Supplier otomatis tidak digunakan.</p>
+                                <label x-show="productManualStock" class="mt-2 block text-sm">
+                                    Jumlah stok (termasuk unit yang sedang ditahan)
+                                    <input type="number" min="0" step="1" max="2147483647" name="manual_stock_quantity" x-model="productManualStockQuantity" x-bind:disabled="!productManualStock" x-bind:placeholder="productModalMode === 'edit' ? 'Saat ini: ' + productManualStockExpected : '0'" class="mt-1 block w-full rounded border border-admin-line p-2">
+                                </label>
+                                <input type="hidden" name="manual_stock_expected" x-bind:value="productManualStockExpected" x-bind:disabled="productModalMode !== 'edit'">
+                                @foreach (['manual_stock', 'manual_stock_quantity', 'manual_stock_expected'] as $field)
+                                    @error($field, 'productCreate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
+                                    @error($field, 'productUpdate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
+                                @endforeach
+                            </div>
+
                             <x-admin-dashboard.card as="section" padding="sm" shadow="none" aria-labelledby="product-quantity-price-tiers-title">
                                                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                                                             <div class="min-w-0">

@@ -89,6 +89,10 @@ final class ProductStockIntake
                     ->lockForUpdate()
                     ->firstOrFail();
 
+                if ($lockedProduct->manual_stock) {
+                    throw ValidationException::withMessages(['stock_items' => 'Ubah jumlah stok di Detail produk. Untuk Input Manual, masukkan akun melalui Manual Review setelah pembayaran.']);
+                }
+
                 $itemCount = count($normalized['items']);
                 $availableBefore = $lockedProduct->finiteAvailableStock();
                 $stockBefore = (int) $lockedProduct->stock;

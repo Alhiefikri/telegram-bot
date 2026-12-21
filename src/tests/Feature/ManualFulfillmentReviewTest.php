@@ -2,11 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Enums\InventoryMovementType;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\UserRole;
 use App\Jobs\SendTelegramReceipt;
 use App\Models\Customer;
+use App\Models\InventoryMovement;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
 use App\Models\Payment;
@@ -21,6 +23,7 @@ use App\Services\OrderCheckoutService;
 use App\Services\OrderLifecycle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class ManualFulfillmentReviewTest extends TestCase
@@ -111,13 +114,27 @@ class ManualFulfillmentReviewTest extends TestCase
             ->assertForbidden();
     }
 
-    public function test_bsc_review_fulfillment_queues_one_receipt_materialization(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_bsc_review_fulfillment_queues_receipt_only_when_ready(bool $manualStock): void
     {
         Queue::fake([SendTelegramReceipt::class]);
         $order = Order::factory()->create([
             'order_status' => OrderStatus::PendingPayment,
             'payment_status' => PaymentStatus::Pending,
         ]);
+        if ($manualStock) {
+            $product = Product::factory()->create(['manual_stock' => true, 'stock' => 1, 'reserved_stock' => 1]);
+            $order->orderItems()->create([
+                'product_id' => $product->id, 'product_name' => $product->name,
+                'quantity' => 1, 'local_quantity' => 1, 'manual_stock' => true,
+                'unit_price' => $order->total_amount, 'subtotal' => $order->total_amount,
+            ]);
+            InventoryMovement::create([
+                'product_id' => $product->id, 'order_id' => $order->id,
+                'type' => InventoryMovementType::Reservation, 'quantity' => 1,
+            ]);
+        }
         $payment = Payment::factory()->create([
             'order_id' => $order->id,
             'provider' => 'manual',
@@ -157,6 +174,16 @@ class ManualFulfillmentReviewTest extends TestCase
             'BSC payment verified and fulfillment approved.',
         );
 
+        if ($manualStock) {
+            $this->assertSame($review->id, $resolved->id);
+            $this->assertSame(ManualFulfillmentReview::REASON_MANUAL_STOCK, $resolved->reason);
+            $this->assertSame(ManualFulfillmentReview::STATE_PENDING, $resolved->state);
+            $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+            $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
+            Queue::assertNotPushed(SendTelegramReceipt::class);
+
+            return;
+        }
         $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, $resolved->state);
         $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
         Queue::assertPushed(SendTelegramReceipt::class, 1);

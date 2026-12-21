@@ -23,6 +23,9 @@ final class SalesProofEligibility
             || ! in_array($order->order_status, [OrderStatus::Processing, OrderStatus::Completed], true)) {
             return 'Sales Proof Post requires a paid processable order.';
         }
+        if ($order->order_status === OrderStatus::Processing && $order->orderItems()->where('manual_stock', true)->exists()) {
+            return 'Order fulfillment is processing.';
+        }
         if (! app(InventoryLedger::class)->hasSaleProofForOrder($order)) {
             return 'Sales Proof Post requires matching inventory sale proof.';
         }

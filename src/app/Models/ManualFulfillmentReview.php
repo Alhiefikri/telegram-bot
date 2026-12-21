@@ -34,11 +34,14 @@ class ManualFulfillmentReview extends Model
 
     public const REASON_MANUAL_UNLIMITED = 'manual_unlimited';
 
+    public const REASON_MANUAL_STOCK = 'manual_stock';
+
     public const REASON_MIXED_LOCAL_CREDENTIALS_MISSING = 'mixed_local_credentials_missing';
 
     public const DEFERRED_CREDENTIAL_REASONS = [
         self::REASON_UNIQUE_EMAIL_UNAVAILABLE,
         self::REASON_MANUAL_UNLIMITED,
+        self::REASON_MANUAL_STOCK,
         self::REASON_MIXED_LOCAL_CREDENTIALS_MISSING,
     ];
 
@@ -74,7 +77,7 @@ class ManualFulfillmentReview extends Model
                 ->orWhere(function (Builder $late): void {
                     $late->where('reason', self::REASON_LATE_PAYMENT)
                         ->where(function (Builder $items): void {
-                            $items->whereHas('order.orderItems', fn (Builder $query) => $query->where('manual_unlimited', true))
+                            $items->whereHas('order.orderItems', fn (Builder $query) => $query->where('manual_unlimited', true)->orWhere('manual_stock', true))
                                 ->orWhere(function (Builder $legacy): void {
                                     $legacy->whereHas('order.orderItems', fn (Builder $query) => $query->where('quantity', '>', 0))
                                         ->whereDoesntHave('order.orderItems.stockItems')

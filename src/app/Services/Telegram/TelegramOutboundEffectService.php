@@ -2931,7 +2931,9 @@ class TelegramOutboundEffectService
             return false;
         }
 
-        return ! $order->orderItems()->where('manual_unlimited', true)->withCount('stockItems')->get()
+        return ! $order->orderItems()
+            ->where(fn ($items) => $items->where('manual_unlimited', true)->orWhere('manual_stock', true))
+            ->withCount(['stockItems' => fn ($stock) => $stock->whereNull('retired_at')])->get()
             ->contains(fn ($item): bool => $item->stock_items_count < $item->quantity);
     }
 

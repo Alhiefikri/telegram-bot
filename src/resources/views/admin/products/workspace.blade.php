@@ -67,6 +67,14 @@
                             <label class="workspace-checkbox"><input type="checkbox" name="manual_unlimited" x-model="draft.detail.manual_unlimited" x-bind:aria-invalid="Boolean(error('detail', 'manual_unlimited'))"><span>Stok tak terbatas (∞)</span></label>
                             <p class="workspace-muted">Stok akun lokal dipakai lebih dulu. Setelah pembayaran, kekurangannya dibeli dari supplier yang terhubung jika saldo dan stoknya cukup. Jika tidak, Admin mengisi akun yang masih kurang secara manual.</p>
                             <span class="workspace-field-error" x-text="error('detail', 'manual_unlimited')"></span>
+                            <label class="workspace-checkbox"><input type="checkbox" name="manual_stock" x-model="draft.detail.manual_stock" x-bind:aria-invalid="Boolean(error('detail', 'manual_stock'))"><span>Input Manual (stok terbatas)</span></label>
+                            <p class="workspace-muted">Pesanan yang sudah dibayar masuk Manual Review. Isi kredensial di pesanan; supplier otomatis tidak digunakan.</p>
+                            <span class="workspace-field-error" x-text="error('detail', 'manual_stock')"></span>
+                            <label x-show="draft.detail.manual_stock">
+                                Jumlah stok (termasuk unit yang sedang ditahan)
+                                <input type="number" name="manual_stock_quantity" min="0" step="1" max="2147483647" x-model="draft.detail.manual_stock_quantity" x-bind:placeholder="'Saat ini: ' + workspace.stock.stock" x-bind:aria-invalid="Boolean(error('detail', 'manual_stock_quantity'))">
+                                <span class="workspace-field-error" x-text="error('detail', 'manual_stock_quantity')"></span>
+                            </label>
                         </fieldset>
                         @include('admin.products.workspace-feedback', ['formKey' => 'detail', 'saveLabel' => 'Simpan detail'])
                     </form>
@@ -83,8 +91,9 @@
                         </div>
                     </div>@include('admin.products.workspace-feedback', ['formKey' => 'family', 'saveLabel' => 'Simpan grouping'])</form>
                 @elseif($section === 'stock')
-                    <p class="workspace-info">Akun milik toko sendiri. Kapasitas supplier tidak dimasukkan ke daftar akun lokal. Akun paid, retired, dan repair tetap mengikuti batasan lama.</p>
-                    <div x-data="workspaceStock(@js(\Illuminate\Support\Arr::only($workspace, ['stock_payload', 'edit_payload', 'structured_stock_input_enabled'])))" x-on:admin-dashboard:close-modal.window="handleCloseModal($event)" x-on:workspace-data-updated.window="workspaceStockPayload = $event.detail.stock_payload" x-on:submit="captureStockSubmit($event)">
+                    <p class="workspace-info" x-show="!workspace.product.manual_stock">Akun milik toko sendiri. Kapasitas supplier tidak dimasukkan ke daftar akun lokal. Akun paid, retired, dan repair tetap mengikuti batasan lama.</p>
+                    <p class="workspace-info" x-show="workspace.product.manual_stock">Ubah jumlah stok di <button class="workspace-button" type="button" x-on:click="openSection = 'detail'">Detail produk</button>. Kredensial diisi di Manual Review.</p>
+                    <div x-show="!workspace.product.manual_stock" x-data="workspaceStock(@js(\Illuminate\Support\Arr::only($workspace, ['stock_payload', 'edit_payload', 'structured_stock_input_enabled'])))" x-on:admin-dashboard:close-modal.window="handleCloseModal($event)" x-on:workspace-data-updated.window="workspaceStockPayload = $event.detail.stock_payload" x-on:submit="captureStockSubmit($event)">
                         <div class="workspace-actions"><button type="button" class="workspace-button workspace-primary" x-on:click="openStockModal(workspaceStockPayload)" x-bind:disabled="mutationBusy()">Tambah stok</button><button type="button" class="workspace-button" x-on:click="openManageStockModal(workspaceStockPayload)" x-bind:disabled="mutationBusy()">Kelola akun lokal</button></div>
                         <p class="workspace-stock-feedback" x-show="workspaceStockMessage" x-text="workspaceStockMessage" role="status" aria-live="polite"></p>
                         @include('admin.dashboard.stock-modals', ['canManageProducts' => true, 'structuredStockInputEnabled' => $workspace['structured_stock_input_enabled'] ?? false, 'workspaceStockMode' => true])

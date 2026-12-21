@@ -229,10 +229,34 @@ test("detail save posts only owned fields with original section token", async ()
   assert.equal(body.name, "Saved");
   assert.equal("price_amount" in body, false);
   assert.equal("icon" in body, false);
+  assert.equal("manual_stock_quantity" in body, false);
+  assert.equal("manual_stock_expected" in body, false);
   assert.equal(state.dirty("detail"), false);
   assert.equal(state.draft.price.price_amount, 9999);
   assert.equal(state.dirty("price"), true);
   assert.equal(state.feedback.detail, "Detail tersimpan");
+});
+test("manual stock edits retain the original stock expectation across refresh", async () => {
+  let body;
+  const initial = fixture();
+  initial.product.manual_stock = true;
+  initial.stock.stock = 3;
+  const state = productWorkspace(initial, {
+    fetchRequest: async (_url, options) => {
+      body = JSON.parse(options.body);
+      return response({ message: "Stok berubah" }, 422);
+    },
+  });
+  state.draft.detail.manual_stock_quantity = "5";
+  state.mergeWorkspace({
+    ...initial,
+    stock: { ...initial.stock, stock: 2 },
+  });
+
+  assert.equal(await state.save("detail"), false);
+  assert.equal(body.manual_stock_quantity, "5");
+  assert.equal(body.manual_stock_expected, 3);
+  assert.equal(state.draft.detail.manual_stock_quantity, "5");
 });
 test("manual price save retains USDT and tier schedule without posting supplier policy", async () => {
   let body;

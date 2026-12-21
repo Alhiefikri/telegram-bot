@@ -18,6 +18,7 @@ use App\Services\Admin\ProductImageOptimizer;
 use App\Services\AuditLogger;
 use App\Services\Pricing\ProductQuantityPricing;
 use App\Services\ProductWaitlistNotificationService;
+use App\Services\StockAdjustmentService;
 use App\Services\Telegram\ProductPriceChangeNotificationService;
 use App\Services\Telegram\StockNotificationDeliveryPipeline;
 use Illuminate\Http\JsonResponse;
@@ -57,6 +58,7 @@ class AdminProductUpdateController extends Controller
                 }
                 $auditFields = ['category_id', 'name', 'icon', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank', 'stock', 'reserved_stock'];
                 $auditFields[] = 'telegram_plan_button_label';
+                $auditFields[] = 'manual_stock';
                 $oldValues = $locked->only($auditFields);
                 $wasManualUnlimited = $locked->manual_unlimited;
                 $wasAvailable = $locked->isPublicVisible() && $locked->availableStock() > 0;
@@ -93,6 +95,7 @@ class AdminProductUpdateController extends Controller
                         'is_active' => $request->boolean('is_active'),
                         'unique_credential_email' => $request->boolean('unique_credential_email'),
                         'manual_unlimited' => $request->exists('manual_unlimited') ? $request->boolean('manual_unlimited') : $locked->manual_unlimited,
+                        'manual_stock' => $validated['manual_stock'] ?? $locked->manual_stock,
                     ]);
                 }
 
@@ -124,7 +127,29 @@ class AdminProductUpdateController extends Controller
                         str_contains($exception->getMessage(), 'reseller IDR price') ? 'reseller_price_amount' : 'reseller_usdt_price_amount' => 'Harga reseller USDT hanya berlaku jika produk memiliki harga USDT dasar di atas 0. Isi Harga USDT atau kosongkan harga reseller USDT.',
                     ]);
                 }
+                $stock = isset($validated['manual_stock_quantity']) ? (int) $validated['manual_stock_quantity'] : null;
+                if ($locked->manual_stock && $locked->manual_unlimited) {
+                    throw ValidationException::withMessages(['manual_stock' => 'Pilih Input Manual atau Stok tak terbatas.']);
+                }
+                if ($locked->isDirty('manual_stock')) {
+                    if ($locked->reserved_stock > 0
+                        || ($locked->manual_stock ? $locked->availableStockItemCount() > 0 : $locked->stock > 0)) {
+                        throw ValidationException::withMessages([
+                            'manual_stock' => 'Selesaikan reservasi dan kosongkan stok akun yang tersedia sebelum mengaktifkan Input Manual. Kosongkan stok angka sebelum menonaktifkannya.',
+                        ]);
+                    }
+                }
+                if ($stock !== null && (! $locked->manual_stock || $stock < $locked->reserved_stock
+                    || (int) $validated['manual_stock_expected'] !== $locked->stock)) {
+                    throw ValidationException::withMessages([
+                        'manual_stock_quantity' => 'Aktifkan Input Manual dan pastikan jumlah tidak kurang dari stok yang sedang ditahan. Jika stok berubah, muat ulang sebelum menyimpan.',
+                    ]);
+                }
+
                 $locked->save();
+                if ($stock !== null && $stock !== $locked->stock) {
+                    $locked = app(StockAdjustmentService::class)->adjust($locked, $stock - $locked->stock, 'Perubahan stok Input Manual', $user, $request->ip());
+                }
                 if (! $wasManualUnlimited && $locked->manual_unlimited && ! $wasAvailable
                     && Product::query()->publicVisible()->whereKey($locked->id)->exists()) {
                     $movement = InventoryMovement::query()->create([
@@ -177,6 +202,11 @@ class AdminProductUpdateController extends Controller
                     'message' => 'Periksa kembali isian yang ditandai.',
                     'errors' => $exception->errors(),
                 ], 422)->header('Cache-Control', 'no-store, private');
+            }
+            if ($exception instanceof ValidationException) {
+                $field = array_key_first($exception->errors());
+
+                return $forms->productUpdateBusinessValidationError($request, $product, $field, $exception->errors()[$field][0]);
             }
             if ($exception instanceof ProductFamilyCategoryMismatch) {
                 if ($request->expectsJson()) {

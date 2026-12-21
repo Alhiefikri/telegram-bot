@@ -31,6 +31,7 @@ final class ManualFulfillmentReviewPolicyTest extends TestCase
         return [
             'order-specific accounts' => [ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, true, false],
             'explicit unlimited mode' => [ManualFulfillmentReview::REASON_MANUAL_UNLIMITED, true, true],
+            'finite manual stock mode' => [ManualFulfillmentReview::REASON_MANUAL_STOCK, true, true],
             'duplicate email' => [ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE, true, true],
             'supplier review is not a local entry reason' => ['supplier_fulfillment', false, true],
         ];

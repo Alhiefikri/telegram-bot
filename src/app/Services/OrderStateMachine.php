@@ -453,7 +453,8 @@ class OrderStateMachine implements OrderLifecycle
         $deferredHold = $order->orderItems()->where('deferred_local_quantity', '>', 0)->exists();
         $mixedLocalHold = ! $deferredHold && $order->orderItems()->where('manual_unlimited', true)->exists()
             && $this->supplierFulfillment()->hasMissingLocalCredentials($order);
-        $credentialHold = $deferredHold || $mixedLocalHold;
+        $manualStockHold = $order->orderItems()->where('manual_stock', true)->exists();
+        $credentialHold = $manualStockHold || $deferredHold || $mixedLocalHold;
 
         $payment->update(['status' => PaymentStatus::Paid, 'paid_at' => now()]);
         $order->update([
@@ -463,23 +464,33 @@ class OrderStateMachine implements OrderLifecycle
                     ? OrderStatus::Processing : $this->paidOrderStatus($payment, $order),
         ]);
         if ($credentialHold || $this->needsLocalCredentialReview($order)) {
+            $reason = match (true) {
+                $manualUnlimitedHold => ManualFulfillmentReview::REASON_MANUAL_UNLIMITED,
+                $manualStockHold => ManualFulfillmentReview::REASON_MANUAL_STOCK,
+                $deferredHold => ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE,
+                $mixedLocalHold => ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING,
+                default => ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING,
+            };
             $review = ManualFulfillmentReview::query()->firstOrCreate(
                 ['payment_id' => $payment->id],
                 [
                     'order_id' => $order->id,
                     'amount' => $payment->provider_total_payment ?? $payment->amount,
                     'currency' => $payment->currency,
-                    'reason' => $manualUnlimitedHold
-                        ? ManualFulfillmentReview::REASON_MANUAL_UNLIMITED
-                        : ($deferredHold
-                            ? ManualFulfillmentReview::REASON_UNIQUE_EMAIL_UNAVAILABLE
-                            : ($mixedLocalHold
-                                ? ManualFulfillmentReview::REASON_MIXED_LOCAL_CREDENTIALS_MISSING
-                                : ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING)),
+                    'reason' => $reason,
                     'state' => ManualFulfillmentReview::STATE_PENDING,
                     'provider_reference' => $payment->provider_reference ?: $payment->merchant_ref,
                 ],
             );
+            if ($manualStockHold && $review->state === ManualFulfillmentReview::STATE_PENDING
+                && in_array($review->reason, [
+                    ManualFulfillmentReview::REASON_BSC_AMBIGUOUS,
+                    ManualFulfillmentReview::REASON_BSC_MANUAL_REVIEW,
+                    ManualFulfillmentReview::REASON_BSC_MISMATCH,
+                    ManualFulfillmentReview::REASON_BSC_TRANSACTION_ALREADY_USED,
+                ], true)) {
+                $review->update(['reason' => $reason]);
+            }
             $this->dispatchManualReviewNotice($review);
         }
         $this->recordGuestNotification($order, GuestOrderNotificationEvent::PaymentConfirmed);
@@ -598,7 +609,8 @@ class OrderStateMachine implements OrderLifecycle
                 'provider_reference' => $payment->provider_reference ?: $payment->merchant_ref,
             ],
         );
-        if ($payment->isTelegramStars() || $this->needsLocalCredentialReview($order) || $order->orderItems()->where('manual_unlimited', true)->exists()) {
+        if ($payment->isTelegramStars() || $this->needsLocalCredentialReview($order)
+            || $order->orderItems()->where(fn ($items) => $items->where('manual_unlimited', true)->orWhere('manual_stock', true))->exists()) {
             $this->dispatchManualReviewNotice($review);
         }
 
