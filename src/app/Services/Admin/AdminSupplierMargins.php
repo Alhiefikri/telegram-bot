@@ -50,9 +50,12 @@ final class AdminSupplierMargins
             ->select(['id', 'name', 'product_family_id', 'price_amount', 'usdt_price_amount', 'is_active'])
             ->when(isset($filters['family']), fn (Builder $query) => $query->where('product_family_id', $filters['family']))
             ->when(isset($filters['product']), fn (Builder $query) => $query->whereKey($filters['product']))
-            ->with($this->relations(limitSources: false))
-            ->with('family:id,name')
-            ->with(['supplierSources.catalogItem:'.self::ITEMS, 'supplierSources.catalogItem.supplier:'.self::SUPPLIERS])
+            ->with([
+                ...$this->relations(limitSources: false),
+                'family:id,name',
+                'supplierSources.catalogItem:'.self::ITEMS,
+                'supplierSources.catalogItem.supplier:'.self::SUPPLIERS,
+            ])
             ->orderBy('id')
             ->cursorPaginate(self::PAGE_SIZE)
             ->appends($filters);

@@ -48,7 +48,7 @@ final class ManualStockPostgresConcurrencyTest extends TestCase
 
     public function test_migrating_existing_products_and_orders_preserves_their_stock_mode(): void
     {
-        $migration = require database_path('migrations/2026_12_21_000001_add_manual_stock_fulfillment.php');
+        $migration = require database_path('migrations/2026_12_21_000002_add_manual_stock_fulfillment.php');
         $migration->down();
         $product = Product::factory()->create(['manual_unlimited' => true, 'stock' => 4, 'reserved_stock' => 1]);
         $item = OrderItem::factory()->for($product)->create(['manual_unlimited' => true]);
