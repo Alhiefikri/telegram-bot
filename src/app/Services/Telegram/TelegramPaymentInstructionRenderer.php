@@ -28,6 +28,7 @@ class TelegramPaymentInstructionRenderer
         private TelegramTranslationCatalog $catalog,
         private TelegramProductNameRenderer $productNames,
         private TelegramTopUpSupport $topUpSupport,
+        private TelegramUiIcons $uiIcons,
     ) {}
 
     /**
@@ -501,20 +502,18 @@ class TelegramPaymentInstructionRenderer
     }
 
     /**
-     * Text-only retry state for a non-payable KlikQRIS outcome. No QR, total,
-     * or provider data is presented; the customer either waits and retries on
-     * the same invoice or checks the order deadline.
+     * @return array{text: string, reply_markup: array}
      */
-    public function klikQrisRetry(Order $order, KlikQrisNativeQrisOutcome $outcome, string $locale = 'id'): string
+    public function klikQrisRetry(Order $order, KlikQrisNativeQrisOutcome $outcome, string $locale = 'id'): array
     {
         if ($outcome === KlikQrisNativeQrisOutcome::Expired) {
-            return implode("\n", [
+            return ['text' => implode("\n", [
                 $this->text($locale, 'payment.klikqris.retry.expired_title'),
                 '━━━━━━━━━━━━━━',
                 $this->text($locale, 'payment.invoice', ['invoice' => $order->invoice_number]),
                 '',
                 $this->text($locale, 'payment.klikqris.retry.expired_body'),
-            ]);
+            ]), 'reply_markup' => []];
         }
 
         $keySuffix = match ($outcome) {
@@ -526,13 +525,25 @@ class TelegramPaymentInstructionRenderer
             KlikQrisNativeQrisOutcome::Expired => 'expired',
         };
 
-        return implode("\n", [
+        $manualButton = $this->manualQrButton($order, $locale);
+        $lines = [
             $this->text($locale, 'payment.klikqris.retry.'.$keySuffix.'_lead'),
             '━━━━━━━━━━━━━━',
             $this->text($locale, 'payment.invoice', ['invoice' => $order->invoice_number]),
             '',
             $this->text($locale, 'payment.klikqris.retry.'.$keySuffix.'_body'),
-        ]);
+            '',
+            $manualButton === null
+                ? $this->text($locale, 'payment.klikqris.retry.no_manual_qr')
+                : $this->text($locale, 'payment.klikqris.retry.manual_qr'),
+        ];
+        $keyboard = [];
+        if ($manualButton !== null) {
+            $keyboard[] = [$manualButton];
+        }
+        $keyboard[] = [$this->cancelOrderButton($order, $locale)];
+
+        return ['text' => implode("\n", $lines), 'reply_markup' => ['inline_keyboard' => $keyboard]];
     }
 
     /**
@@ -679,18 +690,33 @@ class TelegramPaymentInstructionRenderer
             $keyboard[] = [['text' => $this->text($locale, 'payment.action.website'), 'url' => $paymentUrl]];
         }
         $keyboard[] = [['text' => $this->text($locale, 'payment.action.check'), 'callback_data' => 'order:'.$order->invoice_number]];
-        if ($order->exists) {
-            $payment = $order->payments->first();
-            if ($payment !== null && app(CheckoutManualAlternative::class)->isEligible($order, $payment)) {
-                $keyboard[] = [[
-                    'text' => $this->text($locale, 'payment.manual_alternative.button'),
-                    'callback_data' => 'checkout-manual:ask:'.$payment->getKey(),
-                ]];
-            }
+        $manualButton = $this->manualQrButton($order, $locale);
+        if ($manualButton !== null) {
+            $keyboard[] = [$manualButton];
         }
-        $keyboard[] = [['text' => $this->text($locale, 'payment.action.cancel'), 'callback_data' => 'buyer:cancel-pending:'.$order->id]];
+        $keyboard[] = [$this->cancelOrderButton($order, $locale)];
 
         return ['inline_keyboard' => $keyboard];
+    }
+
+    /** @return array{text: string, callback_data: string, icon_custom_emoji_id?: string, _icon_fallback?: string}|null */
+    private function manualQrButton(Order $order, string $locale): ?array
+    {
+        $payment = $order->exists ? $order->payments->first() : null;
+        if ($payment === null || ! app(CheckoutManualAlternative::class)->isEligible($order, $payment)) {
+            return null;
+        }
+
+        return [
+            ...$this->uiIcons->apply('menu.manual_qr', $this->text($locale, 'payment.manual_alternative.button'), preserveFallbackOnRejection: true),
+            'callback_data' => 'checkout-manual:ask:'.$payment->getKey(),
+        ];
+    }
+
+    /** @return array{text: string, callback_data: string} */
+    private function cancelOrderButton(Order $order, string $locale): array
+    {
+        return ['text' => $this->text($locale, 'payment.action.cancel'), 'callback_data' => 'buyer:cancel-pending:'.$order->id];
     }
 
     private function formatDate(CarbonInterface $date, string $locale): string

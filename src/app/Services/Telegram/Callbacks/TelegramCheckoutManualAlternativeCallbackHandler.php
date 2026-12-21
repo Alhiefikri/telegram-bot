@@ -13,6 +13,7 @@ use App\Services\Telegram\TelegramCallbackStage;
 use App\Services\Telegram\TelegramLocale;
 use App\Services\Telegram\TelegramOutboundEffectDispatcher;
 use App\Services\Telegram\TelegramOutboundEffectService;
+use App\Support\PaymentProvider;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 
@@ -56,8 +57,9 @@ final class TelegramCheckoutManualAlternativeCallbackHandler implements Telegram
             return true;
         }
         $key = 'telegram:checkout-manual:'.$context->customer->id.':'.$payment->id;
+        $isKlikQris = $payment->provider === PaymentProvider::KLIKQRIS;
         try {
-            Cache::lock($key.':lock', 60)->block(1, function () use ($context, $payment, $matches, $key): void {
+            Cache::lock($key.':lock', 60)->block(1, function () use ($context, $payment, $matches, $key, $isKlikQris): void {
                 $state = Cache::get($key);
                 if ($matches[1] === 'ask') {
                     if (! $this->matchesSource($context, $payment->order) || ! $this->alternatives->isEligible($payment->order, $payment)) {
@@ -70,11 +72,17 @@ final class TelegramCheckoutManualAlternativeCallbackHandler implements Telegram
 
                         return;
                     }
+                    $backLabel = $isKlikQris
+                        ? $this->locale->translate($context->customer, 'menu.back')
+                        : $this->locale->translate($context->customer, 'payment.manual_alternative.back');
+                    $secondaryActions = [['text' => $backLabel, 'callback_data' => 'checkout-manual:back:'.$payment->id]];
+                    if (! $isKlikQris) {
+                        $secondaryActions[] = ['text' => $this->locale->translate($context->customer, 'payment.manual_alternative.check'), 'callback_data' => 'checkout-manual:check:'.$payment->id];
+                    }
                     $response = $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'payment.manual_alternative.confirmation'), [
                         'inline_keyboard' => [
                             [['text' => $this->locale->translate($context->customer, 'payment.manual_alternative.confirm'), 'callback_data' => 'checkout-manual:confirm:'.$payment->id]],
-                            [['text' => $this->locale->translate($context->customer, 'payment.manual_alternative.back'), 'callback_data' => 'checkout-manual:back:'.$payment->id],
-                                ['text' => $this->locale->translate($context->customer, 'payment.manual_alternative.check'), 'callback_data' => 'checkout-manual:check:'.$payment->id]],
+                            $secondaryActions,
                         ],
                     ]);
                     $messageId = data_get($response, 'result.message_id');
@@ -134,13 +142,13 @@ final class TelegramCheckoutManualAlternativeCallbackHandler implements Telegram
                 }
                 $this->answer($context, match ($result['status']) {
                     'paid' => 'paid',
-                    'unknown' => 'blocked',
+                    'unknown' => $isKlikQris ? 'klikqris_blocked' : 'blocked',
                     default => 'unavailable',
                 });
             });
         } catch (\Throwable $exception) {
             report($exception);
-            $this->answer($context, 'blocked');
+            $this->answer($context, $isKlikQris ? 'klikqris_blocked' : 'blocked');
         }
 
         return true;
@@ -164,6 +172,9 @@ final class TelegramCheckoutManualAlternativeCallbackHandler implements Telegram
 
     private function answer(TelegramCallbackContext $context, string $key): void
     {
-        $this->bot->answerCallbackQuery($context->callbackQueryId, $this->locale->translate($context->customer, 'payment.manual_alternative.'.$key));
+        $text = $key === 'klikqris_blocked'
+            ? $this->locale->translate($context->customer, 'payment.klikqris.retry.manual_blocked')
+            : $this->locale->translate($context->customer, 'payment.manual_alternative.'.$key);
+        $this->bot->answerCallbackQuery($context->callbackQueryId, $text);
     }
 }

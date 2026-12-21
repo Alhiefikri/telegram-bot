@@ -11,6 +11,7 @@ use App\Models\PaymentBscDetail;
 use App\Services\Bsc\BscReadiness;
 use App\Services\Checkout\PaymentProviderResolver;
 use App\Services\Checkout\PaymentProviderSelection;
+use App\Services\KlikQris\KlikQrisCreatePreRequestException;
 use App\Services\KlikQris\KlikQrisNativeQrisOutcome;
 use App\Services\KlikQris\KlikQrisNativeQrisService;
 use App\Services\KlikQris\KlikQrisQrisImage;
@@ -108,6 +109,8 @@ class TelegramCheckoutIntents
         try {
             try {
                 $result = $this->klikQris->lifecycle($payment);
+            } catch (KlikQrisCreatePreRequestException) {
+                return $this->sendKlikQrisRetryState($chatId, $order, KlikQrisNativeQrisOutcome::InvalidProviderResult, $locale);
             } catch (Throwable $exception) {
                 throw new TelegramOutboundPreSendException('KlikQRIS checkout preparation failed before Telegram delivery.', $exception);
             }
@@ -122,17 +125,16 @@ class TelegramCheckoutIntents
         $payment->refresh();
         try {
             $imageContents = $this->klikQrisImages->contents($payable);
-        } catch (InvalidArgumentException $exception) {
+        } catch (InvalidArgumentException) {
             try {
                 $recoveredPayable = $this->klikQris->recoverPresentationImage($payment);
             } catch (Throwable $recoveryException) {
                 throw new TelegramOutboundPreSendException('KlikQRIS QR presentation recovery failed before Telegram delivery.', $recoveryException);
             }
-            if ($recoveredPayable === null) {
-                throw $exception;
+            $imageContents = $recoveredPayable?->fallbackImageContents();
+            if ($imageContents === null) {
+                return $this->sendKlikQrisRetryState($chatId, $order, KlikQrisNativeQrisOutcome::InvalidProviderResult, $locale);
             }
-
-            $imageContents = $this->klikQrisImages->contents($recoveredPayable, preferFallback: true);
         }
 
         return $this->sendPaymentInstruction(
@@ -290,11 +292,9 @@ class TelegramCheckoutIntents
 
     private function sendKlikQrisRetryState(string $chatId, Order $order, KlikQrisNativeQrisOutcome $outcome, string $locale): array
     {
-        return $this->bot->sendMessage(
-            $chatId,
-            $this->paymentInstructions->klikQrisRetry($order, $outcome, $locale),
-            $this->paymentInstructions->automaticQrisActions($order, null, $locale),
-        );
+        $notice = $this->paymentInstructions->klikQrisRetry($order, $outcome, $locale);
+
+        return $this->bot->sendMessage($chatId, $notice['text'], $notice['reply_markup']);
     }
 
     public function binancePayEnabled(): bool

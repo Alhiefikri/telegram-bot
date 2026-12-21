@@ -24,9 +24,14 @@ final class KlikQrisStatusDiagnosticTest extends TestCase
             'identity mismatch' => ['KlikQRIS order_id mismatch.', 'status_order_id_mismatch'],
             'principal mismatch' => ['KlikQRIS amount mismatch.', 'status_amount_mismatch'],
             'payable mismatch' => ['KlikQRIS total_amount mismatch.', 'status_total_amount_mismatch'],
+            'provider mismatch' => ['KlikQRIS provider mismatch.', 'status_provider_mismatch'],
             'missing identity' => ['KlikQRIS order_id is required.', 'status_order_id_missing'],
+            'missing status' => ['KlikQRIS status is required.', 'status_missing'],
             'unsupported status' => ['KlikQRIS status is unsupported.', 'status_unsupported'],
+            'missing response data' => ['KlikQRIS payload data is required.', 'status_data_missing'],
             'missing amount' => ['KlikQRIS amount must be an integer or decimal string.', 'status_amount_invalid'],
+            'non-positive or fractional amount' => ['KlikQRIS amount must be a positive whole-rupiah value.', 'status_amount_invalid'],
+            'amount overflow' => ['KlikQRIS amount exceeds supported integer range.', 'status_amount_invalid'],
         ];
     }
 
@@ -44,5 +49,16 @@ final class KlikQrisStatusDiagnosticTest extends TestCase
 
         $this->assertSame('status_response_invalid', $failure->diagnosticCode());
         $this->assertStringNotContainsString('private-marker', $failure->diagnosticCode());
+    }
+
+    public function test_http_status_takes_precedence_over_nested_payload_failure(): void
+    {
+        $failure = new KlikQrisStatusResponseException(
+            'private-response-marker',
+            httpStatus: 503,
+            previous: new UnexpectedValueException('KlikQRIS payload data is required.'),
+        );
+
+        $this->assertSame('status_http_503', $failure->diagnosticCode());
     }
 }

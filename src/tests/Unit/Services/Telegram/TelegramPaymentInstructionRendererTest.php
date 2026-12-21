@@ -2,16 +2,19 @@
 
 namespace Tests\Unit\Services\Telegram;
 
+use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Models\BscPaymentReceiver;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
 use App\Models\PaymentBscDetail;
+use App\Models\TelegramUiIcon;
 use App\Services\KlikQris\KlikQrisNativeQrisOutcome;
 use App\Services\KlikQris\KlikQrisPayableNativeQris;
 use App\Services\Pakasir\PakasirQrisTransaction;
 use App\Services\Sakurupiah\SakurupiahInvoiceOutcome;
+use App\Services\Telegram\CustomEmojiCapability;
 use App\Services\Telegram\TelegramPaymentInstruction;
 use App\Services\Telegram\TelegramPaymentInstructionRenderer;
 use App\Services\Telegram\TelegramProductNameRenderer;
@@ -346,6 +349,7 @@ class TelegramPaymentInstructionRendererTest extends TestCase
             new TelegramTranslationCatalog($translator, app(TelegramUiIcons::class)),
             app(TelegramProductNameRenderer::class),
             app(TelegramTopUpSupport::class),
+            app(TelegramUiIcons::class),
         );
         $order = $this->orderWithItems(CarbonImmutable::parse('2026-08-04 16:30:00', 'Asia/Jakarta'));
 
@@ -486,7 +490,7 @@ class TelegramPaymentInstructionRendererTest extends TestCase
         $payable = KlikQrisPayableNativeQris::fromPayment($payment);
 
         $instruction = $this->renderer()->klikQris($order, $payable, 'qris-png:klikqris', 'ms');
-        $retry = $this->renderer()->klikQrisRetry($order, KlikQrisNativeQrisOutcome::ProviderTotalPending, 'ms');
+        $retry = $this->renderer()->klikQrisRetry($order, KlikQrisNativeQrisOutcome::ProviderTotalPending, 'ms')['text'];
 
         $this->assertCaptionIncludes($instruction, [
             '✅ Checkout QRIS berjaya dibuat',
@@ -498,6 +502,121 @@ class TelegramPaymentInstructionRendererTest extends TestCase
         $this->assertStringContainsString('Jangan bayar jumlah produk sahaja', $retry);
         $this->assertStringContainsString('Semak Bayaran', json_encode($instruction->replyMarkup) ?: '');
         $this->assertStringContainsString('Batalkan Pesanan', json_encode($instruction->replyMarkup) ?: '');
+    }
+
+    #[DataProvider('klikQrisUnavailableOutcomes')]
+    public function test_klikqris_notice_explains_the_outcome_without_a_payment_action(
+        KlikQrisNativeQrisOutcome $outcome,
+        string $reason,
+    ): void {
+        $order = Order::factory()->create();
+
+        $notice = $this->renderer()->klikQrisRetry($order, $outcome, 'en');
+
+        $this->assertStringContainsString($reason, $notice['text']);
+        $this->assertStringContainsString($order->invoice_number, $notice['text']);
+        $this->assertStringContainsString('Manual QR is not available for this invoice', $notice['text']);
+        $this->assertStringNotContainsString('Check Payment', $notice['text']);
+        $this->assertSame([[
+            ['text' => '❌ Cancel Order', 'callback_data' => 'buyer:cancel-pending:'.$order->id],
+        ]], $notice['reply_markup']['inline_keyboard']);
+        $this->assertSame([], $this->qrCodes->renderedContents);
+    }
+
+    public static function klikQrisUnavailableOutcomes(): array
+    {
+        return [
+            'still creating' => [KlikQrisNativeQrisOutcome::Creating, 'Your automatic QR is still being created'],
+            'status not confirmed' => [KlikQrisNativeQrisOutcome::RecoveryPending, 'could not confirm that your automatic QR was created'],
+            'amount not confirmed' => [KlikQrisNativeQrisOutcome::ProviderTotalPending, 'The final payable amount has not been confirmed'],
+            'QR cannot be displayed' => [KlikQrisNativeQrisOutcome::InvalidProviderResult, 'The automatic QR could not be displayed'],
+        ];
+    }
+
+    #[DataProvider('klikQrisExpiredLocales')]
+    public function test_klikqris_expiry_notice_never_offers_manual_qr_or_cancel(string $locale, string $warning): void
+    {
+        config()->set('services.telegram.admin_telegram_chat_id', '999');
+        $order = $this->klikQrisOrderWithPendingPayment();
+
+        $notice = $this->renderer()->klikQrisRetry($order, KlikQrisNativeQrisOutcome::Expired, $locale);
+
+        $this->assertStringContainsString($warning, $notice['text']);
+        $this->assertStringContainsString($order->invoice_number, $notice['text']);
+        $this->assertSame([], $notice['reply_markup']);
+    }
+
+    public static function klikQrisExpiredLocales(): array
+    {
+        return [
+            'Indonesian' => ['id', 'Jangan bayar QR ini'],
+            'English' => ['en', 'Do not pay it'],
+            'Malay' => ['ms', 'Jangan bayar QR ini'],
+        ];
+    }
+
+    #[DataProvider('ineligibleKlikQrisManualAlternatives')]
+    public function test_klikqris_retry_hides_manual_option_for_ineligible_payments(array $paymentOverrides, string $adminChat): void
+    {
+        $this->travelTo('2026-07-04 16:00:00 Asia/Jakarta');
+        config()->set('services.telegram.admin_telegram_chat_id', $adminChat);
+        $order = $this->klikQrisOrderWithPendingPayment($paymentOverrides);
+
+        $notice = $this->renderer()->klikQrisRetry($order, KlikQrisNativeQrisOutcome::RecoveryPending, 'id');
+
+        $this->assertStringContainsString('QR Manual tidak tersedia untuk invoice ini', $notice['text']);
+        $this->assertStringNotContainsString('tekan Gunakan QR Manual', $notice['text']);
+        $this->assertSame(['buyer:cancel-pending:'.$order->id], array_column(array_merge(...$notice['reply_markup']['inline_keyboard']), 'callback_data'));
+    }
+
+    public static function ineligibleKlikQrisManualAlternatives(): array
+    {
+        return [
+            'no owner chat for manual review' => [[], ''],
+            'already paid' => [['status' => PaymentStatus::Paid], '999'],
+            'not a QR method' => [['method' => 'VA'], '999'],
+            'amount differs from order' => [['amount' => 7999], '999'],
+            'provider deadline reached' => [['provider_expires_at' => '2026-07-04 16:00:00'], '999'],
+        ];
+    }
+
+    public function test_klikqris_manual_button_uses_saved_unicode_when_premium_icons_are_unavailable(): void
+    {
+        config()->set('services.telegram.admin_telegram_chat_id', '999');
+        $order = $this->klikQrisOrderWithPendingPayment();
+        $icon = TelegramUiIcon::query()->where('key', 'menu.manual_qr')->sole();
+        $icon->update(['fallback_emoji' => '🪙', 'custom_emoji_id' => '5368324170671202286']);
+        app(CustomEmojiCapability::class)->markUnavailable('Premium icon unavailable');
+
+        $notice = $this->renderer()->klikQrisRetry($order, KlikQrisNativeQrisOutcome::RecoveryPending, 'ms');
+
+        $this->assertSame([
+            'text' => '🪙 Gunakan QR Manual',
+            'callback_data' => 'checkout-manual:ask:'.$order->payments()->sole()->id,
+        ], $notice['reply_markup']['inline_keyboard'][0][0]);
+        $this->assertStringContainsString('disemak oleh pemilik kedai', $notice['text']);
+    }
+
+    private function klikQrisOrderWithPendingPayment(array $paymentOverrides = []): Order
+    {
+        $deadline = now()->addMinutes(15);
+        $order = Order::factory()->create([
+            'order_status' => OrderStatus::PendingPayment,
+            'payment_status' => PaymentStatus::Pending,
+            'currency' => 'IDR',
+            'total_amount' => 8000,
+            'expires_at' => $deadline,
+        ]);
+        Payment::factory()->for($order)->create(array_replace([
+            'provider' => 'klikqris',
+            'method' => 'QRIS',
+            'currency' => 'IDR',
+            'amount' => 8000,
+            'status' => PaymentStatus::Pending,
+            'expired_at' => $deadline,
+        ], $paymentOverrides));
+
+        return $order;
     }
 
     public function test_sakurupiah_presentation_pending_retry_copy_warns_without_provider_data(): void

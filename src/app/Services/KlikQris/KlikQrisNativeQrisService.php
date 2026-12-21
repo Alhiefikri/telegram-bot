@@ -59,6 +59,8 @@ class KlikQrisNativeQrisService
 
     private const OWNER_ALERT_TERMINAL_STATE = 'terminal';
 
+    private const OWNER_ALERT_RECOVERY_FAILURE_STATE = 'status_recovery_failed';
+
     public function __construct(
         private readonly KlikQrisProviderAdapter $provider,
         private readonly KlikQrisPaymentEventLogger $events,
@@ -112,10 +114,7 @@ class KlikQrisNativeQrisService
     }
 
     /**
-     * Observe the current lifecycle state and return an owner alert only when
-     * the state is actionable and its retry policy has been met. This stays in
-     * the lifecycle module so customer-facing callers never inspect Payment
-     * persistence fields or maintain a second retry counter.
+     * Return an alert only after the lifecycle records enough failed recovery checks.
      */
     public function ownerAlert(Payment $payment): ?KlikQrisOwnerAlert
     {
@@ -125,11 +124,14 @@ class KlikQrisNativeQrisService
             $outcome = $payment->status === PaymentStatus::Pending
                 ? $this->classifyPersisted($payment)->outcome()
                 : null;
-            $state = $outcome?->value ?? self::OWNER_ALERT_TERMINAL_STATE;
-            $observation = $this->events->observeOwnerAlert($payment, $state);
+            $state = $this->ownerAlertState($outcome);
+            $observation = $outcome === KlikQrisNativeQrisOutcome::RecoveryPending
+                ? $this->events->currentOwnerAlertObservation($payment, $state)
+                : $this->events->observeOwnerAlert($payment, $state);
 
             if ($outcome === null
                 || ! $this->isOwnerActionableOutcome($outcome)
+                || $observation === null
                 || $observation['alreadyAlerted']
                 || ($outcome === KlikQrisNativeQrisOutcome::RecoveryPending
                     && $observation['observations'] < $this->ownerAlertRetryBudget())) {
@@ -148,6 +150,15 @@ class KlikQrisNativeQrisService
         return $alert instanceof KlikQrisOwnerAlert ? $alert : null;
     }
 
+    private function ownerAlertState(?KlikQrisNativeQrisOutcome $outcome): string
+    {
+        return match ($outcome) {
+            KlikQrisNativeQrisOutcome::RecoveryPending => self::OWNER_ALERT_RECOVERY_FAILURE_STATE,
+            null => self::OWNER_ALERT_TERMINAL_STATE,
+            default => $outcome->value,
+        };
+    }
+
     /**
      * Deliver an owner alert while holding the same Payment lock as lifecycle,
      * callback, and reconciliation work. The delivery marker is written only
@@ -164,9 +175,10 @@ class KlikQrisNativeQrisService
 
         try {
             $payment->refresh();
+            $state = $this->ownerAlertState($alert->outcome());
             if ($payment->status !== PaymentStatus::Pending
                 || $this->classifyPersisted($payment)->outcome() !== $alert->outcome()
-                || ! $this->events->ownerAlertNeedsDelivery($payment, $alert->outcome()->value, $alert->observations())) {
+                || ! $this->events->ownerAlertNeedsDelivery($payment, $state, $alert->observations())) {
                 return false;
             }
 
@@ -174,7 +186,7 @@ class KlikQrisNativeQrisService
 
             return $this->events->markOwnerAlertDelivered(
                 $payment,
-                $alert->outcome()->value,
+                $state,
                 $alert->observations(),
             );
         } finally {
@@ -350,14 +362,12 @@ class KlikQrisNativeQrisService
         // Discovery metadata must not refresh the terminal-history lookback.
         $this->lifecycleCoordinator->withLockedOrderPayment($payment, function (Order $order, Payment $lockedPayment): void {
             $failures = min(3, (int) $lockedPayment->klikqris_status_failure_count + 1);
-            $delay = match ($failures) {
-                1 => 300,
-                2 => 1800,
-                default => 86_400,
-            };
+            $recoveringCheckout = $lockedPayment->status === PaymentStatus::Pending
+                && $lockedPayment->provider_create_state === 'recovery_unconfirmed';
+            $delays = $recoveringCheckout ? [1 => 60, 2 => 120, 3 => 300] : [1 => 300, 2 => 1800, 3 => 86_400];
             Payment::withoutTimestamps(fn () => $lockedPayment->forceFill([
                 'klikqris_status_failure_count' => $failures,
-                'klikqris_status_next_check_at' => now()->addSeconds($delay),
+                'klikqris_status_next_check_at' => now()->addSeconds($delays[$failures]),
                 'klikqris_status_last_error' => 'status_http_404',
             ])->save());
         });
@@ -823,9 +833,11 @@ class KlikQrisNativeQrisService
      */
     private function recoverCreationOutcome(Payment $payment, bool $throwFailure = false, bool $hardened = true): array
     {
+        $statusConfirmed = false;
         try {
             $transaction = $this->provider->transactionStatus($payment);
             $transaction->assertMatches($payment);
+            $statusConfirmed = true;
             if (! $this->persistCreatedTransaction($payment, $transaction, $hardened)) {
                 $this->markCreationOutcomeUnknown($payment, new RuntimeException('Order is no longer pending payment.'));
 
@@ -835,7 +847,7 @@ class KlikQrisNativeQrisService
                 ];
             }
         } catch (Throwable $exception) {
-            $this->markRecoveryUnconfirmed($payment, $exception);
+            $this->markRecoveryUnconfirmed($payment, $exception, statusCheckFailed: ! $statusConfirmed);
             $payment->refresh();
 
             if ($throwFailure) {
@@ -1128,11 +1140,11 @@ class KlikQrisNativeQrisService
         $payment->refresh();
     }
 
-    private function markRecoveryUnconfirmed(Payment $payment, Throwable $exception): void
+    private function markRecoveryUnconfirmed(Payment $payment, Throwable $exception, bool $statusCheckFailed): void
     {
         $diagnostic = $this->recoveryDiagnostic($exception);
 
-        $this->lifecycleCoordinator->withLockedOrderPayment($payment, function (Order $order, Payment $lockedPayment) use ($diagnostic): void {
+        $this->lifecycleCoordinator->withLockedOrderPayment($payment, function (Order $order, Payment $lockedPayment) use ($diagnostic, $statusCheckFailed): void {
             if ($this->hasPayablePersistedQris($lockedPayment)) {
                 return;
             }
@@ -1141,6 +1153,9 @@ class KlikQrisNativeQrisService
                 'provider_create_state' => 'recovery_unconfirmed',
                 'provider_create_last_error' => $diagnostic,
             ]);
+            if ($statusCheckFailed && $lockedPayment->status === PaymentStatus::Pending) {
+                $this->events->observeOwnerAlert($lockedPayment, self::OWNER_ALERT_RECOVERY_FAILURE_STATE);
+            }
         });
 
         $payment->refresh();

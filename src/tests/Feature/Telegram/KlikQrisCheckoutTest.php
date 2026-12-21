@@ -14,6 +14,7 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\TelegramOutboundEffect;
+use App\Models\TelegramUiIcon;
 use App\Services\Checkout\CheckoutPostCreationBehavior;
 use App\Services\KlikQris\KlikQrisNativeQrisLifecycleResult;
 use App\Services\KlikQris\KlikQrisNativeQrisService;
@@ -26,6 +27,8 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Tests\Support\KlikQrisSandboxScenarios;
 use Tests\Support\TelegramBotTestSupport;
@@ -187,7 +190,9 @@ class KlikQrisCheckoutTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString($fallbackImage, json_encode($payment->fresh()->provider_payload, JSON_THROW_ON_ERROR));
     }
 
-    public function test_existing_production_payable_recovers_qris_image_from_status_after_bad_qris_url(): void
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_existing_production_payable_uses_a_recovered_image_or_sends_the_no_qr_notice(bool $canRecover): void
     {
         $this->travelTo('2026-08-13 10:10:00 UTC');
         KlikQrisSandboxScenarios::configureReadyProduction();
@@ -233,7 +238,7 @@ class KlikQrisCheckoutTest extends TelegramBotTestSupport
                 'total_amount' => '1016.00',
                 'status' => 'PENDING',
                 'qris_url' => $qrisUrl,
-                'qris_image' => $fallbackImage,
+                'qris_image' => $canRecover ? $fallbackImage : null,
                 'expired_at' => $expiresAt->toISOString(),
                 'signature' => 'production-signature',
             ]], 200),
@@ -241,11 +246,20 @@ class KlikQrisCheckoutTest extends TelegramBotTestSupport
 
         (new SendKlikQrisCheckoutInstructions($order->id))->handle(app(TelegramCheckoutIntents::class));
 
-        $sendPhotos = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendPhoto'));
-        $this->assertCount(1, $sendPhotos);
-        $this->assertStringContainsString("\x89PNG\r\n\x1A\nproduction-retry-fallback", $sendPhotos->first()[0]->body());
         Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/qris/status/INV-KLIK-PROD-RETRY'));
         $this->assertStringNotContainsString($fallbackImage, json_encode($payment->fresh()->provider_payload, JSON_THROW_ON_ERROR));
+        $sendPhotos = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendPhoto'));
+        if (! $canRecover) {
+            $this->assertCount(0, $sendPhotos);
+            $notice = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
+            $this->assertStringContainsString('The automatic QR could not be displayed', $notice['text']);
+            $this->assertStringNotContainsString('Check Payment', $notice->body());
+
+            return;
+        }
+
+        $this->assertCount(1, $sendPhotos);
+        $this->assertStringContainsString("\x89PNG\r\n\x1A\nproduction-retry-fallback", $sendPhotos->first()[0]->body());
     }
 
     public function test_base64_only_create_is_never_sent_and_job_sends_retry_state_until_recovery(): void
@@ -300,13 +314,67 @@ class KlikQrisCheckoutTest extends TelegramBotTestSupport
         $this->assertCount(1, $sendMessages);
         $messageRequest = $sendMessages->first()[0];
         $this->assertStringContainsString('final payable amount', $messageRequest->body());
-        $this->assertStringContainsString('Check Payment', $messageRequest->body());
+        $this->assertStringNotContainsString('Check Payment', $messageRequest->body());
+        $this->assertStringContainsString('Manual QR is not available', $messageRequest->body());
         $this->assertStringNotContainsString($base64, $messageRequest->body());
         $this->assertStringNotContainsString('MERCHANT_SECRET_TELEGRAM', $messageRequest->body());
         $this->assertNotNull($order->fresh()->manual_checkout_customer_notified_at);
         $effect = TelegramOutboundEffect::query()->sole();
         $this->assertSame('retry_notice_sent', $effect->outcome_metadata['delivery_outcome'] ?? null);
         $this->assertSame('sendMessage', $effect->outcome_metadata['delivery_method'] ?? null);
+    }
+
+    #[DataProvider('recoveryLocales')]
+    public function test_missing_qr_offers_manual_qr_with_saved_icon_and_no_check_payment_button(
+        string $locale,
+        string $reason,
+        string $manualLabel,
+        string $ownerInstructions,
+    ): void {
+        KlikQrisSandboxScenarios::configureReadySandbox();
+        ManualPaymentSetting::create(['admin_telegram_chat_id' => '999', 'is_active' => true]);
+        $icon = TelegramUiIcon::query()->buttonSlots()->where('key', 'menu.manual_qr')->sole();
+        $icon->update(['custom_emoji_id' => '5368324170671202286']);
+        $this->fakeTelegramHttp([
+            'https://klikqris.com/api/sandbox/qris/create' => Http::response([], 503),
+        ]);
+        $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => $locale]);
+        $order = Order::factory()->for($customer)->create([
+            'order_status' => OrderStatus::PendingPayment,
+            'payment_status' => PaymentStatus::Pending,
+            'currency' => 'IDR',
+            'total_amount' => 8000,
+            'expires_at' => now()->addMinutes(15),
+        ]);
+        $payment = KlikQrisSandboxScenarios::klikQrisPayment([
+            'order_id' => $order->id,
+            'method' => 'QRIS',
+            'amount' => 8000,
+        ]);
+
+        (new SendKlikQrisCheckoutInstructions($order->id))->handle(app(TelegramCheckoutIntents::class));
+
+        $request = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
+        $this->assertStringContainsString($reason, $request['text']);
+        $this->assertStringContainsString($ownerInstructions, $request['text']);
+        $buttons = collect($request['reply_markup']['inline_keyboard'])->collapse();
+        $this->assertSame([
+            'checkout-manual:ask:'.$payment->id,
+            'buyer:cancel-pending:'.$order->id,
+        ], $buttons->pluck('callback_data')->all());
+        $this->assertSame($manualLabel, $buttons->first()['text']);
+        $this->assertSame($icon->custom_emoji_id, $buttons->first()['icon_custom_emoji_id']);
+        $this->assertSame('primary', $buttons->first()['style']);
+        Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/sendPhoto'));
+    }
+
+    public static function recoveryLocales(): array
+    {
+        return [
+            'Indonesian' => ['id', 'belum bisa memastikan QR otomatis berhasil dibuat', 'Gunakan QR Manual', 'diperiksa owner toko'],
+            'English' => ['en', 'could not confirm that your automatic QR was created', 'Use Manual QR', 'store owner to verify'],
+            'Malay' => ['ms', 'belum dapat mengesahkan bahawa QR automatik berjaya dijana', 'Gunakan QR Manual', 'disemak oleh pemilik kedai'],
+        ];
     }
 
     public function test_customer_order_check_redispatches_qris_after_initial_retry_notice(): void

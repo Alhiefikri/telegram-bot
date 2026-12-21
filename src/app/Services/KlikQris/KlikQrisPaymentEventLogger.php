@@ -104,6 +104,20 @@ class KlikQrisPaymentEventLogger
         }, 5);
     }
 
+    /** @return array{observations: int, alreadyAlerted: bool}|null */
+    public function currentOwnerAlertObservation(Payment $payment, string $state): ?array
+    {
+        $event = $this->latestOwnerAlertEvent($payment);
+        if ($event === null || data_get($event->raw_payload, 'state') !== $state) {
+            return null;
+        }
+
+        return [
+            'observations' => (int) $event->received_count,
+            'alreadyAlerted' => $event->processed_at !== null,
+        ];
+    }
+
     /**
      * Check whether the current transition still needs delivery.
      */

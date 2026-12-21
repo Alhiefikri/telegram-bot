@@ -458,19 +458,22 @@ exit 0. Ini bukti progress task lain, bukan jaminan latency production.
 `KlikQrisNativeQrisService::reconcile()` memiliki policy ini di bawah lock
 Payment existing, bukan lifecycle/queue kedua:
 
-| HTTP 404 berturut dalam episode | Delay sebelum discovery berikut |
-| --- | --- |
-| 1 | 5 menit |
-| 2 | 30 menit |
-| 3 dan seterusnya | 24 jam |
+| HTTP 404 berturut dalam episode | Checkout pending dengan create belum terkonfirmasi | Payment lainnya |
+| --- | --- | --- |
+| 1 | 1 menit | 5 menit |
+| 2 | 2 menit | 30 menit |
+| 3 dan seterusnya | 5 menit | 24 jam |
 
 Migration additive menyimpan `klikqris_status_failure_count` (tier jenuh di 3),
 `klikqris_status_next_check_at`, dan `klikqris_status_last_error` pada Payment.
 Metadata tidak memperbarui `updated_at`, sehingga tidak memperpanjang history
 lookback sebagai efek samping. Cache loss, cursor wrap dan `--after` tidak
-mereset delay. Setelah dua retry cepat, discovery dibatasi satu lookup per
-hari per row, masih tunduk pada kuota kelas/deadline global; ini bukan
-pernyataan bahwa unresolved money selesai.
+mereset delay. Checkout yang masih menunggu QR diberi jeda lebih pendek
+supaya status bisa diperiksa lagi sebelum order kedaluwarsa. Kandidat lain
+dibatasi satu lookup per hari setelah dua retry awal. Semua lookup tetap
+tunduk pada kuota kelas/deadline global. Notifikasi owner menghitung cek
+status pemulihan yang gagal, bukan observasi status lokal atau kegagalan
+create awal.
 
 Order, Payment status, inventory, signature, payload dan event historis tidak
 diubah oleh HTTP 404. History yang pernah gagal tetap dapat ditemukan setelah

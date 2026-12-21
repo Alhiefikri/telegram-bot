@@ -47,6 +47,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\KlikQrisSandboxScenarios;
 use Tests\Support\TelegramBotTestSupport;
 
 class CheckoutManualAlternativeTest extends TelegramBotTestSupport
@@ -259,6 +260,44 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $handler->handle($this->context($customer, $payment, 'confirm', 123457));
         $handler->handle($this->context($customer, $payment, 'confirm', 123457));
         $this->assertSame(2, $order->payments()->count());
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/deleteMessage') && (int) $request['message_id'] === 700);
+    }
+
+    public function test_klikqris_manual_confirmation_waits_for_a_definite_unpaid_status(): void
+    {
+        KlikQrisSandboxScenarios::configureReadySandbox();
+        Queue::fake();
+        [$customer, $order, $payment] = $this->checkoutFixture();
+        $payment->update([
+            'provider' => 'klikqris',
+            'method' => 'QRIS',
+            'provider_create_state' => 'recovery_unconfirmed',
+            'provider_reference' => null,
+            'provider_payload' => null,
+            'provider_total_payment' => null,
+        ]);
+        Http::fake([
+            'https://klikqris.com/api/sandbox/qris/status/*' => Http::sequence()
+                ->push([], 404)
+                ->push(KlikQrisSandboxScenarios::statusPayload($payment, [
+                    'status' => 'PENDING',
+                    'expired_at' => now()->addMinutes(10)->toISOString(),
+                ])),
+        ]);
+        $handler = app(TelegramCheckoutManualAlternativeCallbackHandler::class);
+        $handler->handle($this->context($customer, $payment, 'ask', 700));
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && ! str_contains($request->body(), 'checkout-manual:check:'));
+
+        $handler->handle($this->context($customer, $payment, 'confirm', 123457));
+        $this->assertSame(1, $order->payments()->count());
+        $this->assertNull($payment->fresh()->manual_alternative_at);
+        Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/deleteMessage'));
+
+        $handler->handle($this->context($customer, $payment, 'confirm', 123457));
+        $manual = $order->payments()->where('provider', 'manual')->sole();
+        $this->assertSame($payment->id, $manual->manual_alternative_for_payment_id);
+        $this->assertSame(PaymentStatus::Pending, $manual->status);
         Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/deleteMessage') && (int) $request['message_id'] === 700);
     }
 

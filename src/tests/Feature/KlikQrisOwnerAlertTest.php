@@ -7,6 +7,7 @@ use App\Enums\PaymentStatus;
 use App\Jobs\SendTelegramReceipt;
 use App\Models\ManualPaymentSetting;
 use App\Models\Payment;
+use App\Services\KlikQris\KlikQrisNativeQrisService;
 use App\Support\PaymentProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
@@ -44,16 +45,31 @@ class KlikQrisOwnerAlertTest extends TestCase
     public function test_recovery_pending_alerts_only_after_the_retry_budget_is_exhausted(): void
     {
         config()->set('services.klikqris.recovery_alert_max_attempts', 3);
-        $payment = $this->klikQrisPayment(['merchant_ref' => 'KLIK-BUDGET']);
-        $this->fakeProvider($payment);
-        $this->statusOutage();
+        $payment = $this->klikQrisPayment([
+            'merchant_ref' => 'KLIK-BUDGET',
+            'provider_total_payment' => null,
+            'provider_payload' => null,
+            'provider_create_state' => null,
+        ]);
+        Http::fake([
+            'https://klikqris.com/api/sandbox/qris/create' => Http::response([], 503),
+            'https://klikqris.com/api/sandbox/qris/status/*' => Http::response([], 404),
+            'https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 1]]),
+        ]);
+        $service = app(KlikQrisNativeQrisService::class);
+        $service->lifecycle($payment);
+        $this->assertNull($service->ownerAlert($payment));
 
+        $this->artisan('klikqris:reconcile --chunk=100')->assertExitCode(1);
+        $this->assertNull($service->ownerAlert($payment));
+        $this->assertNull($service->ownerAlert($payment));
+        $this->assertCount(0, $this->ownerAlerts());
+
+        $this->travel(1)->minute();
         $this->artisan('klikqris:reconcile --chunk=100')->assertExitCode(1);
         $this->assertCount(0, $this->ownerAlerts());
 
-        $this->artisan('klikqris:reconcile --chunk=100')->assertExitCode(1);
-        $this->assertCount(0, $this->ownerAlerts());
-
+        $this->travel(2)->minutes();
         $this->artisan('klikqris:reconcile --chunk=100')->assertExitCode(1);
 
         $alerts = $this->ownerAlerts();
@@ -61,7 +77,11 @@ class KlikQrisOwnerAlertTest extends TestCase
         $text = (string) $alerts->first()[0]['text'];
         $this->assertStringContainsString('KlikQRIS butuh keputusan owner', $text);
         $this->assertStringContainsString($payment->order->invoice_number, $text);
-        $this->assertStringContainsString('Percobaan pemulihan: 3x, batas 3x', $text);
+        $this->assertStringContainsString('Cek status gagal: 3x, ambang notifikasi 3x', $text);
+        $this->assertStringContainsString('HTTP 503 saat membuat QR', $text);
+        $this->assertStringContainsString('HTTP 404', $text);
+        $this->assertCount(3, Http::recorded(fn ($request) => str_contains($request->url(), '/qris/status/')));
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), '/qris/create')));
     }
 
     public function test_repeated_recovery_pending_passes_are_deduplicated_but_a_new_transition_alerts_again(): void

@@ -95,11 +95,11 @@ class TelegramKlikQrisRecoveryEscalator
         }
 
         if ($outcome === KlikQrisNativeQrisOutcome::RecoveryPending) {
-            $lines[] = $this->uiIcons->renderLegacyIcons('🔁 Percobaan pemulihan: ').$alert->observations().'x, batas '.$alert->retryBudget().'x';
+            $lines[] = $this->uiIcons->renderLegacyIcons('🔁 Cek status gagal: ').$alert->observations().'x, ambang notifikasi '.$alert->retryBudget().'x';
         }
 
         $lines[] = '';
-        $lines[] = 'Cek dashboard KlikQRIS lalu putuskan sendiri apakah Payment Provider Switch perlu diubah. Sistem tidak mengganti provider dan tidak membuat pembayaran manual otomatis.';
+        $lines[] = 'Cek transaksi ini di dashboard KlikQRIS sebelum mengizinkan pembayaran lain. Pertimbangkan ganti provider untuk pesanan baru jika beberapa invoice juga gagal.';
 
         return implode("\n", $lines);
     }
