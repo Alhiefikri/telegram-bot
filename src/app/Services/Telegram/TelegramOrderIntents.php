@@ -768,7 +768,7 @@ class TelegramOrderIntents
     {
         if (! $this->isSakurupiahRefreshable($payment)
             || $order->order_status !== OrderStatus::PendingPayment
-            || ! $this->sakurupiahReadiness->checkout()->isReady()) {
+            || ! $this->sakurupiahReadiness->checkout()->permitsCheckout()) {
             return null;
         }
 

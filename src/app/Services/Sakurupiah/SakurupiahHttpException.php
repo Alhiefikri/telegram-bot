@@ -33,4 +33,10 @@ final class SakurupiahHttpException extends SakurupiahProviderException
             || $status === 429
             || ($status >= 500 && $status <= 599);
     }
+
+    public function isChannelListUnavailable(): bool
+    {
+        return $this->operation === 'listChannels'
+            && ($this->httpStatus === 404 || $this->httpStatus >= 500);
+    }
 }

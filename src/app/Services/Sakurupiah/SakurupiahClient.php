@@ -252,13 +252,16 @@ final readonly class SakurupiahClient implements SakurupiahProviderAdapter
             }
 
             // The provider documents its own failure contract: an application
-            // status plus the reason in `message`. When that contract answers a
-            // non-retryable HTTP failure the request was processed and
-            // rejected, so no transport ambiguity remains. Retryable transport
-            // statuses keep the HTTP failure so a lookup can retry them.
-            $rejection = SakurupiahHttpException::isRetryableStatus($response->status())
-                ? null
-                : $this->providerFailureEnvelope($response);
+            // status plus the reason in `message`. An explicit rejection from
+            // the channel list must never authorize checkout without the list,
+            // even when the provider wraps it in a retryable HTTP status.
+            $retryableHttpFailure = SakurupiahHttpException::isRetryableStatus($response->status());
+            $rejection = ! $retryableHttpFailure || $operation === 'listChannels'
+                ? $this->providerFailureEnvelope($response)
+                : null;
+            if ($retryableHttpFailure && ! preg_match('/\A4\d{2}\z/', $rejection['status'] ?? '')) {
+                $rejection = null;
+            }
             if ($rejection !== null) {
                 throw new SakurupiahApplicationException(
                     operation: $operation,
@@ -391,7 +394,7 @@ final readonly class SakurupiahClient implements SakurupiahProviderAdapter
     private function request(): PendingRequest
     {
         return ProviderVerificationProfiles::prepareRequest(
-            Http::asForm()->acceptJson()->withToken($this->apiKey()),
+            Http::asForm()->acceptJson()->withToken($this->apiKey())->withoutRedirecting(),
             $this->positiveFloatConfig('services.sakurupiah.http_timeout_seconds', 10.0),
             $this->positiveFloatConfig('services.sakurupiah.http_connect_timeout_seconds', 3.0),
         );

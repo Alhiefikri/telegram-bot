@@ -3,7 +3,6 @@
 namespace App\Services\Checkout;
 
 use App\Exceptions\CheckoutPaymentAmountOutsideLimits;
-use App\Exceptions\CheckoutPaymentUnavailable;
 use App\Services\Checkout\PaymentPlan\SakurupiahCheckoutPaymentSnapshot;
 use App\Services\Sakurupiah\SakurupiahChannelPolicy;
 use App\Services\Sakurupiah\SakurupiahCreateInvoice;
@@ -42,14 +41,15 @@ final readonly class SakurupiahCheckoutPaymentPreparation implements CheckoutPay
         $report = $context->preflight->stateAs(SakurupiahProviderReadinessReport::class);
         $this->readiness->assertCheckoutSnapshot($report, $context->lockedSetting);
 
+        $code = SakurupiahChannelPolicy::selected($context->lockedSetting);
         $channel = $report->qrisChannel();
-        if ($channel === null || ! $channel->isQris() || ! $channel->isActive()) {
-            throw new CheckoutPaymentUnavailable('Sakurupiah QRIS checkout is not ready. Try again later or contact support.');
-        }
+        [$minimum, $maximum] = $channel === null
+            ? SakurupiahChannelPolicy::documentedLimits($code)
+            : [$channel->minimumAmount(), $channel->maximumAmount()];
 
         $amount = $context->pricing->idrTotal();
-        if ($amount < $channel->minimumAmount() || $amount > $channel->maximumAmount()) {
-            throw new CheckoutPaymentAmountOutsideLimits($channel->minimumAmount(), $channel->maximumAmount());
+        if ($amount < $minimum || $amount > $maximum) {
+            throw new CheckoutPaymentAmountOutsideLimits($minimum, $maximum);
         }
 
         $expiresAt = now()->addMinutes(15);
@@ -59,7 +59,7 @@ final readonly class SakurupiahCheckoutPaymentPreparation implements CheckoutPay
             paymentCurrency: self::PAYMENT_CURRENCY,
             amount: $amount,
             expiresAt: $expiresAt,
-            channel: $channel->code,
+            channel: $code,
         );
 
         return new CheckoutPaymentPlan(

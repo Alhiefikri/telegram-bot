@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\Sakurupiah\SakurupiahChannel;
 use App\Services\Sakurupiah\SakurupiahChannelPolicy;
+use App\Services\Sakurupiah\SakurupiahHttpException;
 use App\Services\Sakurupiah\SakurupiahProviderAdapter;
 use App\Services\Sakurupiah\SakurupiahProviderReadiness;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -24,12 +25,16 @@ final readonly class SakurupiahChannelSettings
         private AuditLogger $audit,
     ) {}
 
-    /** @return array{channels: list<SakurupiahChannel>, error: ?string} */
+    /** @return array{channels: list<SakurupiahChannel>, selectable_codes: list<string>, error: ?string, lookup_error: ?Throwable} */
     public function available(): array
     {
         $configuration = $this->readiness->configurationReport();
         if (! $configuration->isReady()) {
-            return ['channels' => [], 'error' => 'Daftar channel Sakurupiah belum tersedia. '.$configuration->configurationMessage()];
+            return [
+                'channels' => [], 'selectable_codes' => [],
+                'error' => 'Daftar channel Sakurupiah belum tersedia. '.$configuration->configurationMessage(),
+                'lookup_error' => null,
+            ];
         }
 
         try {
@@ -40,10 +45,21 @@ final readonly class SakurupiahChannelSettings
 
             return [
                 'channels' => $offered,
+                'selectable_codes' => array_column($offered, 'code'),
                 'error' => $offered === [] ? 'Tidak ada channel QRIS aktif dengan kontrak yang didukung. Muat ulang setelah konfigurasi provider diperbaiki.' : null,
+                'lookup_error' => null,
             ];
-        } catch (Throwable) {
-            return ['channels' => [], 'error' => 'Daftar channel Sakurupiah tidak dapat dimuat dengan aman. Pilihan tersimpan tidak berubah. Muat ulang untuk mencoba lagi.'];
+        } catch (Throwable $exception) {
+            $useKnownCodes = $exception instanceof SakurupiahHttpException && $exception->isChannelListUnavailable();
+
+            return [
+                'channels' => [],
+                'selectable_codes' => $useKnownCodes ? SakurupiahChannelPolicy::CHANNELS : [],
+                'error' => $useKnownCodes
+                    ? 'Daftar channel Sakurupiah tidak dapat dimuat. Owner tetap bisa memilih kode yang didukung; status aktif dan biaya belum terverifikasi.'
+                    : 'Daftar channel Sakurupiah tidak dapat dimuat dengan aman. Pilihan tersimpan tidak berubah. Muat ulang untuk mencoba lagi.',
+                'lookup_error' => $exception,
+            ];
         }
     }
 
@@ -62,7 +78,7 @@ final readonly class SakurupiahChannelSettings
                 break;
             }
         }
-        if ($candidate === null) {
+        if (! in_array($channel, $available['selectable_codes'], true)) {
             throw new PaymentProviderNotReady($available['error'] ?? 'Channel tidak aktif atau kontrak channel tidak didukung. Muat ulang pilihan channel.');
         }
 
@@ -76,7 +92,7 @@ final readonly class SakurupiahChannelSettings
             $configuration = $this->readiness->configurationReport();
             if (! $configuration->isReady()
                 || $configuration->configurationFingerprint() !== $configurationFingerprint
-                || ! $this->readiness->channelIsSelectable($candidate)
+                || ($candidate !== null && ! $this->readiness->channelIsSelectable($candidate))
             ) {
                 throw new PaymentProviderNotReady('Konfigurasi channel berubah. Muat ulang pilihan channel.');
             }
@@ -92,7 +108,8 @@ final readonly class SakurupiahChannelSettings
                 'sakurupiah_channel.updated',
                 $setting,
                 ['sakurupiah_channel' => $oldChannel, 'payment_provider_version' => $version],
-                ['sakurupiah_channel' => $channel, 'payment_provider_version' => $version + 1],
+                ['sakurupiah_channel' => $channel, 'payment_provider_version' => $version + 1]
+                    + ($candidate === null ? ['channel_list_unavailable' => true] : []),
                 $actor,
                 $ip,
             );

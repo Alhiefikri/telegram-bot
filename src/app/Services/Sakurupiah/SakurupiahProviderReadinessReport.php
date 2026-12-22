@@ -7,6 +7,8 @@ use Carbon\CarbonImmutable;
 
 final readonly class SakurupiahProviderReadinessReport
 {
+    public const CHANNEL_LIST_UNAVAILABLE = 'channel_list_unavailable';
+
     /**
      * @param  list<string>  $missing
      * @param  array<string, string>  $invalid
@@ -27,6 +29,18 @@ final readonly class SakurupiahProviderReadinessReport
     public function isReady(): bool
     {
         return $this->missing === [] && $this->invalid === [];
+    }
+
+    public function permitsCheckout(): bool
+    {
+        return $this->isReady() || $this->canUseDocumentedLimits();
+    }
+
+    public function canUseDocumentedLimits(): bool
+    {
+        return $this->failureReason === self::CHANNEL_LIST_UNAVAILABLE
+            && $this->missing === []
+            && array_keys($this->invalid) === ['SAKURUPIAH_QRIS_CHANNEL_LOOKUP'];
     }
 
     /** @return list<string> */

@@ -167,12 +167,33 @@ final class SakurupiahChannelSettingsTest extends TestCase
         ManualPaymentSetting::create(['payment_mode' => 'manual', 'is_active' => true]);
         Http::swap(new Factory);
         Http::preventStrayRequests();
-        Http::fake(fn () => Http::response(['status' => '500'], 500));
+        Http::fake(fn () => Http::response('404 Error Page', 404));
         foreach ([UserRole::Owner, UserRole::Admin] as $role) {
             $this->actingAs(User::factory()->create(['role' => $role]))->get('/admin?tab=settings&section=pembayaran')
-                ->assertOk()->assertSee('Daftar channel Sakurupiah tidak dapat dimuat dengan aman.')
-                ->assertSee('Tidak ada fallback otomatis ke channel lain.')->assertSee('disabled', false);
+                ->assertOk()->assertSee('Daftar channel Sakurupiah tidak dapat dimuat.')
+                ->assertSee('Tidak ada fallback otomatis ke channel lain.')->assertSee('value="QRIS2"', false);
         }
+    }
+
+    public function test_owner_can_save_supported_channel_when_the_list_route_returns_404(): void
+    {
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $setting = ManualPaymentSetting::create(['payment_mode' => 'klikqris', 'is_active' => true]);
+        $payment = Payment::factory()->create(['provider' => 'sakurupiah', 'sakurupiah_channel' => 'QRIS']);
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['*/list-payment.php' => Http::response('404 Error Page', 404)]);
+
+        $this->actingAs($owner)
+            ->post(route('admin.sakurupiah-channel.update'), ['sakurupiah_channel' => 'QRIS2', 'payment_provider_version' => 0])
+            ->assertSessionHasNoErrors();
+
+        $setting->refresh();
+        $this->assertSame('QRIS2', $setting->sakurupiah_channel);
+        $this->assertSame('klikqris', $setting->payment_mode);
+        $this->assertSame('QRIS', $payment->fresh()->sakurupiah_channel);
+        $this->assertTrue(AuditLog::query()->where('action', 'sakurupiah_channel.updated')->sole()->new_values['channel_list_unavailable']);
+        Http::assertSentCount(1);
     }
 
     public function test_provider_outage_does_not_double_the_dashboard_lookup_retry_budget(): void

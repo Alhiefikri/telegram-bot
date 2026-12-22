@@ -3,19 +3,26 @@
 namespace Tests\Feature;
 
 use App\Enums\SakurupiahEnvironment;
+use App\Enums\UserRole;
 use App\Exceptions\CheckoutPaymentUnavailable;
+use App\Exceptions\PaymentProviderSwitchConflict;
+use App\Models\AuditLog;
 use App\Models\Customer;
 use App\Models\InventoryMovement;
 use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
+use App\Models\User;
+use App\Services\Admin\SakurupiahChannelSettings;
 use App\Services\CartService;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\OrderCheckoutService;
 use App\Services\Sakurupiah\SakurupiahChannel;
 use App\Services\Sakurupiah\SakurupiahChannelAddition;
+use App\Services\Sakurupiah\SakurupiahHttpException;
 use App\Services\Sakurupiah\SakurupiahInvoiceLifecycleService;
+use App\Services\Sakurupiah\SakurupiahProviderAdapter;
 use App\Services\Sakurupiah\SakurupiahProviderException;
 use App\Services\Sakurupiah\SakurupiahProviderReadiness;
 use App\Services\Sakurupiah\SakurupiahRequestBackpressure;
@@ -24,6 +31,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\PostgresTestDatabase;
 use Tests\Support\QrisTestPayload;
@@ -137,7 +145,33 @@ class SakurupiahCheckoutRecoveryPostgresConcurrencyTest extends TestCase
         }
     }
 
-    public function test_two_customers_and_duplicate_checkout_create_one_invoice_per_intent(): void
+    public function test_two_owner_updates_cannot_both_save_the_same_version_during_a_channel_list_outage(): void
+    {
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $this->mock(SakurupiahProviderAdapter::class)->shouldReceive('listChannels')
+            ->andThrow(new SakurupiahHttpException('listChannels', 404));
+
+        $results = $this->race(array_map(fn (string $code): \Closure => function () use ($owner, $code): string {
+            app('redis')->purge('cache');
+            Cache::purge('redis');
+            try {
+                app(SakurupiahChannelSettings::class)->change($code, 0, $owner, null);
+
+                return $code;
+            } catch (PaymentProviderSwitchConflict) {
+                return 'stale';
+            }
+        }, ['QRIS', 'QRIS2']));
+
+        $setting = ManualPaymentSetting::current();
+        $this->assertSame(1, (int) $setting->payment_provider_version);
+        $this->assertEqualsCanonicalizing(['stale', $setting->sakurupiah_channel], $results);
+        $audit = AuditLog::query()->where('action', 'sakurupiah_channel.updated')->sole();
+        $this->assertSame($setting->sakurupiah_channel, $audit->new_values['sakurupiah_channel']);
+    }
+
+    #[DataProvider('channelListStates')]
+    public function test_two_customers_and_duplicate_checkout_create_one_invoice_per_intent(bool $listAvailable): void
     {
         $product = Product::factory()->create(['stock' => 20, 'reserved_stock' => 0, 'price_amount' => 600]);
         $carts = [];
@@ -147,9 +181,15 @@ class SakurupiahCheckoutRecoveryPostgresConcurrencyTest extends TestCase
             app(CartService::class)->setItemQuantity($cart, $product, $quantity);
             $carts[] = $cart;
         }
-        Http::fake(function ($request) {
+        Http::preventStrayRequests();
+        Http::fake(function ($request) use ($listAvailable) {
             $this->assertSame(0, DB::transactionLevel(), 'Provider I/O must remain outside money locks.');
             if (str_ends_with($request->url(), '/list-payment.php')) {
+                DB::table('issue677_provider_effects')->insert(['reference' => 'channel-list', 'operation' => 'listChannels']);
+                if (! $listAvailable) {
+                    return Http::response('<html>Not Found</html>', 404);
+                }
+
                 return Http::response(['status' => '200', 'data' => [['kode' => 'QRISC', 'nama' => 'QRISC',
                     'minimal' => 500, 'maksimal' => 2_000_000, 'tipe' => 'DIRECT', 'status' => 'Aktif',
                     'addition' => ['default_expired' => 24]]]]);
@@ -194,10 +234,16 @@ class SakurupiahCheckoutRecoveryPostgresConcurrencyTest extends TestCase
         $this->assertNotSame($results[0], $results[2]);
         $this->assertSame(2, Order::query()->count());
         $this->assertSame(2, Payment::query()->count());
+        $this->assertSame(1, DB::table('issue677_provider_effects')->where('operation', 'listChannels')->count());
         $this->assertSame(2, DB::table('issue677_provider_effects')->where('operation', 'createInvoice')->count());
         $this->assertSame(11, $product->fresh()->reserved_stock);
         $this->assertSame(2, InventoryMovement::query()->where('type', 'reservation')->count());
         $this->assertSame([600, 6000], Payment::query()->orderBy('amount')->pluck('amount')->all());
+    }
+
+    public static function channelListStates(): array
+    {
+        return ['available' => [true], 'missing route' => [false]];
     }
 
     public function test_concurrent_throttle_observations_keep_longest_merchant_deadline(): void

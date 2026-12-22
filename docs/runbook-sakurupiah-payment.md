@@ -215,9 +215,15 @@ CI, deployment, or authorization to alter incident #71.
 After the channel-selection migration, the default for new Sakurupiah checkouts
 and Store Balance top-ups is `QRIS`. The Owner can change it in **Admin →
 Pengaturan → Pembayaran → Channel QRIS Sakurupiah**. Supported choices are
-`QRIS`, `QRISC`, `QRISMU`, and `QRIS2`; only unique, active channels with a
-supported contract returned by the merchant API can be saved. The Dashboard
-shows provider limits, fees, additional fees, and settlement metadata.
+`QRIS`, `QRISC`, `QRISMU`, and `QRIS2`. When the merchant API returns its list,
+only unique, active channels with a supported contract can be saved. The
+Dashboard shows provider limits, fees, additional fees, and settlement metadata.
+If the list endpoint returns an HTTP `404` or `5xx` instead of a merchant
+decision, the Dashboard offers the supported codes with an unverified-status
+notice. Order checkout can then use the saved channel within the limits
+published in the [Sakurupiah documentation](https://sakurupiah.id/developers/api-dokumentasi).
+An explicit rejection, rate limit, or inactive channel does not enable this path.
+The create response must still pass the usual channel, amount, and QR checks.
 The payment settings page shares one bounded channel lookup between its metadata
 list and readiness evaluation, so a provider outage cannot double the HTTP retry
 budget. Other Dashboard sections do not load this channel selector.

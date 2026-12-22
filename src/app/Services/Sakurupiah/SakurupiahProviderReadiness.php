@@ -215,7 +215,7 @@ final class SakurupiahProviderReadiness
         ?SakurupiahProviderReadinessReport $report,
         ?ManualPaymentSetting $setting,
     ): void {
-        if ($report === null || ! $report->isReady()) {
+        if ($report === null || ! $report->permitsCheckout()) {
             $message = trim((string) $report?->configurationMessage());
             throw new CheckoutPaymentUnavailable(
                 'Sakurupiah QRIS checkout is not ready.'
@@ -246,6 +246,10 @@ final class SakurupiahProviderReadiness
             || $setting->paymentProvider() !== PaymentProvider::SAKURUPIAH
         ) {
             throw new CheckoutPaymentUnavailable('Sakurupiah QRIS provider selection changed. Try again.', reason: 'snapshot_changed');
+        }
+
+        if ($report->canUseDocumentedLimits()) {
+            return;
         }
 
         if (! $report->channelObserved()
@@ -697,12 +701,15 @@ final class SakurupiahProviderReadiness
         $lock = null;
         try {
             $cached = $this->cachedReport(Cache::get($cacheKey), $environment, $fingerprint, $selectedChannel);
-            if ($cached !== null) {
+            if ($cached !== null && ! $cached->canUseDocumentedLimits()) {
                 return $cached;
             }
             $retryAt = (new SakurupiahRequestBackpressure($environment))->retryAt();
             if ($retryAt !== null) {
                 return $this->channelObservationFailure($configuration, $fingerprint, 'rate_limit_cooldown', $retryAt);
+            }
+            if ($cached !== null) {
+                return $cached;
             }
             // One cold/expired refresh per merchant/configuration, never an unbounded wait in an update worker.
             $attempts = max(1, (int) config('services.sakurupiah.lookup_max_attempts', 3));
@@ -921,14 +928,18 @@ final class SakurupiahProviderReadiness
             } catch (Throwable) {
                 $reason = 'cache_unavailable';
             }
-            $retryAt ??= now()->getTimestamp() + 5;
-            if ($exception instanceof SakurupiahSchemaException) {
+            if ($reason === 'lookup_temporarily_unavailable'
+                && $exception instanceof SakurupiahHttpException && $exception->isChannelListUnavailable()) {
+                $reason = SakurupiahProviderReadinessReport::CHANNEL_LIST_UNAVAILABLE;
+            } elseif ($exception instanceof SakurupiahSchemaException) {
                 $reason = 'channel_invalid';
                 $retryAt = null;
             } elseif ($exception instanceof SakurupiahApplicationException && $exception->isProviderRejection()
                 && $reason !== 'rate_limit_cooldown') {
                 $reason = 'configuration_invalid';
                 $retryAt = null;
+            } else {
+                $retryAt ??= now()->getTimestamp() + 5;
             }
         }
 

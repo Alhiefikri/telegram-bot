@@ -8,6 +8,7 @@ use App\Models\ManualPaymentSetting;
 use App\Services\Sakurupiah\SakurupiahChannel;
 use App\Services\Sakurupiah\SakurupiahChannelAddition;
 use App\Services\Sakurupiah\SakurupiahFee;
+use App\Services\Sakurupiah\SakurupiahHttpException;
 use App\Services\Sakurupiah\SakurupiahProviderReadiness;
 use App\Services\Sakurupiah\SakurupiahRequestBackpressure;
 use GuzzleHttp\Psr7\Response;
@@ -272,6 +273,88 @@ class SakurupiahProviderReadinessTest extends TestCase
         $this->assertSame(2, $calls);
     }
 
+    #[DataProvider('channelListResponses')]
+    public function test_only_a_channel_list_outage_can_authorize_checkout_without_live_metadata(
+        int $httpStatus,
+        string|array $body,
+        bool $permitsCheckout,
+        int $attempts,
+    ): void {
+        $this->configureObservation();
+        config()->set('services.sakurupiah.lookup_retry_delay_ms', 0);
+        Http::preventStrayRequests();
+        Http::fake(['*/list-payment.php' => Http::response($body, $httpStatus, ['Location' => 'https://other.example.test/list-payment.php'])]);
+
+        $report = app(SakurupiahProviderReadiness::class)->observe();
+
+        $this->assertFalse($report->isReady());
+        $this->assertSame($permitsCheckout, $report->permitsCheckout());
+        $this->assertNull($report->qrisChannel());
+        Http::assertSentCount($attempts);
+    }
+
+    public static function channelListResponses(): array
+    {
+        return [
+            'route missing' => [404, '<html>Not Found</html>', true, 1],
+            'upstream unavailable' => [503, ['status' => '503'], true, 3],
+            'application rejection on 404' => [404, ['status' => '400', 'message' => 'Merchant rejected'], false, 1],
+            'application rejection on 503' => [503, ['status' => '400', 'message' => 'Merchant rejected'], false, 1],
+            'application rejection on 200' => [200, ['status' => '400', 'message' => 'Merchant rejected'], false, 1],
+            'bad credentials' => [401, 'Unauthorized', false, 1],
+            'bad permissions' => [403, 'Forbidden', false, 1],
+            'rate limit' => [429, 'Too many requests', false, 1],
+            'redirect' => [307, '', false, 1],
+            'malformed success' => [200, ['status' => '200', 'data' => 'unexpected'], false, 1],
+            'selected channel absent' => [200, ['status' => '200', 'data' => []], false, 1],
+        ];
+    }
+
+    public function test_cached_outage_shares_one_lookup_and_recovers_to_authoritative_offline_status(): void
+    {
+        $this->configureObservation();
+        config()->set('cache.stores.array.serialize', true);
+        config()->set('cache.serializable_classes', false);
+        Cache::purge('array');
+        $this->travelTo('2026-10-28 12:00:00');
+        $readiness = app(SakurupiahProviderReadiness::class);
+        $calls = 0;
+        $reader = static function () use (&$calls): array {
+            if (++$calls === 1) {
+                throw new SakurupiahHttpException('listChannels', 404);
+            }
+
+            return [new SakurupiahChannel('QRISC', 'QRISC', 500, 2_000_000, 'DIRECT', 'Offline')];
+        };
+
+        $this->assertTrue($readiness->observe(channelReader: $reader)->canUseDocumentedLimits());
+        $this->travel(59)->seconds();
+        $this->assertTrue($readiness->observe(channelReader: $reader)->canUseDocumentedLimits());
+        $this->assertSame(1, $calls);
+        $this->travel(1)->seconds();
+        $recovered = $readiness->observe(channelReader: $reader);
+        $this->assertFalse($recovered->permitsCheckout());
+        $this->assertSame('channel_inactive', $recovered->failureReason());
+        $this->assertSame(2, $calls);
+    }
+
+    public function test_merchant_cooldown_takes_precedence_over_a_cached_channel_list_outage(): void
+    {
+        $this->configureObservation();
+        $this->travelTo('2026-10-28 12:00:00');
+        $readiness = app(SakurupiahProviderReadiness::class);
+        $outage = static fn (): array => throw new SakurupiahHttpException('listChannels', 404);
+        $this->assertTrue($readiness->observe(channelReader: $outage)->permitsCheckout());
+
+        (new SakurupiahRequestBackpressure)->observe(new \Illuminate\Http\Client\Response(
+            new Response(429, ['Retry-After' => '120']),
+        ));
+        $deferred = $readiness->observe(channelReader: $outage);
+        $this->assertFalse($deferred->permitsCheckout());
+        $this->assertSame('rate_limit_cooldown', $deferred->failureReason());
+        $this->assertSame(now()->timestamp + 120, $deferred->retryAt());
+    }
+
     public function test_expired_success_requires_fresh_observation_and_busy_refresh_does_not_dispatch(): void
     {
         $this->configureObservation();
@@ -318,6 +401,7 @@ class SakurupiahProviderReadinessTest extends TestCase
             fn () => [new SakurupiahChannel($code, $code, 500, 2_000_000, 'DIRECT', $status,
                 addition: new SakurupiahChannelAddition(defaultExpiredHours: $expiry))]);
         $this->assertFalse($report->isReady());
+        $this->assertFalse($report->permitsCheckout());
         $this->assertSame($reason, $report->failureReason());
     }
 

@@ -562,7 +562,7 @@ final class AdminDashboardOverviewData
         $provider = ManualPaymentSetting::current()?->paymentProvider() ?? PaymentProvider::MANUAL;
         if ($canManage && ($provider === PaymentProvider::PAKASIR
             || ($provider === PaymentProvider::KLIKQRIS && ! $this->klikQrisReadiness->checkout()->isReady())
-            || ($provider === PaymentProvider::SAKURUPIAH && ! $this->sakurupiahReadiness->observe()->isReady())
+            || ($provider === PaymentProvider::SAKURUPIAH && ! $this->sakurupiahReadiness->observe()->permitsCheckout())
             || ($provider === PaymentProvider::WIJAYAPAY && ! $this->wijayapayReadiness->observe()->isReady()))) {
             $items[] = [
                 'title' => 'Provider pembayaran perlu diperiksa',

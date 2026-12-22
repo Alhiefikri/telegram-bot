@@ -250,9 +250,23 @@ final class AdminDashboardStatsData
         $isKlikQrisRequested = $requestedMode === PaymentProvider::KLIKQRIS;
         $sakurupiahChannels = $this->sakurupiahChannels->available();
         $sakurupiahReadiness = $this->sakurupiahReadiness->observe(
-            channelReader: static fn (): array => $sakurupiahChannels['channels'],
+            channelReader: static function () use ($sakurupiahChannels): array {
+                if ($sakurupiahChannels['lookup_error'] !== null) {
+                    throw $sakurupiahChannels['lookup_error'];
+                }
+
+                return $sakurupiahChannels['channels'];
+            },
         );
+        unset($sakurupiahChannels['lookup_error']);
         $isSakurupiahConfigured = $sakurupiahReadiness->isReady();
+        $usesSakurupiahDocumentedLimits = $sakurupiahReadiness->canUseDocumentedLimits();
+        $isSakurupiahDegraded = $requestedMode === PaymentProvider::SAKURUPIAH && $usesSakurupiahDocumentedLimits;
+        $sakurupiahReason = match (true) {
+            $isSakurupiahConfigured => null,
+            $usesSakurupiahDocumentedLimits => 'Daftar channel tidak tersedia. Checkout tetap mencoba channel tersimpan dengan batas nominal dari dokumentasi.',
+            default => 'Provider Sakurupiah belum siap. '.$sakurupiahReadiness->configurationMessage(),
+        };
         $isSakurupiahEnabled = $requestedMode === PaymentProvider::SAKURUPIAH && $isSakurupiahConfigured;
         $isSakurupiahRequestedButUnavailable = $requestedMode === PaymentProvider::SAKURUPIAH && ! $isSakurupiahConfigured;
         $wijayapayReadiness = $this->wijayapayReadiness->observe();
@@ -267,6 +281,7 @@ final class AdminDashboardStatsData
             $isWijayaPayEnabled => 'WijayaPay aktif',
             $isWijayaPayRequestedButUnavailable => 'WijayaPay aktif — belum siap',
             $isSakurupiahEnabled => 'Sakurupiah aktif',
+            $isSakurupiahDegraded => 'Sakurupiah aktif — daftar channel tidak tersedia',
             $isSakurupiahRequestedButUnavailable => 'Sakurupiah aktif — belum siap',
             $isKlikQrisRequested => $isKlikQrisConfigured ? 'KlikQRIS aktif' : 'KlikQRIS aktif · belum siap',
             default => 'Manual /payment aktif',
@@ -276,6 +291,7 @@ final class AdminDashboardStatsData
             $isWijayaPayEnabled => 'Provider WijayaPay untuk checkout baru. Payment lama tetap diproses berdasarkan provider yang tersimpan.',
             $isWijayaPayRequestedButUnavailable => 'WijayaPay tetap menjadi provider aktif dan tidak dialihkan otomatis. Perbaiki readiness sebelum checkout baru dibuka.',
             $isSakurupiahEnabled => 'Provider Sakurupiah untuk checkout baru. Payment lama tetap diproses berdasarkan provider yang tersimpan.',
+            $isSakurupiahDegraded => $sakurupiahReason,
             $isSakurupiahRequestedButUnavailable => 'Sakurupiah tetap menjadi provider aktif dan tidak dialihkan otomatis. Perbaiki readiness sebelum checkout baru dibuka.',
             $isKlikQrisRequested => $isKlikQrisConfigured
                 ? 'Provider KlikQRIS untuk checkout baru. Payment lama tetap diproses berdasarkan provider yang tersimpan.'
@@ -287,6 +303,7 @@ final class AdminDashboardStatsData
             $isWijayaPayEnabled => 'WIJAYAPAY',
             $isWijayaPayRequestedButUnavailable => 'WIJAYAPAY BELUM SIAP',
             $isSakurupiahEnabled => 'SAKURUPIAH',
+            $isSakurupiahDegraded => 'SAKURUPIAH · DAFTAR CHANNEL TIDAK TERSEDIA',
             $isSakurupiahRequestedButUnavailable => 'SAKURUPIAH BELUM SIAP',
             $isKlikQrisRequested => $isKlikQrisConfigured ? 'KLIKQRIS' : 'KLIKQRIS BELUM SIAP',
             default => 'MANUAL',
@@ -307,7 +324,7 @@ final class AdminDashboardStatsData
             PaymentProvider::SAKURUPIAH => [
                 'label' => PaymentProvider::label(PaymentProvider::SAKURUPIAH),
                 'ready' => $isSakurupiahConfigured,
-                'reason' => $isSakurupiahConfigured ? null : $sakurupiahReadiness->configurationMessage(),
+                'reason' => $sakurupiahReason,
                 'can_activate' => true,
             ],
             PaymentProvider::WIJAYAPAY => [
@@ -350,9 +367,7 @@ final class AdminDashboardStatsData
                 : 'Provider KlikQRIS belum siap. '.$klikQrisReadiness->configurationMessage(),
             'sakurupiah_config_missing' => $sakurupiahReadiness->missing(),
             'sakurupiah_config_invalid' => array_keys($sakurupiahReadiness->invalid()),
-            'sakurupiah_guard_message' => $isSakurupiahConfigured
-                ? null
-                : 'Provider Sakurupiah belum siap. '.$sakurupiahReadiness->configurationMessage(),
+            'sakurupiah_guard_message' => $sakurupiahReason,
             'providers' => $providers,
             'pending_by_provider' => $pending['counts'],
             'oldest_pending_by_provider' => $pending['oldest'],

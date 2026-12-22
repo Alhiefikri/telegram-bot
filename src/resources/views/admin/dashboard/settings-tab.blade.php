@@ -207,10 +207,12 @@
                             @csrf
                             <input type="hidden" name="payment_provider_version" value="{{ $paymentControl['payment_provider_version'] }}">
                             <x-admin-dashboard.field-label for="sakurupiah-channel">Channel untuk transaksi baru</x-admin-dashboard.field-label>
-                            <x-admin-dashboard.select id="sakurupiah-channel" name="sakurupiah_channel" required aria-describedby="sakurupiah-channel-help" :disabled="! $paymentControl['can_switch_provider'] || $paymentControl['sakurupiah_channels']['channels'] === []">
-                                <option value="">Pilih channel aktif</option>
-                                @foreach ($paymentControl['sakurupiah_channels']['channels'] as $channel)
-                                    <option value="{{ $channel->code }}" @selected(old('sakurupiah_channel', $paymentControl['sakurupiah_channel']) === $channel->code)>{{ $channel->code }}{{ $channel->name !== $channel->code ? ' · '.$channel->name : '' }}</option>
+                            <x-admin-dashboard.select id="sakurupiah-channel" name="sakurupiah_channel" required aria-describedby="sakurupiah-channel-help" :disabled="! $paymentControl['can_switch_provider'] || $paymentControl['sakurupiah_channels']['selectable_codes'] === []">
+                                <option value="">Pilih channel</option>
+                                @php($channelNames = array_column($paymentControl['sakurupiah_channels']['channels'], 'name', 'code'))
+                                @foreach ($paymentControl['sakurupiah_channels']['selectable_codes'] as $code)
+                                    @php($name = $channelNames[$code] ?? $code)
+                                    <option value="{{ $code }}" @selected(old('sakurupiah_channel', $paymentControl['sakurupiah_channel']) === $code)>{{ $code }}{{ $name !== $code ? ' · '.$name : '' }}</option>
                                 @endforeach
                             </x-admin-dashboard.select>
                             @foreach (['sakurupiah_channel', 'payment_provider_version'] as $field)
@@ -219,7 +221,7 @@
                                 @enderror
                             @endforeach
                             @if ($paymentControl['can_switch_provider'])
-                                <x-admin-dashboard.button type="submit" :disabled="$paymentControl['sakurupiah_channels']['channels'] === []">Simpan channel Sakurupiah</x-admin-dashboard.button>
+                                <x-admin-dashboard.button type="submit" :disabled="$paymentControl['sakurupiah_channels']['selectable_codes'] === []">Simpan channel Sakurupiah</x-admin-dashboard.button>
                             @else
                                 <p class="text-sm text-admin-muted">Hanya Owner yang dapat menyimpan pilihan channel.</p>
                             @endif

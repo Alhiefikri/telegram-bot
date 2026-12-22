@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\InventoryMovementType;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
+use App\Exceptions\CheckoutPaymentAmountOutsideLimits;
 use App\Exceptions\CheckoutPaymentUnavailable;
 use App\Exceptions\InvalidCheckout;
 use App\Models\Cart;
@@ -34,6 +35,8 @@ use App\Services\Sakurupiah\SakurupiahProviderAdapter;
 use App\Services\Sakurupiah\SakurupiahTransactionStatus;
 use App\Support\PaymentProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -121,6 +124,102 @@ final class SakurupiahCheckoutPaymentPreparationTest extends TestCase
             $this->assertSame(0, InventoryMovement::query()->count());
             $this->assertSame(0, $product->fresh()->reserved_stock);
             Http::assertNothingSent();
+        }
+    }
+
+    public function test_checkout_creates_an_invoice_for_the_saved_channel_when_the_list_route_returns_404(): void
+    {
+        Queue::fake();
+        $this->configureReadySakurupiah();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/list-payment.php' => Http::response('404 Error Page', 404),
+            '*/create.php' => fn (Request $request) => Http::response(['status' => '200', 'data' => [[
+                'trx_id' => 'trx-direct-qris2',
+                'merchant_ref' => $request['merchant_ref'],
+                'payment_kode' => $request['method'],
+                'payment_status' => 'pending',
+                'amount' => $request['amount'],
+                'total' => $request['amount'],
+                'fee' => '0',
+                'merchant_fee' => 'Merchant',
+                'checkout_url' => 'https://sakurupiah.id/pay/direct-qris2',
+                'expired' => now()->addDay()->format('Y-m-d H:i:s'),
+            ]]]),
+        ]);
+        ManualPaymentSetting::create([
+            'payment_mode' => PaymentProvider::SAKURUPIAH, 'sakurupiah_channel' => 'QRIS2', 'is_active' => true,
+        ]);
+        $product = Product::factory()->create(['price_amount' => 200, 'stock' => 2, 'reserved_stock' => 0]);
+        $cart = $this->cartForProduct($product, telegramId: null);
+        $cart->customer->update(['phone_number' => '08123456789']);
+
+        $checkout = app(OrderCheckoutService::class);
+        $order = $checkout->checkout($cart, CheckoutPaymentIntents::sakurupiah(), checkoutKey: 'without-channel-list');
+        $replayed = $checkout->checkout($cart, CheckoutPaymentIntents::sakurupiah(), checkoutKey: 'without-channel-list');
+        $payment = $order->payments()->sole();
+        $lifecycle = app(SakurupiahInvoiceLifecycleService::class);
+
+        $this->assertSame($order->id, $replayed->id);
+        $this->assertSame('QRIS2', $payment->sakurupiah_channel);
+        $this->assertSame(SakurupiahInvoiceOutcome::Payable, $lifecycle->lifecycle($payment)->outcome());
+        $this->assertSame(SakurupiahInvoiceOutcome::Payable, $lifecycle->lifecycle($payment)->outcome());
+        Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/create.php')
+            && $request['method'] === 'QRIS2' && (int) $request['amount'] === 200);
+    }
+
+    public function test_checkout_enforces_documented_limits_when_the_channel_list_is_unavailable(): void
+    {
+        $this->configureReadySakurupiah();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['*/list-payment.php' => Http::response('404 Error Page', 404)]);
+        ManualPaymentSetting::create([
+            'payment_mode' => PaymentProvider::SAKURUPIAH, 'sakurupiah_channel' => 'QRIS', 'is_active' => true,
+        ]);
+        $product = Product::factory()->create(['price_amount' => 200, 'stock' => 2, 'reserved_stock' => 0]);
+        $cart = $this->cartForProduct($product, telegramId: null);
+
+        $this->expectException(CheckoutPaymentAmountOutsideLimits::class);
+        try {
+            app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::sakurupiah());
+        } finally {
+            $this->assertDatabaseCount('orders', 0);
+            $this->assertSame(0, $product->fresh()->reserved_stock);
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_checkout_cannot_use_an_outage_snapshot_after_owner_changes_the_channel(): void
+    {
+        $this->configureReadySakurupiah();
+        $setting = ManualPaymentSetting::create([
+            'payment_mode' => PaymentProvider::SAKURUPIAH, 'sakurupiah_channel' => 'QRIS2', 'is_active' => true,
+        ]);
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['*/list-payment.php' => static function () use ($setting) {
+            ManualPaymentSetting::query()->whereKey($setting->getKey())->update([
+                'sakurupiah_channel' => 'QRIS',
+                'payment_provider_version' => 1,
+            ]);
+
+            return Http::response('404 Error Page', 404);
+        }]);
+        $product = Product::factory()->create(['price_amount' => 600, 'stock' => 2, 'reserved_stock' => 0]);
+        $cart = $this->cartForProduct($product, telegramId: null);
+
+        $this->expectException(InvalidCheckout::class);
+        try {
+            app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::sakurupiah());
+        } finally {
+            $this->assertSame('QRIS', $setting->fresh()->sakurupiah_channel);
+            $this->assertDatabaseCount('orders', 0);
+            $this->assertDatabaseCount('payments', 0);
+            $this->assertSame(0, $product->fresh()->reserved_stock);
+            Http::assertSentCount(1);
         }
     }
 

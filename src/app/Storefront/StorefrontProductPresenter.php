@@ -284,12 +284,13 @@ class StorefrontProductPresenter
             $readiness = $observeExternalReadiness
                 ? $this->sakurupiahReadiness->observe()
                 : $this->sakurupiahReadiness->configurationReport();
+            $ready = $readiness->permitsCheckout();
 
             return $this->checkoutReadiness = new StorefrontProductCheckoutReadiness(
                 provider: $provider,
-                ready: $readiness->isReady(),
-                label: $readiness->isReady() ? StorefrontLocale::text('automatic_qris') : StorefrontLocale::text('automatic_qris_unready'),
-                notice: $readiness->isReady()
+                ready: $ready,
+                label: $ready ? StorefrontLocale::text('automatic_qris') : StorefrontLocale::text('automatic_qris_unready'),
+                notice: $ready
                     ? StorefrontLocale::text('automatic_qris_help')
                     : StorefrontLocale::text('automatic_qris_unready_help'),
             );

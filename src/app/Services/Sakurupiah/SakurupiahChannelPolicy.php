@@ -16,6 +16,18 @@ final class SakurupiahChannelPolicy
         return in_array($channel, self::CHANNELS, true);
     }
 
+    /** @return array{int, int} Published limits for use when the merchant channel list is unavailable. */
+    public static function documentedLimits(string $channel): array
+    {
+        return match ($channel) {
+            'QRIS' => [500, 2_000_000],
+            'QRISC' => [200, 20_000_000],
+            'QRISMU' => [500, 5_000_000],
+            'QRIS2' => [100, 10_000_000],
+            default => throw new InvalidArgumentException('Unsupported Sakurupiah channel.'),
+        };
+    }
+
     public static function selected(?ManualPaymentSetting $setting = null): string
     {
         $setting ??= ManualPaymentSetting::current();
