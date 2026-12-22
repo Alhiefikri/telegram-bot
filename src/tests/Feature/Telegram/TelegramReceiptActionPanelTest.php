@@ -48,7 +48,7 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         $this->assertNotNull($receipt);
 
         $this->fakeTelegramHttp([
-            'https://api.telegram.org/*/sendPhoto' => Http::response([
+            'https://api.telegram.org/*/sendMessage' => Http::response([
                 'ok' => true,
                 'result' => ['message_id' => 424401],
             ]),
@@ -74,12 +74,12 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
                 && $job->effectId === (string) $panel->id,
         );
 
-        $photo = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
-        $this->assertEmpty($this->telegramRequestField($photo, 'reply_markup'));
-        $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')));
-        $this->assertStringNotContainsString('Simpan data ini', (string) $this->telegramRequestField($photo, 'caption'));
+        $receiptMessage = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
+        $this->assertEmpty($this->telegramRequestField($receiptMessage, 'reply_markup'));
+        $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')));
+        $this->assertStringNotContainsString('Simpan data ini', (string) $receiptMessage['text']);
         app(ReceiptActionPanelDeliveryPipeline::class)->deliver($panel);
-        $message = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
+        $message = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->last()[0];
         $this->assertStringContainsString('Simpan data ini', (string) $message['text']);
         $this->assertStringContainsString('Terima kasih sudah belanja', (string) $message['text']);
         $this->assertStringNotContainsString($secret, (string) $message['text']);
@@ -248,12 +248,12 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         $sent = $panel->fresh();
         $this->assertSame(TelegramOutboundEffectState::Sent, $sent->state);
         $this->assertTrue((int) $sent->telegram_message_id > 0);
-        $message = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
         $deliveryRequests = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
             || str_ends_with($request->url(), '/sendMessage'));
         $this->assertCount(2, $deliveryRequests);
-        $this->assertTrue(str_ends_with($deliveryRequests->first()[0]->url(), '/sendPhoto'));
-        $this->assertTrue(str_ends_with($deliveryRequests->last()[0]->url(), '/sendMessage'));
+        $this->assertTrue(str_ends_with($deliveryRequests->first()[0]->url(), '/sendMessage'));
+        $message = $deliveryRequests->last()[0];
+        $this->assertTrue(str_ends_with($message->url(), '/sendMessage'));
         $this->assertStringContainsString('Order ID', (string) ($message['text'] ?? ''));
         $this->assertStringNotContainsString('protect_content', json_encode($message->data(), JSON_THROW_ON_ERROR));
         $this->assertSame(
@@ -372,7 +372,7 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
             fn (TelegramOutboundEffectState $state): bool => $state === TelegramOutboundEffectState::Sent,
         ));
         $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
-        $this->assertCount(1, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')));
+        $this->assertCount(2, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')));
     }
 
     public function test_panel_render_failure_emits_one_failed_observation(): void
@@ -507,9 +507,9 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         $this->assertStringContainsString('Invoice : '.url(app(StorefrontInvoiceUrl::class)->show($order)), $payload->documentContents());
         $this->assertFalse(filter_var($this->telegramRequestField($document, 'protect_content'), FILTER_VALIDATE_BOOLEAN));
         $this->assertLessThanOrEqual(1024, mb_strlen((string) $this->telegramRequestField($document, 'caption')));
-        $photo = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
-        $this->assertStringNotContainsString($secret, (string) $this->telegramRequestField($photo, 'caption'));
-        $this->assertEmpty($this->telegramRequestField($photo, 'reply_markup'));
+        $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto') || str_ends_with($request->url(), '/sendMessage')));
+        $this->assertStringNotContainsString($secret, (string) $this->telegramRequestField($document, 'caption'));
+        $this->assertEmpty($this->telegramRequestField($document, 'reply_markup'));
         $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
         $this->assertNull($order->fresh()->telegram_credential_message_id);
         $this->assertNull($order->fresh()->telegram_credential_pinned_at);
@@ -547,13 +547,11 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         Queue::fake();
         [$order] = $this->paidOrder(withCredential: true, locale: 'en');
         $order->orderItems()->sole()->stockItems()->sole()->update(['secret' => str_repeat('long-secret', 100)]);
-        $first = app(TelegramOutboundEffectService::class)->recordReceipt($order->fresh());
-        $document = TelegramOutboundEffect::query()->where('effect_group_key', $first->effect_group_key)->where('sequence', 2)->sole();
+        $document = app(TelegramOutboundEffectService::class)->recordReceipt($order->fresh());
         $this->fakeTelegramHttp([
             'https://api.telegram.org/*/sendDocument' => Http::failedConnection('timeout'),
         ]);
         $pipeline = app(ReceiptDeliveryPipeline::class);
-        $pipeline->deliver($first, dispatchNext: false);
         $pipeline->deliver($document, dispatchNext: false);
         $pipeline->deliver($document->fresh(), dispatchNext: false);
         $this->artisan('telegram:recover-outbound', ['--chunk' => 25])->assertSuccessful();
@@ -580,7 +578,7 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         Queue::fake();
         [$order] = $this->paidOrder(withCredential: true, locale: 'en');
         $order->orderItems()->sole()->stockItems()->sole()->update(['secret' => str_repeat('long-secret', 100)]);
-        $first = app(TelegramOutboundEffectService::class)->recordReceipt($order->fresh());
+        $first = $this->existingPhotoReceipt($order->fresh());
         $this->fakeTelegramHttp([
             'https://api.telegram.org/*/sendPhoto' => Http::response(['ok' => false, 'description' => 'photo rejected'], 400),
             'https://api.telegram.org/*/sendDocument' => Http::response(['ok' => true, 'result' => ['message_id' => 424498]]),
@@ -602,17 +600,9 @@ final class TelegramReceiptActionPanelTest extends TelegramBotTestSupport
         [$order] = $this->paidOrder(withCredential: true, locale: 'en');
         $order->orderItems()->sole()->stockItems()->sole()->update(['secret' => str_repeat('long-secret', 120)]);
         $order = $order->fresh();
-        $notifier = app(TelegramReceiptNotifier::class);
-        $legacyPlan = $notifier->receiptPlan($order, documentDelivery: false, compact: false);
-        $first = app(TelegramOutboundEffectService::class)->recordReceipt($order);
+        $first = $this->existingPhotoReceipt($order, documentDelivery: false, compact: false);
         $effects = TelegramOutboundEffect::query()->where('effect_group_key', $first->effect_group_key)->orderBy('sequence')->get();
-        $this->assertSame($legacyPlan->photoUnitCount(), $effects->count());
-        foreach ($effects as $effect) {
-            $metadata = $effect->outcome_metadata;
-            unset($metadata['receipt_layout_version']);
-            $metadata['render_mode'] = 'photo_caption';
-            $effect->update(['outcome_metadata' => $metadata, 'telegram_method' => $effect->sequence === 1 ? 'sendPhoto' : 'sendMessage']);
-        }
+        $this->assertGreaterThan(1, $effects->count());
         $this->fakeTelegramHttp();
         foreach ($effects as $effect) {
             app(ReceiptDeliveryPipeline::class)->deliver($effect->fresh(), dispatchNext: false);

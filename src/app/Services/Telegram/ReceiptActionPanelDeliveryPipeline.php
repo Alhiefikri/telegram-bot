@@ -180,7 +180,7 @@ final class ReceiptActionPanelDeliveryPipeline
         $firstMetadata = is_array($first?->outcome_metadata) ? $first->outcome_metadata : [];
 
         return $first !== null
-            && in_array($first->template_version, [TelegramOutboundEffectService::TEMPLATE_RECEIPT_PHOTO_CAPTION, TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT_FALLBACK], true)
+            && in_array($first->template_version, TelegramOutboundEffectService::RECEIPT_ACTION_TEMPLATES, true)
             && ($firstMetadata['receipt_actions_version'] ?? null) === TelegramOutboundEffectService::RECEIPT_ACTIONS_OPT_IN_VERSION
             && $this->ledger->isReceiptGroupComplete($groupKey);
     }

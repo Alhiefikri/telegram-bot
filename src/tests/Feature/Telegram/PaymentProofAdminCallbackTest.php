@@ -738,12 +738,10 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
         $this->postTelegramWebhook($this->callbackUpdate(222, 'approve-secret', 'admin:approve-payment:'.$order->id, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
 
-        $receiptPhotos = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendPhoto')
+        $receipt = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendMessage')
             && (string) $this->telegramRequestField($request, 'chat_id') === '12345'
-            && str_contains((string) $this->telegramRequestField($request, 'caption'), 'Payment received'));
-        $this->assertCount(1, $receiptPhotos);
-        $receiptPhoto = $receiptPhotos->first()[0];
-        $receiptText = (string) $this->telegramRequestField($receiptPhoto, 'caption');
+            && str_contains((string) $this->telegramRequestField($request, 'text'), 'Payment received'))->sole()[0];
+        $receiptText = (string) $this->telegramRequestField($receipt, 'text');
         $this->assertStringContainsString('Payment received', $receiptText);
         $this->assertStringContainsString('buyer@example.test', $receiptText);
         $this->assertStringContainsString('Secret-123', $receiptText);
@@ -758,12 +756,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString('Need help signing in and securing the account?', $receiptText);
         $this->assertStringNotContainsString('/gpt/panduan-login-akun', $receiptText);
 
-        $guideMarkup = json_decode(
-            (string) $this->telegramRequestField($receiptPhoto, 'reply_markup'),
-            true,
-            512,
-            JSON_THROW_ON_ERROR,
-        );
+        $guideMarkup = $this->telegramRequestField($receipt, 'reply_markup');
         $this->assertSame('Netflix setup guide', data_get($guideMarkup, 'inline_keyboard.0.0.text'));
         $this->assertSame(url('/netflix/setup'), data_get($guideMarkup, 'inline_keyboard.0.0.url'));
         $this->assertCount(1, $guideMarkup['inline_keyboard']);
@@ -771,7 +764,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             && data_get($request->data(), 'reply_markup.inline_keyboard.1.0.url') === 'https://t.me/store_support');
 
         $visibleReceipt = json_encode([
-            'caption' => $receiptText,
+            'text' => $receiptText,
             'markup' => $guideMarkup,
         ], JSON_THROW_ON_ERROR);
         $this->assertStringNotContainsString('Pembayaran diterima', $visibleReceipt);
@@ -825,12 +818,10 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
             'secret' => 'buyer@example.test | password: Locale-Secret',
         ]);
         app(TelegramReceiptNotifier::class)->send($order);
-        $photos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
-            && str_contains($request->body(), 'filename="nota-b-')
-            && str_contains($request->body(), "\r\n12345\r\n"));
-        $this->assertCount(1, $photos);
-        $photo = $photos->sole()[0];
-        $text = (string) $this->telegramRequestField($photo, 'caption');
+        $receipt = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && (string) $this->telegramRequestField($request, 'chat_id') === '12345'
+            && str_contains((string) $this->telegramRequestField($request, 'text'), 'Locale-Secret'))->sole()[0];
+        $text = (string) $this->telegramRequestField($receipt, 'text');
         $this->assertStringContainsString($copy['title'], $text);
         $this->assertStringContainsString($copy['deliveryNote'], $text);
         $this->assertStringContainsString('merchant-delivery-note::KEEP-OPAQUE', $text);
@@ -843,12 +834,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->assertStringNotContainsString($copy['otherDeliveryNote'], $text);
         $this->assertStringNotContainsString(url('/locale-guide'), $text);
 
-        $markup = json_decode(
-            (string) $this->telegramRequestField($photo, 'reply_markup'),
-            true,
-            512,
-            JSON_THROW_ON_ERROR,
-        );
+        $markup = $this->telegramRequestField($receipt, 'reply_markup');
         $this->assertSame(url('/locale-guide'), data_get($markup, 'inline_keyboard.0.0.url'));
     }
 
@@ -967,24 +953,17 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/deleteMessage')
             && (string) ($request['chat_id'] ?? '') === '999'
             && ($request['message_id'] ?? null) === 123456);
-        Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendPhoto')
+        Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
             && (string) $this->telegramRequestField($r, 'chat_id') === '12345'
-            && str_contains((string) $this->telegramRequestField($r, 'caption'), 'Pembayaran diterima')
-            && str_contains((string) $this->telegramRequestField($r, 'caption'), 'Email Account'));
+            && str_contains((string) $this->telegramRequestField($r, 'text'), 'Pembayaran diterima')
+            && str_contains((string) $this->telegramRequestField($r, 'text'), 'Email Account'));
 
         $this->postTelegramWebhook($this->callbackUpdate(219, 'approve-payment-again', 'admin:approve-payment:'.$order->id, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
 
-        $receiptCount = 0;
-        Http::assertSent(function ($r) use (&$receiptCount) {
-            if (str_ends_with($r->url(), '/sendPhoto')
-                && (string) $this->telegramRequestField($r, 'chat_id') === '12345'
-                && str_contains((string) $this->telegramRequestField($r, 'caption'), 'Pembayaran diterima')) {
-                $receiptCount++;
-            }
-
-            return true;
-        });
-        $this->assertSame(1, $receiptCount);
+        $receipts = Http::recorded(fn ($r) => str_ends_with($r->url(), '/sendMessage')
+            && (string) $this->telegramRequestField($r, 'chat_id') === '12345'
+            && str_contains((string) $this->telegramRequestField($r, 'text'), 'Pembayaran diterima'));
+        $this->assertCount(1, $receipts);
     }
 
     public function test_manual_approval_publishes_one_privacy_safe_sales_proof_for_multi_product_order(): void
@@ -2020,11 +1999,10 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
 
         app(TelegramReceiptNotifier::class)->send($order);
 
-        $receiptPhotos = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto')
+        $receipt = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
             && (string) $this->telegramRequestField($request, 'chat_id') === '778'
-            && str_contains($request->body(), 'filename="nota-b-'));
-        $this->assertCount(1, $receiptPhotos);
-        $receiptText = (string) $this->telegramRequestField($receiptPhotos->sole()[0], 'caption');
+            && str_contains((string) $this->telegramRequestField($request, 'text'), 'legacy@example.test'))->sole()[0];
+        $receiptText = (string) $this->telegramRequestField($receipt, 'text');
         $this->assertStringContainsString('Catatan fallback untuk order lama.', $receiptText);
     }
 
@@ -2064,17 +2042,10 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $this->postJson('/api/webhook/pakasir', $payload)->assertOk();
         $this->postJson('/api/webhook/pakasir', $payload)->assertOk();
 
-        $sent = 0;
-        Http::assertSent(function ($r) use (&$sent) {
-            if (str_ends_with($r->url(), '/sendPhoto')
-                && (string) $this->telegramRequestField($r, 'chat_id') === '888'
-                && str_contains((string) $this->telegramRequestField($r, 'caption'), 'Pembayaran diterima')) {
-                $sent++;
-            }
-
-            return true;
-        });
-        $this->assertSame(1, $sent);
+        $receipts = Http::recorded(fn ($r) => str_ends_with($r->url(), '/sendMessage')
+            && (string) $this->telegramRequestField($r, 'chat_id') === '888'
+            && str_contains((string) $this->telegramRequestField($r, 'text'), 'Pembayaran diterima'));
+        $this->assertCount(1, $receipts);
         $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
     }
 

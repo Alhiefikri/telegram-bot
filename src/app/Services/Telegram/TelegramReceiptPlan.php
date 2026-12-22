@@ -30,12 +30,13 @@ final readonly class TelegramReceiptPlan
         private bool $documentDelivery = false,
         private bool $copyableCredentials = true,
         private array $documents = [],
+        private int $firstDocumentSequence = 2,
     ) {
-        if ($this->photoUnits === [] || $this->textUnits === []) {
+        if ($this->textUnits === []) {
             throw new InvalidArgumentException('Telegram receipt plan must contain deliverable units.');
         }
 
-        if ($this->photoUnits[0]->characterLength() > self::PHOTO_CAPTION_LIMIT) {
+        if ($this->photoUnits !== [] && $this->photoUnits[0]->characterLength() > self::PHOTO_CAPTION_LIMIT) {
             throw new InvalidArgumentException('Telegram receipt header exceeds the photo caption limit.');
         }
 
@@ -50,6 +51,12 @@ final readonly class TelegramReceiptPlan
                 throw new InvalidArgumentException('Telegram receipt text plan contains an invalid unit.');
             }
         }
+
+        foreach (array_slice($this->textUnits, $this->firstDocumentSequence - 1, count($this->documents)) as $caption) {
+            if ($caption->characterLength() > self::PHOTO_CAPTION_LIMIT) {
+                throw new InvalidArgumentException('Telegram receipt document caption exceeds the attachment limit.');
+            }
+        }
     }
 
     public function usesDocument(): bool
@@ -59,7 +66,7 @@ final readonly class TelegramReceiptPlan
 
     public function documentPayload(int $sequence): TelegramDocumentPayload
     {
-        return $this->documents[$sequence - 2] ?? throw new LogicException('Telegram receipt document is unavailable.');
+        return $this->documents[$sequence - $this->firstDocumentSequence] ?? throw new LogicException('Telegram receipt document is unavailable.');
     }
 
     public function usesCopyableCredentials(): bool

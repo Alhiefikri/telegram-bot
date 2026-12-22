@@ -147,18 +147,18 @@ final class TelegramReceiptPostgresConcurrencyTest extends TestCase
         $item = OrderItem::factory()->for($order)->create([
             'product_id' => $product->id,
             'product_name' => $product->name,
-            'quantity' => 12,
+            'quantity' => 60,
         ]);
         Payment::factory()->for($order)->create([
             'status' => PaymentStatus::Paid,
             'paid_at' => now(),
         ]);
 
-        for ($index = 0; $index < 12; $index++) {
+        for ($index = 0; $index < 60; $index++) {
             ProductStockItem::create([
                 'product_id' => $product->id,
                 'order_item_id' => $item->id,
-                'secret' => 'race'.$index.'@example.test|Password-'.$index.'-'.str_repeat('y', 180).'|MFA-'.$index,
+                'secret' => 'race'.$index.'@example.test|Password-'.$index.'-'.str_repeat('y', 18_000).'|MFA-'.$index,
             ]);
         }
 

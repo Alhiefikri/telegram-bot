@@ -179,6 +179,14 @@ class TelegramOutboundEffectService
     /** Explicit pre-send fallback when the invoice image cannot render. */
     public const TEMPLATE_RECEIPT_TEXT_FALLBACK = 'receipt-text-fallback-v1';
 
+    public const TEMPLATE_RECEIPT_TEXT = 'receipt-text-v1';
+
+    public const RECEIPT_ACTION_TEMPLATES = [
+        self::TEMPLATE_RECEIPT_PHOTO_CAPTION,
+        self::TEMPLATE_RECEIPT_TEXT_FALLBACK,
+        self::TEMPLATE_RECEIPT_TEXT,
+    ];
+
     public const TEMPLATE_RECEIPT_TXT_DOWNLOAD = 'receipt-txt-v1';
 
     public const TEMPLATE_RECEIPT_ORDER_ACTIONS = 'receipt-actions-v1';
@@ -1566,7 +1574,6 @@ class TelegramOutboundEffectService
                 $locked,
                 $lockedCustomer,
                 $prepared['plan'],
-                $prepared['text_fallback'],
                 groupKey: $manual ? self::manualReceiptGroupKey((string) $locked->getKey()) : null,
             );
         }, 5);
@@ -1620,7 +1627,7 @@ class TelegramOutboundEffectService
             $firstReceipt = $receiptEffects->first();
             if ($firstReceipt === null
                 || $firstReceipt->sequence !== 1
-                || ! in_array($firstReceipt->template_version, [self::TEMPLATE_RECEIPT_PHOTO_CAPTION, self::TEMPLATE_RECEIPT_TEXT_FALLBACK], true)) {
+                || ! in_array($firstReceipt->template_version, self::RECEIPT_ACTION_TEMPLATES, true)) {
                 return null;
             }
 
@@ -1845,7 +1852,7 @@ class TelegramOutboundEffectService
                 $customer,
                 $groupKey,
                 $plan,
-                textFallback: true,
+                template: self::TEMPLATE_RECEIPT_TEXT_FALLBACK,
                 explicit: false,
                 supersedes: $locked,
             );
@@ -1888,7 +1895,6 @@ class TelegramOutboundEffectService
                 $locked,
                 $lockedCustomer,
                 $prepared['plan'],
-                $prepared['text_fallback'],
                 explicit: true,
                 supersedes: $this->latestReceiptEffect($locked),
             );
@@ -2500,7 +2506,6 @@ class TelegramOutboundEffectService
                 $lockedOrder,
                 $lockedCustomer,
                 $prepared['plan'],
-                $prepared['text_fallback'],
                 explicit: true,
                 supersedes: $locked,
             );
@@ -2526,22 +2531,14 @@ class TelegramOutboundEffectService
      * Render transient receipt data before acquiring source-row locks. Neither
      * the plan nor invoice bytes cross the durable effect/queue boundary.
      *
-     * @return array{plan: ?TelegramReceiptPlan, text_fallback: bool}
+     * @return array{plan: ?TelegramReceiptPlan}
      */
     private function prepareReceiptGroup(Order $order): array
     {
         try {
-            $plan = $this->receiptNotifier->receiptPlan($order);
+            return ['plan' => $this->receiptNotifier->receiptPlan($order, photoFree: true)];
         } catch (\Throwable) {
-            return ['plan' => null, 'text_fallback' => false];
-        }
-
-        try {
-            $this->receiptNotifier->renderInvoiceUnit($order);
-
-            return ['plan' => $plan, 'text_fallback' => false];
-        } catch (\Throwable) {
-            return ['plan' => $plan, 'text_fallback' => true];
+            return ['plan' => null];
         }
     }
 
@@ -2549,7 +2546,6 @@ class TelegramOutboundEffectService
         Order $order,
         Customer $customer,
         ?TelegramReceiptPlan $plan,
-        bool $textFallback,
         bool $explicit = false,
         ?TelegramOutboundEffect $supersedes = null,
         ?string $groupKey = null,
@@ -2574,7 +2570,7 @@ class TelegramOutboundEffectService
             $customer,
             $groupKey,
             $plan,
-            textFallback: $textFallback,
+            template: self::TEMPLATE_RECEIPT_TEXT,
             explicit: $explicit,
             supersedes: $supersedes,
         );
@@ -2585,35 +2581,32 @@ class TelegramOutboundEffectService
         Customer $customer,
         string $groupKey,
         TelegramReceiptPlan $plan,
-        bool $textFallback,
+        string $template,
         bool $explicit,
         ?TelegramOutboundEffect $supersedes,
     ): TelegramOutboundEffect {
-        $unitCount = $textFallback ? $plan->textUnitCount() : $plan->photoUnitCount();
-        $template = $textFallback
-            ? self::TEMPLATE_RECEIPT_TEXT_FALLBACK
-            : self::TEMPLATE_RECEIPT_PHOTO_CAPTION;
-        $planMetadata = $this->receiptPlanMetadata($plan, $textFallback);
+        $unitCount = $plan->textUnitCount();
+        $planMetadata = $this->receiptPlanMetadata($plan, $template);
         $planMetadata['render_mode'] = $plan->usesDocument()
-            ? ($textFallback ? 'text_document' : 'photo_document')
-            : ($textFallback ? 'text_fallback' : 'photo_caption');
+            ? 'text_document'
+            : ($template === self::TEMPLATE_RECEIPT_TEXT_FALLBACK ? 'text_fallback' : 'text');
         $planMetadata['receipt_layout_version'] = 'v2';
         $planMetadata['credential_layout_version'] = $plan->usesCopyableCredentials() ? 'copy-v1' : 'fields-v1';
 
         $first = null;
         for ($sequence = 1; $sequence <= $unitCount; $sequence++) {
-            $unit = $textFallback ? $plan->textUnit($sequence) : $plan->photoUnit($sequence);
-            $document = $plan->usesDocument() && $sequence > 1;
+            $unit = $plan->textUnit($sequence);
+            $document = $plan->usesDocument() && ($template === self::TEMPLATE_RECEIPT_TEXT || $sequence > 1);
             $metadata = [
                 ...$planMetadata,
                 'contains_credentials' => $unit->containsCredentials(),
                 'delivery_context' => $explicit ? 'explicit_resend' : 'receipt',
-                'unit_role' => $textFallback || $sequence > 1 ? 'receipt_chunk' : 'invoice_caption',
+                'unit_role' => 'receipt_chunk',
                 'receipt_chunk_index' => $sequence - 1,
             ];
             $metadata['receipt_actions_version'] = self::RECEIPT_ACTIONS_OPT_IN_VERSION;
-            if ((! $textFallback && $sequence === 1) || $document) {
-                $metadata['attachment_type'] = $document ? 'document' : 'photo';
+            if ($document) {
+                $metadata['attachment_type'] = 'document';
                 $metadata['attachment_present'] = true;
             }
             if ($explicit) {
@@ -2635,9 +2628,7 @@ class TelegramOutboundEffectService
                     'target_type' => 'customer',
                     'telegram_chat_id' => (string) $customer->telegram_id,
                     'queue' => self::RECEIPT_QUEUE,
-                    'telegram_method' => $document
-                        ? 'sendDocument'
-                        : ($textFallback ? 'sendMessage' : ($sequence === 1 ? 'sendPhoto' : 'sendMessage')),
+                    'telegram_method' => $document ? 'sendDocument' : 'sendMessage',
                     'locale' => $customer->locale,
                     'template_version' => $template,
                     'state' => TelegramOutboundEffectState::Pending->value,
@@ -2654,9 +2645,9 @@ class TelegramOutboundEffectService
     }
 
     /** @return array<string, int|string|bool> */
-    private function receiptPlanMetadata(TelegramReceiptPlan $plan, bool $textFallback): array
+    private function receiptPlanMetadata(TelegramReceiptPlan $plan, string $template): array
     {
-        $units = $textFallback ? $plan->textUnits() : $plan->photoUnits();
+        $units = $plan->textUnits();
         $continuationLength = 0;
         foreach (array_slice($units, 1) as $unit) {
             $continuationLength = max($continuationLength, $unit->characterLength());
@@ -2666,9 +2657,11 @@ class TelegramOutboundEffectService
             'receipt_chunk_count' => count($units),
             'product_count' => $plan->productCount(),
             'account_count' => $plan->accountCount(),
-            'caption_length_bucket' => $this->receiptLengthBucket($plan->photoUnit(1)->characterLength()),
+            'caption_length_bucket' => $this->receiptLengthBucket(
+                ($template === self::TEMPLATE_RECEIPT_TEXT_FALLBACK ? $plan->photoUnit(1) : $units[0])->characterLength(),
+            ),
             'continuation_length_bucket' => $this->receiptLengthBucket($continuationLength),
-            'has_photo' => ! $textFallback,
+            'has_photo' => false,
             'has_header' => true,
             'has_footer' => true,
         ];
@@ -2722,7 +2715,7 @@ class TelegramOutboundEffectService
                 'queue' => self::RECEIPT_QUEUE,
                 'telegram_method' => 'sendMessage',
                 'locale' => $customer->locale,
-                'template_version' => self::TEMPLATE_RECEIPT_TEXT_FALLBACK,
+                'template_version' => self::TEMPLATE_RECEIPT_TEXT,
                 'state' => TelegramOutboundEffectState::Failed->value,
                 'attempts' => 0,
                 'next_attempt_at' => null,
@@ -2963,7 +2956,7 @@ class TelegramOutboundEffectService
     {
         if ($effect->effect_type !== self::TYPE_RECEIPT_CREDENTIALS
             || $effect->source_type !== Order::class
-            || ! in_array($effect->template_version, [self::TEMPLATE_RECEIPT_PHOTO_CAPTION, self::TEMPLATE_RECEIPT_TEXT_FALLBACK], true)
+            || ! in_array($effect->template_version, self::RECEIPT_ACTION_TEMPLATES, true)
             || $effect->effect_group_key === null) {
             return false;
         }

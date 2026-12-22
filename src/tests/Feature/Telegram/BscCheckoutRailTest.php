@@ -360,10 +360,9 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
 
         $this->assertSame('sent', $receiptEffect->fresh()->state->value);
         $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
-        $receiptRequest = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
-        $caption = (string) $this->telegramRequestField($receiptRequest, 'caption');
-        $this->assertStringContainsString('bsc-buyer@example.test', $caption);
-        $this->assertStringContainsString('Bsc-password-123', $caption);
+        $receiptRequest = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && str_contains((string) $this->telegramRequestField($request, 'text'), 'bsc-buyer@example.test'))->sole()[0];
+        $this->assertStringContainsString('Bsc-password-123', (string) $this->telegramRequestField($receiptRequest, 'text'));
     }
 
     public function test_recovery_redispatches_a_pending_bsc_checkout_effect_by_effect_id(): void

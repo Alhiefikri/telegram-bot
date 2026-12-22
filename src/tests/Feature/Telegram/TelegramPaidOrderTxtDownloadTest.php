@@ -195,7 +195,7 @@ final class TelegramPaidOrderTxtDownloadTest extends TelegramBotTestSupport
         Queue::fake();
         [$order, $customer, $sensitive] = $this->otpAndAuthOrder(oneAccount: true);
         $this->fakeTelegramHttp([
-            'https://api.telegram.org/*/sendPhoto' => Http::response([
+            'https://api.telegram.org/*/sendMessage' => Http::response([
                 'ok' => true,
                 'result' => ['message_id' => 426201],
             ]),
@@ -209,14 +209,14 @@ final class TelegramPaidOrderTxtDownloadTest extends TelegramBotTestSupport
         $effect = $this->recordTxtEffect($order, $customer, 'transport-426');
         app(ReceiptTxtDeliveryPipeline::class)->deliver($effect);
 
-        $photo = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
+        $message = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'))->sole()[0];
         $document = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendDocument'))->sole()[0];
-        $receiptCaption = (string) $this->telegramRequestField($photo, 'caption');
+        $receiptText = (string) $this->telegramRequestField($message, 'text');
         $documentContents = (string) $this->telegramRequestField($document, 'document');
 
         $this->assertFalse(filter_var($this->telegramRequestField($document, 'protect_content'), FILTER_VALIDATE_BOOLEAN));
-        $this->assertStringContainsString('otp.issue426.example.test', $receiptCaption);
-        $this->assertNoSecretValues($receiptCaption, ['otp_url' => $sensitive['otp_url']]);
+        $this->assertStringContainsString('otp.issue426.example.test', $receiptText);
+        $this->assertNoSecretValues($receiptText, ['otp_url' => $sensitive['otp_url']]);
         $this->assertSecretValuePresent($sensitive['otp_url'], $documentContents);
         $this->assertTrue($document->isMultipart());
         $this->assertTrue($document->hasFile('document', $documentContents, 'lhie-store-INV-426-OTP.txt'));

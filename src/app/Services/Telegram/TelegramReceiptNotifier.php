@@ -96,27 +96,16 @@ class TelegramReceiptNotifier
      */
     public function render(Order $order): array
     {
-        $plan = $this->receiptPlan($order);
-        $caption = $plan->photoUnit(1);
-        $invoice = $this->renderInvoiceUnit($order);
-        $photo = new TelegramPhotoUnit(
-            photoContents: $invoice->photoContents(),
-            filename: $invoice->filename(),
-            caption: $caption->text(),
-            captionEntities: $caption->entities(),
-            replyMarkup: $caption->replyMarkup(),
-        );
+        $plan = $this->receiptPlan($order, photoFree: true);
 
-        $units = [$photo, ...array_slice($plan->photoUnits(), 1)];
-
-        return $this->rendered($units, $plan->guides());
+        return $this->rendered($plan->textUnits(), $plan->guides());
     }
 
     /**
      * Build one transient plan for a single render attempt. No returned value
      * may cross a queue, cache, log, or outbound-effect persistence boundary.
      */
-    public function receiptPlan(Order $order, ?bool $documentDelivery = null, bool $compact = true, bool $copyableCredentials = true): TelegramReceiptPlan
+    public function receiptPlan(Order $order, ?bool $documentDelivery = null, bool $compact = true, bool $copyableCredentials = true, bool $photoFree = false): TelegramReceiptPlan
     {
         $order->loadMissing(['customer', 'orderItems.stockItems', 'orderItems.product', 'payments']);
         $customer = $order->customer;
@@ -152,8 +141,12 @@ class TelegramReceiptNotifier
                 $payment = $this->canonicalPaidPayment($order);
                 $summary = $this->combineReceiptBlocks([
                     $blocks[0],
-                    ...($payment?->isTelegramStars() ? [new TelegramMessageUnit(
-                        $this->locale->translate($customer, 'receipt.payment_method', ['method' => 'Telegram Stars']),
+                    ...($photoFree || $payment?->isTelegramStars() ? [new TelegramMessageUnit(
+                        $this->locale->translate($customer, 'receipt.payment_method', [
+                            'method' => $payment instanceof Payment
+                                ? $this->locale->paymentMethod($customer, $payment)
+                                : $this->locale->translate($customer, 'payment.method.unknown'),
+                        ]),
                     )] : []),
                     new TelegramMessageUnit($this->locale->translate($customer, 'receipt.total_quantity', [
                         'quantity' => $order->orderItems->sum(fn ($item): int => max(0, (int) $item->quantity)),
@@ -167,9 +160,16 @@ class TelegramReceiptNotifier
                     containsCredentials: true,
                 );
                 $units = [$summary, ...array_fill(0, count($documents), $caption)];
+                if ($photoFree) {
+                    $firstCaption = $this->combineReceiptBlocks([$summary, $blocks[1], $caption]);
+                    if ($firstCaption->characterLength() > TelegramReceiptPlan::PHOTO_CAPTION_LIMIT) {
+                        $firstCaption = $this->combineReceiptBlocks([$summary, $caption]);
+                    }
+                    $units = [$firstCaption, ...array_fill(0, count($documents) - 1, $caption)];
+                }
 
                 return new TelegramReceiptPlan(
-                    photoUnits: $units,
+                    photoUnits: $photoFree ? [] : $units,
                     textUnits: $units,
                     productCount: $this->credentialRenderer->receiptProductCount($delivery),
                     accountCount: $delivery->accountCount(),
@@ -177,6 +177,7 @@ class TelegramReceiptNotifier
                     documentDelivery: true,
                     copyableCredentials: $copyableCredentials,
                     documents: $documents,
+                    firstDocumentSequence: $photoFree ? 1 : 2,
                 );
             }
             if ($delivery->isEmpty()) {
@@ -200,7 +201,7 @@ class TelegramReceiptNotifier
             }
 
             return new TelegramReceiptPlan(
-                photoUnits: $this->packReceiptBlocks(
+                photoUnits: $photoFree ? [] : $this->packReceiptBlocks(
                     $blocks,
                     TelegramReceiptPlan::PHOTO_CAPTION_LIMIT,
                     photoFirst: true,
@@ -227,47 +228,12 @@ class TelegramReceiptNotifier
         }
     }
 
-    public function photoCaptionFits(Order $order): bool
-    {
-        try {
-            return $this->receiptPlan($order)->photoUnitCount() === 1;
-        } catch (\Throwable) {
-            return false;
-        }
-    }
-
-    public function renderPhotoCaption(Order $order): TelegramMessageUnit
-    {
-        $plan = $this->receiptPlan($order);
-        if ($plan->photoUnitCount() !== 1) {
-            throw new TelegramOutboundPreSendException(
-                'Telegram buyer receipt caption is no longer renderable within the photo limit.',
-            );
-        }
-
-        return $plan->photoUnit(1);
-    }
-
-    public function renderReceiptPhotoUnit(Order $order): TelegramPhotoUnit
-    {
-        $caption = $this->renderPhotoCaption($order);
-        $invoice = $this->renderInvoiceUnit($order);
-
-        return new TelegramPhotoUnit(
-            photoContents: $invoice->photoContents(),
-            filename: $invoice->filename(),
-            caption: $caption->text(),
-            captionEntities: $caption->entities(),
-            replyMarkup: $caption->replyMarkup(),
-        );
-    }
-
     /**
      * Count new receipt units without rendering or retaining PNG bytes.
      */
     public function deliveryUnitCount(Order $order): int
     {
-        return $this->receiptPlan($order)->photoUnitCount();
+        return $this->receiptPlan($order, photoFree: true)->textUnitCount();
     }
 
     /**
@@ -499,11 +465,14 @@ class TelegramReceiptNotifier
             );
         }
 
-        if ($effect->template_version === TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT_FALLBACK) {
+        if (in_array($effect->template_version, [
+            TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT,
+            TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT_FALLBACK,
+        ], true)) {
             $plan = $this->receiptPlanForEffect($order, $effect);
             $this->assertReceiptPlanMatchesEffect($plan, $effect, textFallback: true);
             $unit = $plan->textUnit((int) $effect->sequence);
-            if ($plan->usesDocument() && (int) $effect->sequence > 1) {
+            if ($plan->usesDocument() && ($effect->template_version === TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT || (int) $effect->sequence > 1)) {
                 return $this->sendReceiptDocument($plan->documentPayload((int) $effect->sequence), $customer, $unit);
             }
 
@@ -849,6 +818,7 @@ class TelegramReceiptNotifier
             documentDelivery: in_array($metadata['render_mode'] ?? '', ['photo_document', 'text_document'], true),
             compact: ($metadata['receipt_layout_version'] ?? null) === 'v2',
             copyableCredentials: ($metadata['credential_layout_version'] ?? null) === 'copy-v1',
+            photoFree: $effect->template_version === TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT,
         );
     }
 

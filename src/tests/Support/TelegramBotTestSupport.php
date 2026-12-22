@@ -2,6 +2,10 @@
 
 namespace Tests\Support;
 
+use App\Models\Order;
+use App\Models\TelegramOutboundEffect;
+use App\Services\Telegram\TelegramOutboundEffectService;
+use App\Services\Telegram\TelegramReceiptNotifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -48,6 +52,46 @@ abstract class TelegramBotTestSupport extends TestCase
         Http::fake(array_merge($defaults, $extraFakes, [
             'https://api.telegram.org/*' => $wildcardFake,
         ]));
+    }
+
+    protected function existingPhotoReceipt(Order $order, ?bool $documentDelivery = null, bool $compact = true): TelegramOutboundEffect
+    {
+        $plan = app(TelegramReceiptNotifier::class)->receiptPlan($order, $documentDelivery, $compact);
+        $groupKey = TelegramOutboundEffectService::receiptEffectGroupKey($order->id);
+        $first = null;
+        foreach ($plan->photoUnits() as $index => $unit) {
+            $sequence = $index + 1;
+            $effect = TelegramOutboundEffect::query()->create([
+                'effect_key' => $groupKey.':fixture:'.$sequence,
+                'effect_group_key' => $groupKey,
+                'sequence' => $sequence,
+                'effect_type' => TelegramOutboundEffectService::TYPE_RECEIPT_CREDENTIALS,
+                'source_type' => Order::class,
+                'source_id' => $order->id,
+                'target_type' => 'customer',
+                'telegram_chat_id' => $order->customer->telegram_id,
+                'queue' => TelegramOutboundEffectService::RECEIPT_QUEUE,
+                'telegram_method' => $index === 0 ? 'sendPhoto' : ($plan->usesDocument() ? 'sendDocument' : 'sendMessage'),
+                'template_version' => TelegramOutboundEffectService::TEMPLATE_RECEIPT_PHOTO_CAPTION,
+                'state' => 'pending',
+                'next_attempt_at' => now(),
+                'outcome_metadata' => [
+                    'render_mode' => $plan->usesDocument() ? 'photo_document' : 'photo_caption',
+                    'receipt_layout_version' => $compact ? 'v2' : 'legacy',
+                    'credential_layout_version' => 'copy-v1',
+                    'receipt_actions_version' => TelegramOutboundEffectService::RECEIPT_ACTIONS_OPT_IN_VERSION,
+                    'receipt_chunk_count' => $plan->photoUnitCount(),
+                    'product_count' => $plan->productCount(),
+                    'account_count' => $plan->accountCount(),
+                    'contains_credentials' => $unit->containsCredentials(),
+                    'unit_role' => $index === 0 ? 'invoice_caption' : 'receipt_chunk',
+                    'delivery_context' => 'receipt',
+                ],
+            ]);
+            $first ??= $effect;
+        }
+
+        return $first;
     }
 
     protected function postTelegramWebhook(array $payload, string $secret = 'secret'): TestResponse

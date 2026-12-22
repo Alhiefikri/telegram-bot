@@ -338,7 +338,12 @@ independently reviewable, and `unknown` is never automatically redispatched.
 A `manual_review` invoice remains blocked until an operator marks it sent or
 creates an explicit resend.
 
-New `receipt-photo-caption-v1` groups use an `invoice_caption` photo that can
+New `receipt-text-v1` groups do not render or send a paid invoice image.
+Short receipts send text; document delivery starts with the credential file
+and puts the receipt summary in its caption. Multipart documents keep strict
+ordering, and the action panel still waits for confirmed receipt completion.
+
+Previously materialized `receipt-photo-caption-v1` groups use an `invoice_caption` photo that can
 contain credentials. The photo is therefore a strict predecessor: `failed`,
 `unknown`, or `manual_review` blocks every continuation. The explicit
 text-fallback template and all later chunks retain the same strict ordering.
@@ -346,7 +351,7 @@ Manual Delivery Review can mark a predecessor sent to unlock the next unit,
 but it never resends the predecessor.
 
 Buyer fulfillment projection follows the group version. Legacy groups require
-all non-invoice units to be `sent`; photo-caption and text-fallback groups
+all non-invoice units to be `sent`; text, photo-caption and text-fallback groups
 require every child to be `sent`. `ReceiptDeliveryPipeline` then sets
 `orders.telegram_receipt_sent_at` and dispatches `DeleteBuyerCheckoutMessages`.
 That marker and cleanup never change a ledger outcome or trigger an automatic

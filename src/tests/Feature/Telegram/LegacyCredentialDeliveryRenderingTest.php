@@ -83,6 +83,9 @@ class LegacyCredentialDeliveryRenderingTest extends TelegramBotTestSupport
             ]);
         }
         app(CustomEmojiCapability::class)->markAvailable();
+        if ($rejectPhoto) {
+            $this->existingPhotoReceipt($order->fresh());
+        }
 
         $deliveredMethods = [];
         Http::preventStrayRequests();
@@ -111,15 +114,15 @@ class LegacyCredentialDeliveryRenderingTest extends TelegramBotTestSupport
         app(TelegramReceiptNotifier::class)->send($order->fresh());
 
         $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
-        $this->assertSame([$rejectPhoto ? 'sendMessage' : 'sendPhoto'], $deliveredMethods);
+        $this->assertSame(['sendMessage'], $deliveredMethods);
         $this->assertSame(PaymentStatus::Paid, $order->fresh()->payment_status);
     }
 
     public static function premiumIconReceiptCases(): iterable
     {
         foreach (['SPOTIFY 2 MONTH PRIVATE', 'PRIME VIDEO PRIVATE'] as $productName) {
-            yield $productName.' photo' => [$productName, false];
-            yield $productName.' text fallback' => [$productName, true];
+            yield $productName.' text' => [$productName, false];
+            yield $productName.' existing photo fallback' => [$productName, true];
         }
     }
 
@@ -183,13 +186,14 @@ class LegacyCredentialDeliveryRenderingTest extends TelegramBotTestSupport
         $this->fakeTelegramHttp();
         app(TelegramReceiptNotifier::class)->send($order->fresh());
 
-        $photo = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
-        $caption = (string) $this->telegramRequestField($photo, 'caption');
-        $entities = json_decode((string) $this->telegramRequestField($photo, 'caption_entities'), true, flags: JSON_THROW_ON_ERROR);
-        $this->assertSame([$secret], array_map(fn (array $entity): string => $this->telegramEntityText($caption, $entity), $entities));
+        $message = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && str_contains((string) $this->telegramRequestField($request, 'text'), $secret))->sole()[0];
+        $text = (string) $this->telegramRequestField($message, 'text');
+        $entities = $this->telegramRequestField($message, 'entities');
+        $this->assertSame([$secret], array_map(fn (array $entity): string => $this->telegramEntityText($text, $entity), $entities));
         $this->assertSame('pre', $entities[0]['type']);
         $this->assertSame('copy', $entities[0]['language']);
-        $this->assertFalse(filter_var($this->telegramRequestField($photo, 'protect_content'), FILTER_VALIDATE_BOOLEAN));
+        $this->assertFalse(filter_var($this->telegramRequestField($message, 'protect_content'), FILTER_VALIDATE_BOOLEAN));
     }
 
     private function legacyPaidOrder(

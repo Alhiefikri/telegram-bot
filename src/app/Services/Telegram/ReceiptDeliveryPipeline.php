@@ -145,6 +145,7 @@ final class ReceiptDeliveryPipeline
                 (string) $claimed->getKey(),
                 (string) $claimed->claim_token,
                 $exception,
+                $this->ledger->retryAfterSeconds($exception),
             );
             if ($finalized !== null && $this->isInitialInvoicePhoto($claimed)) {
                 $fallback = $this->outboundEffects->recordReceiptTextFallback($finalized);
@@ -201,7 +202,7 @@ final class ReceiptDeliveryPipeline
             TelegramOutboundEffect::query()
                 ->where('source_type', Order::class)
                 ->where('effect_type', TelegramOutboundEffectType::ReceiptCredentials->value)
-                ->whereIn('template_version', [TelegramOutboundEffectService::TEMPLATE_RECEIPT_PHOTO_CAPTION, TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT_FALLBACK])
+                ->whereIn('template_version', TelegramOutboundEffectService::RECEIPT_ACTION_TEMPLATES)
                 ->where('sequence', 1)
                 ->where('state', TelegramOutboundEffectState::Sent->value)
                 ->whereNotNull('effect_group_key'),
