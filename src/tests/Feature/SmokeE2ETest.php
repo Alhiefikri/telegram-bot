@@ -54,10 +54,6 @@ class SmokeE2ETest extends TelegramBotTestSupport
 
         $this->assertEquals(1, $product->fresh()->stock);
 
-        echo "\n=== ADMIN SCENARIO ===\n";
-        echo 'Admin added 1 manual stock for product: '.$product->name."\n";
-        echo "- Email: smoketest@example.com\n- Pass: Rahasia123\n- Method: auth_token\n- Value: TOKEN_123_ABC\n";
-
         // 2. BUYER SCENARIO: Purchase the product
         $customer = Customer::factory()->create(['telegram_id' => 123456789, 'locale' => 'id']);
 
@@ -94,13 +90,16 @@ class SmokeE2ETest extends TelegramBotTestSupport
         $this->fakeTelegramHttp();
         app(TelegramReceiptNotifier::class)->send($order);
 
-        $messages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'));
-        $this->assertCount(1, $messages);
-
-        $caption = (string) $this->telegramRequestField($messages->first()[0], 'caption');
-
-        echo "\n=== BUYER SCENARIO: RECEIPT RECEIVED ===\n";
-        echo $caption;
-        echo "\n=======================================\n";
+        Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/sendPhoto'));
+        $messages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage'));
+        $credentialMessages = $messages->filter(fn (array $entry): bool => str_contains(
+            (string) $this->telegramRequestField($entry[0], 'text'),
+            'TOKEN_123_ABC',
+        ));
+        $this->assertCount(1, $credentialMessages);
+        $text = (string) $this->telegramRequestField($credentialMessages->sole()[0], 'text');
+        $this->assertStringContainsString('smoketest@example.com', $text);
+        $this->assertStringContainsString('Rahasia123', $text);
+        $this->assertNotNull($order->fresh()->telegram_receipt_sent_at);
     }
 }

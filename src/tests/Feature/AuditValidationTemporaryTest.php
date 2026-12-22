@@ -61,9 +61,9 @@ class AuditValidationTemporaryTest extends TelegramBotTestSupport
 
         Http::preventStrayRequests();
         Http::fake([
-            'https://api.telegram.org/*/sendPhoto' => function () use (&$telegramAccepted): never {
+            'https://api.telegram.org/*/sendMessage' => function () use (&$telegramAccepted): never {
                 $telegramAccepted = true;
-                throw new ConnectionException('timeout after Telegram accepted the invoice photo');
+                throw new ConnectionException('timeout after Telegram accepted the receipt message');
             },
             'https://api.telegram.org/*' => Http::response([
                 'ok' => true,
@@ -75,7 +75,7 @@ class AuditValidationTemporaryTest extends TelegramBotTestSupport
             app(TelegramReceiptNotifier::class)->send($order);
             $this->fail('The simulated ambiguous Telegram failure should be surfaced to the queue worker.');
         } catch (\RuntimeException $exception) {
-            $this->assertStringContainsString('Telegram Bot API sendPhoto request failed', $exception->getMessage());
+            $this->assertStringContainsString('Telegram Bot API sendMessage request failed', $exception->getMessage());
         }
 
         $this->assertTrue($telegramAccepted);
@@ -87,11 +87,11 @@ class AuditValidationTemporaryTest extends TelegramBotTestSupport
         $this->assertSame(
             TelegramOutboundEffectState::Unknown,
             $receiptEffects->sole()->state,
-            'A credential-bearing photo ambiguity must remain unknown and block continuations.',
+            'An ambiguous receipt message must remain unknown and block continuations.',
         );
         $this->assertNull(
             $order->fresh()->telegram_receipt_sent_at,
-            'Receipt completion must wait for a resolved credential-bearing photo.',
+            'Receipt completion must wait for a resolved receipt message.',
         );
     }
 
