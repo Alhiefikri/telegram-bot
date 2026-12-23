@@ -79,7 +79,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
             'admin_telegram_chat_id' => $owner ? '318091' : null,
             'is_active' => true,
         ]);
-        $customer = Customer::factory()->create(['telegram_id' => 318091, 'locale' => 'en']);
+        $customer = Customer::factory()->create(['telegram_id' => 318091, 'locale' => 'en', 'phone_number' => '08123456789']);
         $product = Product::factory()->create([
             'name' => 'Outlook IMAP', 'stock' => $local, 'reserved_stock' => 0,
             'price_amount' => 600, 'usdt_price_amount' => 30_000, 'is_active' => true,
@@ -137,28 +137,15 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
         }
         $this->postTelegramWebhook($this->callbackUpdate(3180913, 'outlook-pay', 'detail:pay:qris:'.$product->id.':'.$state['interactionToken'], [], 318091, 'private', 88091))->assertOk();
 
-        if ($otherCartProblem !== null) {
-            $this->assertSame(0, Order::query()->count());
-            $this->assertSame(0, Payment::query()->count());
-            $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);
-            $this->assertSame(2, CartItem::query()->count());
-            Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
-                && (string) ($request['chat_id'] ?? '') === '318091'
-                && str_contains((string) ($request['text'] ?? ''), $otherCartProblem === 'stock' ? 'Stock ' : 'cart is empty'));
-            Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/list-payment.php'));
-
-            return;
-        }
-
         if ($stockChange !== null) {
             $this->assertSame(0, Order::query()->count());
             $this->assertSame(0, Payment::query()->count());
             $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);
             $this->assertSame(0, $sku->fresh()->reserved_quantity);
-            $this->assertSame($quantity, CartItem::query()->sole()->quantity);
+            $this->assertSame(1, $cart->cartItems()->sole()->quantity);
             Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
                 && (string) ($request['chat_id'] ?? '') === '318091'
-                && str_contains((string) ($request['text'] ?? ''), 'Stock '));
+                && str_contains((string) ($request['text'] ?? ''), 'no longer available'));
             Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
                 && (string) ($request['chat_id'] ?? '') === '318091'
                 && str_contains((string) ($request['text'] ?? ''), 'cart is empty'));
@@ -169,7 +156,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
             $this->assertSame(0, Order::query()->count());
             $this->assertSame(0, Payment::query()->count());
             $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);
-            $this->assertSame($quantity, CartItem::query()->sole()->quantity);
+            $this->assertSame(1, $cart->cartItems()->sole()->quantity);
 
             return;
         }
@@ -177,7 +164,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
         if (! $providerAvailable) {
             $this->assertSame(0, Order::query()->count());
             $this->assertSame(0, $supplier->fresh()->reserved_balance_micros);
-            $this->assertSame($quantity, CartItem::query()->sole()->quantity);
+            $this->assertSame(1, $cart->cartItems()->sole()->quantity);
             $retryMessage = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
                 && str_contains(json_encode($request['reply_markup'] ?? []), 'checkout:retry:'))->last();
             $this->assertNotNull($retryMessage);
@@ -185,7 +172,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
             $this->assertSame('primary', $button['style']);
             $this->assertSame($state, $this->selection($customer));
             $this->postTelegramWebhook($this->callbackUpdate(3180914, 'outlook-duplicate-before-retry', 'detail:pay:qris:'.$product->id.':'.$state['interactionToken'], [], 318091, 'private', 88091))->assertOk();
-            $this->assertSame($quantity, CartItem::query()->sole()->quantity);
+            $this->assertSame(1, $cart->cartItems()->sole()->quantity);
             $this->assertSame(0, Order::query()->count());
 
             $this->travel(61)->seconds();
@@ -194,6 +181,10 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
         }
 
         $order = Order::query()->sole();
+        if ($existingCart) {
+            $this->assertNotSame($cart->id, $order->cart_id);
+            $this->assertSame(1, $cart->cartItems()->where('product_id', $product->id)->sole()->quantity);
+        }
         $external = $quantity - min($quantity, $local);
         $this->assertSame($quantity * 600, $order->total_amount);
         $this->assertSame($external, $order->orderItems()->sole()->supplier_quantity);
@@ -237,7 +228,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
     }
 
     #[DataProvider('qrisAmountLimits')]
-    public function test_qris_amount_limit_rejection_preserves_the_cart_and_reports_the_provider_range(int $minimum, int $maximum, string $range): void
+    public function test_qris_amount_limit_rejection_leaves_no_cart_and_reports_the_provider_range(int $minimum, int $maximum, string $range): void
     {
         Queue::fakeExcept([ProcessTelegramUpdate::class]);
         config()->set('services.sakurupiah.sandbox_enabled', true);
@@ -271,7 +262,7 @@ class ProductDetailPurchaseTest extends TelegramBotTestSupport
         $this->assertSame(0, Order::query()->count());
         $this->assertSame(0, Payment::query()->count());
         $this->assertSame(0, $product->fresh()->reserved_stock);
-        $this->assertSame(1, CartItem::query()->sole()->quantity);
+        $this->assertDatabaseEmpty('carts');
         Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
             && (string) ($request['chat_id'] ?? '') === '318092'
             && str_contains((string) ($request['text'] ?? ''), $range));

@@ -2,7 +2,9 @@
 
 namespace App\Services\Checkout;
 
+use App\Enums\CartOrigin;
 use App\Exceptions\CheckoutPaymentAmountOutsideLimits;
+use App\Exceptions\CheckoutPaymentUnavailable;
 use App\Services\Checkout\PaymentPlan\SakurupiahCheckoutPaymentSnapshot;
 use App\Services\Sakurupiah\SakurupiahChannelPolicy;
 use App\Services\Sakurupiah\SakurupiahCreateInvoice;
@@ -50,6 +52,16 @@ final readonly class SakurupiahCheckoutPaymentPreparation implements CheckoutPay
         $amount = $context->pricing->idrTotal();
         if ($amount < $minimum || $amount > $maximum) {
             throw new CheckoutPaymentAmountOutsideLimits($minimum, $maximum);
+        }
+
+        if ($context->cart->origin === CartOrigin::TelegramDirect) {
+            $phone = trim((string) $context->lockedCustomer?->phone_number);
+            if ($phone === '') {
+                $phone = trim((string) $context->lockedSetting?->whatsappSupportNumber());
+            }
+            if ($phone === '' || strlen($phone) > SakurupiahCreateInvoice::MAX_PHONE_LENGTH) {
+                throw new CheckoutPaymentUnavailable('Sakurupiah requires a valid checkout contact number.', reason: 'customer_contact_missing');
+            }
         }
 
         $expiresAt = now()->addMinutes(15);

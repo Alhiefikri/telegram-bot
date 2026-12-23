@@ -8,9 +8,9 @@ Accepted — 2026-07-21
 
 Direct purchase callbacks in the Store Bot reuse the existing `orders.checkout_key` mechanism and now derive that key from the customer, chat, prompt message ID, and normalized checkout intent.
 
-For direct quantity prompts, the normalized intent includes the product and payment rail but not the selected quantity, so multiple quantity buttons from the same prompt are treated as one checkout attempt. For checkout payment-choice prompts, the normalized intent does not include the selected payment rail, so the first choice from that prompt wins.
+Store Bot checkout starts from one Product Detail selection. The buyer chooses the quantity before paying. The checkout key includes the Product and the selection revision, and new payment selectors retain the originating detail's key so the first completed checkout from that revision wins.
 
-The Telegram callback router also acquires a short cache lock for the checkout intent before it mutates cart state or creates an order. If the same prompt is tapped again while the first attempt is still running, the second callback waits briefly and then reuses the existing order instead of creating another cart, order, payment, stock reservation, or notification burst.
+The Telegram callback router acquires a short cache lock for the checkout intent. Checkout uses an isolated, single-line `telegram_direct` Cart created in the Order transaction. It never reads or edits the Customer's active Cart. Old Cart checkout callbacks require the buyer to reopen Product Detail; QRIS retry and manual fallback bind to the original Product revision, quantity, and quote.
 
 Product Detail separates the stable `quantityToken` for `−`/`+` from the rotating `interactionToken` used by payment and other revision-bound controls. Distinct quantity-tap updates accumulate within one browsing session; duplicate delivery of an update remains deduplicated by the ingress/replay guard. Every quantity transition rotates the payment revision, so an earlier payment button cannot buy the revised quantity. Entering custom input, returning from it, reopening the Product, or clearing/expiring the selection invalidates earlier quantity controls. Existing checkout-key and per-chat serialization rules remain unchanged.
 

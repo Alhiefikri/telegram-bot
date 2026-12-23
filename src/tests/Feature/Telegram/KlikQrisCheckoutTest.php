@@ -5,6 +5,7 @@ namespace Tests\Feature\Telegram;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Exceptions\InvalidCheckout;
+use App\Jobs\ProcessTelegramUpdate;
 use App\Jobs\SendBinanceCheckoutInstructions;
 use App\Jobs\SendKlikQrisCheckoutInstructions;
 use App\Jobs\SendManualCheckoutNotifications;
@@ -13,8 +14,11 @@ use App\Models\Customer;
 use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\Product;
 use App\Models\TelegramOutboundEffect;
 use App\Models\TelegramUiIcon;
+use App\Models\TelegramUpdate;
+use App\Services\CartService;
 use App\Services\Checkout\CheckoutPostCreationBehavior;
 use App\Services\KlikQris\KlikQrisNativeQrisLifecycleResult;
 use App\Services\KlikQris\KlikQrisNativeQrisService;
@@ -23,6 +27,7 @@ use App\Services\Pakasir\PakasirProviderAdapter;
 use App\Services\Telegram\TelegramCheckoutIntents;
 use App\Services\Telegram\TelegramCheckoutPaymentIntentSelector;
 use App\Services\Telegram\TelegramOutboundEffectService;
+use App\Services\Telegram\TelegramUpdateProcessor;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -36,6 +41,82 @@ use Tests\Support\TelegramBotTestSupport;
 class KlikQrisCheckoutTest extends TelegramBotTestSupport
 {
     private const PNG_BYTES = "\x89PNG\r\n\x1A\n".'telegram-qris-png';
+
+    #[TestWith(['ready'])]
+    #[TestWith(['invalid image'])]
+    #[TestWith(['create timeout'])]
+    public function test_product_checkout_sends_qris_or_a_recovery_notice_without_duplicate_orders(string $scenario): void
+    {
+        KlikQrisSandboxScenarios::configureReadySandbox();
+        KlikQrisSandboxScenarios::selectKlikQrisProvider();
+        Queue::fake();
+
+        $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'en']);
+        $product = Product::factory()->create(['price_amount' => 5_000, 'stock' => 3]);
+        $oldProduct = Product::factory()->create(['price_amount' => 20_000, 'stock' => 1]);
+        $carts = app(CartService::class);
+        $cart = $carts->activeCartFor($customer);
+        $carts->addItem($cart, $oldProduct, 1);
+
+        $createUrl = 'https://klikqris.com/api/sandbox/qris/create';
+        $imageUrl = 'https://klikqris.com/storage/sandbox/qris_product.png';
+        $createAttempts = 0;
+        $this->fakeTelegramHttp([
+            $createUrl => function () use ($scenario, $imageUrl, &$createAttempts) {
+                $createAttempts++;
+                if ($scenario === 'create timeout') {
+                    return Http::failedConnection();
+                }
+
+                return Http::response(KlikQrisSandboxScenarios::createPayload(Payment::sole(), [
+                    'qris_url' => $imageUrl,
+                    'expired_at' => now()->addMinutes(15)->toISOString(),
+                ]));
+            },
+            $imageUrl => Http::response($scenario === 'ready' ? self::PNG_BYTES : '<html>not a QR</html>', 200, ['Content-Type' => 'image/png']),
+        ]);
+
+        $action = $this->detailPaymentAction($customer, $product, quantity: 2);
+        $this->postTelegramWebhook($this->callbackUpdate(7601, 'qris-pay', $action, messageId: 9001))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(7602, 'qris-replay', $action, messageId: 9001))->assertOk();
+        foreach (TelegramUpdate::orderBy('update_id')->get() as $update) {
+            (new ProcessTelegramUpdate($update->id))->handle(app(TelegramUpdateProcessor::class));
+        }
+        Queue::assertPushed(SendKlikQrisCheckoutInstructions::class, 1);
+
+        $order = Order::sole();
+        $payment = $order->payments()->sole();
+        $this->assertSame($product->id, $order->orderItems()->sole()->product_id);
+        $this->assertSame(2, $order->orderItems()->sole()->quantity);
+        $this->assertSame(10_000, $payment->amount);
+        $this->assertSame($cart->id, $carts->currentActiveCartFor($customer)?->id);
+        $this->assertSame($oldProduct->id, $cart->cartItems()->sole()->product_id);
+
+        $job = Queue::pushed(SendKlikQrisCheckoutInstructions::class)->sole();
+        $job->handle(app(TelegramCheckoutIntents::class));
+        $job->handle(app(TelegramCheckoutIntents::class));
+        $this->assertSame(1, $createAttempts);
+
+        $photos = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendPhoto'));
+        $effect = TelegramOutboundEffect::where('source_id', $order->id)
+            ->where('target_type', 'customer')->sole();
+        if ($scenario === 'ready') {
+            $this->assertStringContainsString(self::PNG_BYTES, $photos->sole()[0]->body());
+            $this->assertStringContainsString($order->invoice_number, $photos->sole()[0]->body());
+            $this->assertSame('qris_sent', $effect->outcome_metadata['delivery_outcome']);
+        } else {
+            $this->assertCount(0, $photos);
+            $this->assertSame('retry_notice_sent', $effect->outcome_metadata['delivery_outcome']);
+            Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage')
+                && (string) ($request['chat_id'] ?? '') === '12345'
+                && str_contains((string) ($request['text'] ?? ''), $order->invoice_number));
+        }
+
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('payments', 1);
+        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reserved_stock);
+    }
 
     public function test_checkout_current_dispatches_only_klikqris_instruction_job_when_klikqris_is_selected_and_sandbox_is_ready(): void
     {

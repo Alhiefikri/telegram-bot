@@ -732,8 +732,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         ]);
 
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($buyer), $product->fresh(), 1);
-        $this->postTelegramWebhook($this->callbackUpdate(221, 'cb-checkout-secret', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1221, 'cb-checkout-secret-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1221, 'cb-checkout-secret-qris', $this->detailPaymentAction($buyer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->callbackUpdate(222, 'approve-secret', 'admin:approve-payment:'.$order->id, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
@@ -885,8 +884,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app(StockAdjustmentService::class)->adjust($product, 1, 'credential', null, null, ['buyer@example.test | pass']);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product->fresh(), 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(231, 'cb-manual', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1231, 'cb-manual-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1231, 'cb-manual-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
         $order = Order::firstOrFail();
         $orderItem = $order->orderItems()->firstOrFail();
         $this->assertSame(1, $product->fresh()->reserved_stock);
@@ -933,8 +931,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Email Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(211, 'cb-manual', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1211, 'cb-manual-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1211, 'cb-manual-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->paymentPhotoUpdate(212, $order->invoice_number, ['username' => 'buyer']))->assertOk();
@@ -1023,8 +1020,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app(CartService::class)->addItem($cart, $first, 1);
         app(CartService::class)->addItem($cart, $second, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(301, 'cb-manual-proof', 'checkout', from: $telegramFrom, chatId: 123456789))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1301, 'cb-manual-proof-qris', 'checkout:current', from: $telegramFrom, chatId: 123456789))->assertOk();
+        app(OrderCheckoutService::class)->checkout($cart);
         $order = Order::firstOrFail();
         ProductStockItem::create([
             'product_id' => $first->id,
@@ -1120,8 +1116,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $cart = app(CartService::class)->activeCartFor($customer);
         app(CartService::class)->addItem($cart, $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(401, 'cb-stock-proof', 'checkout', from: $telegramFrom, chatId: 123456789))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1401, 'cb-stock-proof-qris', 'checkout:current', from: $telegramFrom, chatId: 123456789))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1401, 'cb-stock-proof-qris', $this->detailPaymentAction($customer, $product), from: $telegramFrom, chatId: 123456789))->assertOk();
         $order = Order::firstOrFail();
         $this->postTelegramWebhook($this->paymentPhotoUpdate(402, $order->invoice_number, $telegramFrom, chatId: 123456789))->assertOk();
         $this->postTelegramWebhook($this->callbackUpdate(403, 'approve-stock-proof', 'admin:approve-payment:'.$order->id, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
@@ -1765,8 +1760,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Email Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(214, 'cb-manual', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1214, 'cb-manual-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1214, 'cb-manual-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->callbackUpdate(215, 'fake-approve', 'admin:approve-payment:'.$order->id, ['id' => 555, 'first_name' => 'Mallory'], 555))->assertOk();
@@ -1790,8 +1784,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Email Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(236, 'cb-manual-group', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1236, 'cb-manual-group-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1236, 'cb-manual-group-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->paymentPhotoUpdate(237, $order->invoice_number, ['username' => 'buyer']))->assertOk();
@@ -1830,8 +1823,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         app(StockAdjustmentService::class)->adjust($product, 1, 'credential', null, null, ['cancel-command@example.test | pass']);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($buyer), $product->fresh(), 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(250, 'checkout-cancel-command', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1250, 'checkout-cancel-command-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1250, 'checkout-cancel-command-qris', $this->detailPaymentAction($buyer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->messageUpdate(251, '/cancel '.$order->invoice_number, ['id' => 999, 'first_name' => 'Admin'], 999))->assertOk();
@@ -1855,8 +1847,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Email Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(234, 'cb-manual', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1234, 'cb-manual-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1234, 'cb-manual-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->callbackUpdate(235, 'fake-reject', 'admin:reject-payment:'.$order->id, ['id' => 555, 'first_name' => 'Mallory'], 555))->assertOk();
@@ -1878,8 +1869,7 @@ class PaymentProofAdminCallbackTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Email Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($owner), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(216, 'cb-manual-owner', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1216, 'cb-manual-owner-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1216, 'cb-manual-owner-qris', $this->detailPaymentAction($owner, $product)))->assertOk();
         $order = Order::firstOrFail();
 
         $this->postTelegramWebhook($this->paymentPhotoUpdate(217, $order->invoice_number, ['id' => $attacker->telegram_id, 'username' => 'mallory'], 54321))->assertOk();

@@ -7,10 +7,8 @@ use App\Exceptions\CheckoutPaymentUnavailable;
 use App\Exceptions\InsufficientStock;
 use App\Exceptions\InvalidCartState;
 use App\Exceptions\InvalidCheckout;
-use App\Models\Cart;
 use App\Models\Customer;
 use App\Models\Product;
-use App\Services\CartService;
 use App\Services\Checkout\TelegramStarsCheckoutIntent;
 use App\Services\Checkout\TelegramStarsCheckoutPaymentPreparation;
 use App\Services\Checkout\TelegramStarsCheckoutQuote;
@@ -33,7 +31,6 @@ final readonly class TelegramStarsCheckout
     public function __construct(
         private TelegramStarsCheckoutPaymentPreparation $preparation,
         private TelegramIntentSession $selection,
-        private CartService $carts,
         private CheckoutMaintenance $maintenance,
         private OrderCheckoutService $checkout,
         private TelegramBotClient $bot,
@@ -44,7 +41,7 @@ final readonly class TelegramStarsCheckout
     ) {}
 
     /** A short opaque pointer to the displayed quote, never an amount or a purchase instruction. */
-    public function offer(Customer $customer, string $chatId, Cart|Product $source, string $revision, ?int $quantity = null): ?array
+    public function offer(Customer $customer, string $chatId, Product $source, string $revision, int $quantity): ?array
     {
         if ($chatId !== (string) $customer->telegram_id || $customer->telegram_id < 1
             || TelegramStarsChargeIdentity::configuredNamespace() === null) {
@@ -59,8 +56,7 @@ final readonly class TelegramStarsCheckout
 
         $nonce = bin2hex(random_bytes(12));
         $state = [
-            'cart' => $quote->cartId,
-            'product' => $source instanceof Product ? (int) $source->getKey() : null,
+            'product' => (int) $source->getKey(),
             'revision' => $revision,
             'snapshot' => $this->snapshot($quote),
             'expires_at' => $quote->expiresAt->timestamp,
@@ -107,7 +103,7 @@ final readonly class TelegramStarsCheckout
         $key = $this->key($customer, $nonce);
         $state = Cache::get($key);
         $messageField = $action === 'open' ? 'origin' : 'review';
-        if (! is_array($state) || ($state[$messageField] ?? null) !== $context->messageId) {
+        if (! is_array($state) || ! isset($state['product']) || ($state[$messageField] ?? null) !== $context->messageId) {
             $this->reject($context, 'stars.stale');
 
             return;
@@ -164,21 +160,13 @@ final readonly class TelegramStarsCheckout
     private function resolve(TelegramCallbackContext $context, string $action, array $state, string $attempt): array|string|null
     {
         $customer = $context->customer;
-        $quantity = null;
-        if ($state['product'] !== null) {
-            $selection = $this->selection->get($customer);
-            if ($selection === null || $selection['mode'] !== 'browsing' || $selection['productId'] !== $state['product']
-                || $selection['interactionToken'] !== $state['revision']) {
-                return 'stars.stale';
-            }
-            $source = Product::query()->publicVisible()->find($state['product']);
-            $quantity = $selection['quantity'];
-        } else {
-            $source = $this->carts->currentActiveCartFor($customer);
-            if ($source?->getKey() !== $state['cart']) {
-                return 'stars.stale';
-            }
+        $selection = $this->selection->get($customer);
+        if ($selection === null || $selection['mode'] !== 'browsing' || $selection['productId'] !== $state['product']
+            || $selection['interactionToken'] !== $state['revision']) {
+            return 'stars.stale';
         }
+        $source = Product::query()->publicVisible()->find($state['product']);
+        $quantity = $selection['quantity'];
         if ($source === null || TelegramStarsChargeIdentity::configuredNamespace() === null || $this->maintenance->current()->active) {
             return 'stars.unavailable';
         }
@@ -202,9 +190,7 @@ final readonly class TelegramStarsCheckout
             $reviewedQuote = $quote->expiringAt(CarbonImmutable::createFromTimestamp($state['expires_at']));
             $intent = new TelegramStarsCheckoutIntent($reviewedQuote, $confirmation);
             $acceptedAt = now();
-            $order = $source instanceof Cart
-                ? $this->checkout->checkout($source, $intent, checkoutKey: $attempt, termsVersion: self::TERMS_VERSION, termsAcceptedAt: $acceptedAt)
-                : $this->checkout->checkoutTelegramStarsDirect($source, $quantity, $intent, self::TERMS_VERSION, $acceptedAt);
+            $order = $this->checkout->checkoutTelegramStarsDirect($source, $quantity, $intent, self::TERMS_VERSION, $acceptedAt);
 
             return ['order' => $order];
         } catch (CheckoutPaymentUnavailable $exception) {

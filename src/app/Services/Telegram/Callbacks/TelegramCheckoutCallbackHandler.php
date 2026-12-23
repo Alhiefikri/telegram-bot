@@ -25,18 +25,15 @@ use App\Jobs\SendKlikQrisCheckoutInstructions;
 use App\Jobs\SendManualCheckoutNotifications;
 use App\Jobs\SendSakurupiahCheckoutInstructions;
 use App\Jobs\SendWijayaPayCheckoutInstructions;
-use App\Models\Cart;
 use App\Models\Customer;
 use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
-use App\Services\CartService;
 use App\Services\Checkout\BalanceCheckoutRequest;
 use App\Services\Checkout\CheckoutManualAlternative;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\Checkout\CheckoutPostCreationBehavior;
-use App\Services\Checkout\CheckoutPricingSnapshot;
 use App\Services\CheckoutMaintenance\CheckoutMaintenance;
 use App\Services\CheckoutMaintenance\CheckoutMaintenanceState;
 use App\Services\OrderCheckoutService;
@@ -47,12 +44,10 @@ use App\Services\Telegram\TelegramBotClient;
 use App\Services\Telegram\TelegramCallbackContext;
 use App\Services\Telegram\TelegramCallbackHandler;
 use App\Services\Telegram\TelegramCallbackStage;
-use App\Services\Telegram\TelegramCartIntents;
 use App\Services\Telegram\TelegramCatalogIntents;
 use App\Services\Telegram\TelegramCheckoutIntents;
 use App\Services\Telegram\TelegramCheckoutLogMembership;
 use App\Services\Telegram\TelegramCheckoutPaymentIntentSelector;
-use App\Services\Telegram\TelegramHtmlCaption;
 use App\Services\Telegram\TelegramIntentSession;
 use App\Services\Telegram\TelegramLocale;
 use App\Services\Telegram\TelegramManualPaymentIntents;
@@ -62,12 +57,10 @@ use App\Services\Telegram\TelegramOutboundResponseValidator;
 use App\Services\Telegram\TelegramPaymentProofIntake;
 use App\Services\Telegram\TelegramStarsCheckout;
 use App\Services\Telegram\TelegramUiIcons;
-use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
 use App\Services\UsdtFunding\CustomerUsdtFundingGate;
 use App\Support\DogfoodTiming;
 use App\Support\PaymentProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
@@ -75,9 +68,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 {
     public function __construct(
         private TelegramBotClient $bot,
-        private CartService $carts,
         private OrderCheckoutService $checkout,
-        private TelegramCartIntents $cart,
         private TelegramCatalogIntents $catalog,
         private TelegramCheckoutIntents $checkoutIntents,
         private TelegramManualPaymentIntents $manualPayments,
@@ -89,7 +80,6 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         private ProductQuantityPricing $pricing,
         private TelegramOutboundEffectService $outboundEffects,
         private TelegramOutboundEffectDispatcher $dispatcher,
-        private TelegramHtmlCaption $captions,
         private TelegramUiIcons $uiIcons,
         private TelegramStarsCheckout $stars,
         private TelegramCheckoutLogMembership $logMembership,
@@ -127,9 +117,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         if (preg_match('/\Astars:(open|confirm|back):([a-f0-9]{24})\z/D', $context->data, $matches) === 1) {
             $this->stars->handle(
                 $context, $matches[1], $matches[2],
-                fn (int $messageId, ?int $productId, string $revision): string => $productId === null
-                    ? $this->checkoutIntentKey($context->customer, $context->chatId, $messageId, 'checkout:choice')
-                    : $this->detailCheckoutIntentKey($context->customer, $context->chatId, $messageId, $productId, $revision),
+                fn (int $messageId, int $productId, string $revision): string => $this->detailCheckoutIntentKey($context->customer, $context->chatId, $messageId, $productId, $revision),
                 fn (string $key, callable $callback) => $this->withCheckoutIntentLock($context, $key, $callback),
             );
 
@@ -169,25 +157,14 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return true;
         }
 
-        if ($context->data === 'checkout') {
-            $checkoutKey = $this->checkoutIntentKey($context->customer, $context->chatId, $context->messageId, $this->checkoutIntentPayload($context->data));
-            $this->withCheckoutIntentLock($context, $checkoutKey, fn () => $this->choosePaymentMethod($context, $checkoutKey));
-
-            return true;
-        }
-
-        if ($context->data === 'checkout:binance') {
-            $this->withCheckoutIntentLock(
-                $context,
-                $this->checkoutIntentKey($context->customer, $context->chatId, $context->messageId, 'checkout:binance-selector'),
-                fn () => $this->openCartBinanceSelector($context),
-            );
-
-            return true;
-        }
-
-        if ($context->data === 'checkout:balance') {
-            $this->openBalanceSelector($context);
+        if (in_array($context->data, ['checkout', 'checkout:current', 'checkout:balance', 'checkout:binance'], true)) {
+            $maintenance = $this->maintenance->current();
+            if ($maintenance->active) {
+                $this->bot->answerCallbackQuery($context->callbackQueryId);
+                $this->bot->sendMessage($context->chatId, $this->maintenanceMessage($context->customer, $maintenance), $this->maintenanceKeyboard($context->customer));
+            } else {
+                $this->sendSelectionStale($context);
+            }
 
             return true;
         }
@@ -200,18 +177,13 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return true;
         }
 
-        if ($context->data === 'checkout:current') {
-            $checkoutKey = $this->checkoutIntentKey($context->customer, $context->chatId, $context->messageId, $this->checkoutIntentPayload($context->data));
-            $this->withCheckoutIntentLock($context, $checkoutKey, fn () => $this->checkout($context, 'qris', true, $checkoutKey));
-
-            return true;
-        }
-
         if (preg_match('/^checkout:binance:(?:rail:)?(binance_pay_id|usdt_bep20):([a-f0-9]{16})$/', $context->data, $matches) === 1) {
             $rail = $matches[1];
             $nonce = $matches[2];
             $state = $this->railSession->get($context->customer);
-            $checkoutKey = $state === null ? null : $this->selectorCheckoutKey($context->customer, $state, $rail);
+            $checkoutKey = $state === null
+                ? null
+                : ($state['checkoutKey'] ?? $this->selectorCheckoutKey($context->customer, $state, $rail));
             $this->withCheckoutIntentLock(
                 $context,
                 $checkoutKey,
@@ -236,7 +208,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 $this->withCheckoutIntentLock(
                     $context,
                     $checkoutKey,
-                    fn () => $this->openDetailBinanceSelector($context, $productId, $token),
+                    fn () => $this->openDetailBinanceSelector($context, $productId, $token, $checkoutKey),
                 );
             } elseif ($paymentMethod === 'balance') {
                 $this->withCheckoutIntentLock(
@@ -263,7 +235,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         return 'telegram:balance-selector:'.$customer->getKey();
     }
 
-    private function openBalanceSelector(TelegramCallbackContext $context, ?int $productId = null, ?string $token = null, ?string $checkoutKey = null): void
+    private function openBalanceSelector(TelegramCallbackContext $context, int $productId, string $token, string $checkoutKey): void
     {
         if (! $context->isPrivate() || $context->chatId !== (string) $context->customer->telegram_id || ! $context->messageId) {
             $this->sendRailSelectionStale($context);
@@ -275,34 +247,21 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             return;
         }
-        if ($productId !== null) {
-            $selection = $this->session->get($context->customer);
-            $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
-            $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
-            if ($selection === null || $selection['mode'] !== 'browsing'
-                || (int) $selection['productId'] !== $productId
-                || ! hash_equals((string) $selection['interactionToken'], (string) $token)
-                || $quote === null || $product->availableStock() < $selection['quantity']) {
-                $this->sendSelectionStale($context);
+        $selection = $this->session->get($context->customer);
+        $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
+        $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
+        if ($selection === null || $selection['mode'] !== 'browsing'
+            || (int) $selection['productId'] !== $productId
+            || ! hash_equals((string) $selection['interactionToken'], $token)
+            || $quote === null || $product->availableStock() < $selection['quantity']
+            || ($quote->idrSubtotal <= 0 && ($quote->usdtSubtotal ?? 0) <= 0)) {
+            $this->sendSelectionStale($context);
 
-                return;
-            }
-            $state = ['productId' => $productId, 'token' => $token, 'quantity' => $selection['quantity']];
-            $idrTotal = $quote->idrSubtotal;
-            $usdTotal = $quote->usdtSubtotal;
-        } else {
-            $cart = $this->carts->currentActiveCartFor($context->customer);
-            $preview = $cart === null ? null : $this->cartPricing($cart);
-            if (! is_array($preview)) {
-                $this->sendRailSelectionStale($context);
-
-                return;
-            }
-            $state = ['cartId' => (int) $cart->getKey(), 'cartFingerprint' => $this->cartFingerprint($cart)];
-            $idrTotal = $preview['snapshot']->idrTotal();
-            $usdTotal = $preview['snapshot']->usdtTotal();
-            $checkoutKey = $this->checkoutIntentKey($context->customer, $context->chatId, $context->messageId, 'checkout:choice');
+            return;
         }
+        $state = ['productId' => $productId, 'token' => $token, 'quantity' => $selection['quantity']];
+        $idrTotal = $quote->idrSubtotal;
+        $usdTotal = $quote->usdtSubtotal;
         if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
             $this->bot->answerCallbackQuery($context->callbackQueryId);
 
@@ -312,7 +271,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             'nonce' => bin2hex(random_bytes(8)), 'idrTotal' => $idrTotal, 'usdTotal' => $usdTotal];
         $buttons = [];
         foreach (['idr' => $idrTotal, 'usd' => $usdTotal] as $currency => $total) {
-            if ($total === null) {
+            if ($total === null || $total <= 0) {
                 continue;
             }
             $buttons[] = [[
@@ -342,7 +301,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
     private function handleBalanceSelection(TelegramCallbackContext $context, string $currency, string $nonce): void
     {
         $state = Cache::get($this->balanceSelectorKey($context->customer));
-        if (! is_array($state) || ! $context->isPrivate()
+        if (! is_array($state) || ! isset($state['productId']) || ! $context->isPrivate()
             || $context->chatId !== (string) $context->customer->telegram_id
             || $state['chatId'] !== $context->chatId
             || $state['messageId'] !== $context->messageId
@@ -354,14 +313,10 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         if ($currency === 'cancel') {
             Cache::forget($this->balanceSelectorKey($context->customer));
             $this->bot->answerCallbackQuery($context->callbackQueryId);
-            if (isset($state['productId'])) {
-                $selection = $this->session->get($context->customer);
-                $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
-                if ($selection !== null && $product !== null) {
-                    $this->catalog->renderProductDetail($context->customer, $context->chatId, $product, $selection);
-                }
-            } else {
-                $this->choosePaymentMethod($context);
+            $selection = $this->session->get($context->customer);
+            $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
+            if ($selection !== null && $product !== null && $selection['interactionToken'] === $state['token']) {
+                $this->catalog->renderProductDetail($context->customer, $context->chatId, $product, $selection);
             }
 
             return;
@@ -372,42 +327,30 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return;
         }
         $rail = $currency === 'usd' ? CheckoutPaymentIntents::RAIL_USDT_BALANCE : CheckoutPaymentIntents::RAIL_STORE_BALANCE;
-        if ($currency === 'usd' && $state['usdTotal'] === null) {
+        $expectedTotal = $currency === 'usd' ? $state['usdTotal'] : $state['idrTotal'];
+        if ($expectedTotal === null || $expectedTotal <= 0) {
             $this->sendRailSelectionStale($context);
 
             return;
         }
         $balanceRequest = new BalanceCheckoutRequest(
             preference: $currency === 'usd' ? BalancePaymentPreference::UsdOnly : BalancePaymentPreference::IdrOnly,
-            expectedIdrTotal: $currency === 'idr' ? $state['idrTotal'] : null,
-            expectedUsdTotalMicro: $currency === 'usd' ? $state['usdTotal'] : null,
+            expectedIdrTotal: $currency === 'idr' ? $expectedTotal : null,
+            expectedUsdTotalMicro: $currency === 'usd' ? $expectedTotal : null,
         );
-        if (isset($state['productId'])) {
-            $selection = $this->session->get($context->customer);
-            $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
-            $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
-            if ($quote === null || ($selection['quantity'] ?? null) !== $state['quantity']
-                || ($currency === 'usd' ? $quote->usdtSubtotal !== $state['usdTotal'] : $quote->idrSubtotal !== $state['idrTotal'])) {
-                $this->sendRailSelectionStale($context);
+        $selection = $this->session->get($context->customer);
+        $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
+        $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
+        if ($quote === null || ($selection['quantity'] ?? null) !== $state['quantity']
+            || ($currency === 'usd' ? $quote->usdtSubtotal !== $state['usdTotal'] : $quote->idrSubtotal !== $state['idrTotal'])) {
+            $this->sendRailSelectionStale($context);
 
-                return;
-            }
-            $this->checkoutProductDetail($context, $rail, $state['productId'], $state['token'], $state['checkoutKey'], $balanceRequest);
-        } else {
-            $cart = $this->carts->currentActiveCartFor($context->customer);
-            $preview = $cart === null ? null : $this->cartPricing($cart);
-            if (! is_array($preview) || (int) $cart->getKey() !== $state['cartId']
-                || $this->cartFingerprint($cart) !== $state['cartFingerprint']
-                || ($currency === 'usd' ? $preview['snapshot']->usdtTotal() !== $state['usdTotal'] : $preview['snapshot']->idrTotal() !== $state['idrTotal'])) {
-                $this->sendRailSelectionStale($context);
-
-                return;
-            }
-            $this->checkout($context, $rail, true, $state['checkoutKey'], $balanceRequest);
+            return;
         }
+        $this->checkoutProductDetail($context, $rail, $state['productId'], $state['token'], $state['checkoutKey'], $balanceRequest);
     }
 
-    private function openCartBinanceSelector(TelegramCallbackContext $context): void
+    private function openDetailBinanceSelector(TelegramCallbackContext $context, int $productId, string $token, string $checkoutKey): void
     {
         if ($context->messageId === null || $context->messageId < 1) {
             $this->sendRailSelectionStale($context);
@@ -415,47 +358,8 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return;
         }
 
-        $maintenance = $this->maintenance->current();
-        if ($maintenance->active) {
+        if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
             $this->bot->answerCallbackQuery($context->callbackQueryId);
-            $this->bot->sendMessage(
-                $context->chatId,
-                $this->maintenanceMessage($context->customer, $maintenance),
-                $this->maintenanceKeyboard($context->customer),
-            );
-
-            return;
-        }
-
-        $cart = $this->carts->currentActiveCartFor($context->customer);
-        $preview = $cart === null ? null : $this->cartPricing($cart);
-        if (! is_array($preview) || $preview['snapshot']->usdtTotal() === null) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId, $this->locale->translate($context->customer, 'cart.binance_unavailable_cart'));
-
-            return;
-        }
-
-        if (! $this->checkoutIntents->binanceRailSelectable()) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId, $this->locale->translate($context->customer, 'cart.binance_unavailable_cart'));
-
-            return;
-        }
-
-        $state = $this->railSession->start($context->customer, [
-            'source' => 'cart',
-            'messageId' => (int) $context->messageId,
-            'chatId' => $context->chatId,
-            'cartId' => (int) $cart->getKey(),
-            'cartFingerprint' => $this->cartFingerprint($cart),
-            'locale' => $this->locale->code($context->customer),
-        ]);
-        $this->sendRailSelector($context, $state);
-    }
-
-    private function openDetailBinanceSelector(TelegramCallbackContext $context, int $productId, string $token): void
-    {
-        if ($context->messageId === null || $context->messageId < 1) {
-            $this->sendRailSelectionStale($context);
 
             return;
         }
@@ -480,6 +384,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
         $state = $this->railSession->start($context->customer, [
             'source' => 'detail',
+            'checkoutKey' => $checkoutKey,
             'messageId' => (int) $context->messageId,
             'chatId' => $context->chatId,
             'productId' => $productId,
@@ -531,7 +436,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
     private function handleBinanceRailSelection(TelegramCallbackContext $context, string $rail, string $nonce, ?string $checkoutKey): void
     {
         $state = $this->railSession->get($context->customer);
-        if ($state === null
+        if ($state === null || $checkoutKey === null
             || ! hash_equals((string) $state['nonce'], $nonce)
             || (string) ($state['chatId'] ?? $context->chatId) !== $context->chatId
             || ! isset($state['selectorMessageId'])
@@ -542,85 +447,12 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return;
         }
 
-        if ($state['source'] === 'cart') {
-            $cart = $this->carts->currentActiveCartFor($context->customer);
-            $cart?->load('cartItems.product');
-            if ($cart === null
-                || (int) $cart->getKey() !== (int) ($state['cartId'] ?? 0)
-                || $this->cartFingerprint($cart) !== (string) ($state['cartFingerprint'] ?? '')) {
-                $this->railSession->forget($context->customer);
-                $this->sendRailSelectionStale($context);
-
-                return;
-            }
-
-            if (! $this->logMembership->allows($context)) {
-                return;
-            }
-
-            $this->railSession->forget($context->customer);
-            $this->checkout($context, $rail, false, $checkoutKey, membershipChecked: true);
-
-            return;
-        }
-
         $productId = (int) ($state['productId'] ?? 0);
         $token = (string) ($state['interactionToken'] ?? '');
-        $this->session->withLock($context->customer, function () use ($context, $rail, $checkoutKey, $productId, $token): void {
-            $selection = $this->session->get($context->customer);
-            $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
-            $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
-            if ($selection === null
-                || $selection['mode'] !== 'browsing'
-                || (int) $selection['productId'] !== $productId
-                || ! hash_equals((string) $selection['interactionToken'], $token)
-                || $product === null
-                || max(0, $product->availableStock()) < (int) $selection['quantity']
-                || $quote === null
-                || $quote->usdtSubtotal === null) {
-                $this->railSession->forget($context->customer);
-                $this->sendRailSelectionStale($context);
-
-                return;
-            }
-
-            $maintenance = $this->maintenance->current();
-            if ($maintenance->active) {
-                $this->session->forget($context->customer);
-                $this->railSession->forget($context->customer);
-                $this->bot->answerCallbackQuery($context->callbackQueryId);
-                $this->bot->sendMessage(
-                    $context->chatId,
-                    $this->maintenanceMessage($context->customer, $maintenance),
-                    $this->maintenanceKeyboard($context->customer),
-                );
-
-                return;
-            }
-
-            if (! $this->logMembership->allows($context)) {
-                return;
-            }
-
-            $added = $this->cart->addProductToCart(
-                $context->customer,
-                $context->chatId,
-                $productId,
-                (int) $selection['quantity'],
-                true,
-                false,
-            );
-            if (! $added) {
-                $this->railSession->forget($context->customer);
-                $this->sendSelectionUnavailable($context);
-
-                return;
-            }
-
-            $this->session->forget($context->customer);
+        $this->checkoutProductDetail($context, $rail, $productId, $token, $checkoutKey);
+        if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
             $this->railSession->forget($context->customer);
-            $this->checkout($context, $rail, false, $checkoutKey, membershipChecked: true);
-        });
+        }
     }
 
     private function cancelBinanceRailSelection(TelegramCallbackContext $context, string $nonce): void
@@ -637,15 +469,9 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
         $this->railSession->forget($context->customer);
         $this->bot->answerCallbackQuery($context->callbackQueryId);
-        if ($state['source'] === 'cart') {
-            $this->choosePaymentMethod($context);
-
-            return;
-        }
-
         $selection = $this->session->get($context->customer);
         $product = Product::query()->withAvailability()->publicVisible()->whereKey((int) ($state['productId'] ?? 0))->first();
-        if ($selection !== null && $product !== null) {
+        if ($selection !== null && $product !== null && $selection['interactionToken'] === $state['interactionToken']) {
             $this->catalog->renderProductDetail($context->customer, $context->chatId, $product, $selection);
 
             return;
@@ -662,15 +488,6 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         );
     }
 
-    private function cartFingerprint(Cart $cart): string
-    {
-        return hash('sha256', $cart->cartItems
-            ->map(fn ($item): array => [(int) $item->product_id, (int) $item->quantity])
-            ->sortBy(fn (array $item): int => $item[0])
-            ->values()
-            ->toJson());
-    }
-
     /** @param array<string, mixed> $state */
     private function selectorCheckoutKey(Customer $customer, array $state, string $rail): string
     {
@@ -679,7 +496,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             $customer->getKey(),
             $state['source'],
             $state['messageId'],
-            $state['cartId'] ?? $state['productId'] ?? 'none',
+            $state['productId'] ?? 'none',
             $state['interactionToken'] ?? 'none',
             $rail,
         ]), (string) config('app.key'));
@@ -692,11 +509,13 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             return;
         }
-        $recovery = Cache::get($this->recoveryKey($context->customer, substr($checkoutKey, 0, 32)));
-        if (is_array($recovery)) {
-            $this->retryCheckout($context, $recovery, true);
+        if ($rail === CheckoutPaymentIntents::RAIL_QRIS) {
+            $recovery = Cache::get($this->recoveryKey($context->customer, substr($checkoutKey, 0, 32)));
+            if (is_array($recovery)) {
+                $this->retryCheckout($context, $recovery, true);
 
-            return;
+                return;
+            }
         }
 
         $this->session->withLock($context->customer, function () use ($context, $rail, $productId, $token, $checkoutKey, $balanceRequest): void {
@@ -731,52 +550,30 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             }
 
             $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
-            $availableStock = $product ? max(0, $product->availableStock()) : 0;
-            $quote = $product === null ? null : $this->safeQuote($product, (int) $selection['quantity']);
-            if (! $product || $availableStock < (int) $selection['quantity'] || $quote === null) {
+            $quantity = (int) $selection['quantity'];
+            $quote = $product === null ? null : $this->safeQuote($product, $quantity);
+            if ($product === null || $product->availableStock() < $quantity || $quote === null) {
                 $this->session->forget($context->customer);
                 $this->sendSelectionUnavailable($context);
 
                 return;
             }
 
-            if ($rail === 'binance' && ($quote->usdtSubtotal === null || ! $this->checkoutIntents->binancePayEnabled())) {
+            if (CheckoutPaymentIntents::isBinancePaymentRail($rail)
+                && ($quote->usdtSubtotal === null || ! ($rail === CheckoutPaymentIntents::RAIL_BINANCE_PAY_ID
+                    ? $this->checkoutIntents->binancePayEnabled() : $this->checkoutIntents->bscRailSelectable()))) {
                 $this->session->forget($context->customer);
-                $this->bot->answerCallbackQuery($context->callbackQueryId, $this->locale->translate($context->customer, 'cart.binance_unavailable_product'));
+                $this->sendRailSelectionStale($context);
 
                 return;
             }
-
-            // Resolve the rail before mutating the active Cart. The checkout
-            // service remains the authoritative second check inside its transaction.
-            $requestedRail = match ($rail) {
-                CheckoutPaymentIntents::RAIL_STORE_BALANCE => CheckoutPaymentIntents::RAIL_STORE_BALANCE,
-                CheckoutPaymentIntents::RAIL_USDT_BALANCE => CheckoutPaymentIntents::RAIL_USDT_BALANCE,
-                'binance' => CheckoutPaymentIntents::RAIL_BINANCE_PAY_ID,
-                default => CheckoutPaymentIntents::RAIL_QRIS,
-            };
-            $this->paymentIntentSelector->select($requestedRail);
 
             if (! $this->logMembership->allows($context)) {
                 return;
             }
 
             $this->bot->answerCallbackQuery($context->callbackQueryId);
-            $added = $this->cart->addProductToCart(
-                $context->customer,
-                $context->chatId,
-                $productId,
-                (int) $selection['quantity'],
-                true,
-                false,
-            );
-            if (! $added) {
-                $this->session->forget($context->customer);
-
-                return;
-            }
-
-            $this->checkout($context, $requestedRail, false, $checkoutKey, $balanceRequest, membershipChecked: true);
+            $this->checkout($context, $rail, $checkoutKey, $product, $quote, $balanceRequest);
             $recovery = Cache::get($this->recoveryKey($context->customer, substr($checkoutKey, 0, 32)));
             if (! is_array($recovery) || $this->checkoutIntentAlreadyHandled($checkoutKey)) {
                 $this->session->forget($context->customer);
@@ -784,256 +581,25 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         });
     }
 
-    private function choosePaymentMethod(TelegramCallbackContext $context, ?string $checkoutKey = null): void
-    {
-        if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId);
-
-            return;
-        }
-
-        $maintenance = $this->maintenance->current();
-        if ($maintenance->active) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId);
-            $this->bot->sendMessage(
-                $context->chatId,
-                $this->maintenanceMessage($context->customer, $maintenance),
-                $this->maintenanceKeyboard($context->customer),
-            );
-
-            return;
-        }
-        $cart = $this->carts->currentActiveCartFor($context->customer);
-        if (! $cart) {
-            $this->checkout($context, false, true, $checkoutKey);
-
-            return;
-        }
-
-        $preview = $this->cartPricing($cart);
-        if (! is_array($preview)) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId);
-            $key = $preview === 'stock_conflict' ? 'checkout.stock_conflict' : 'checkout.invalid_cart';
-            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, $key));
-
-            return;
-        }
-
-        /** @var CheckoutPricingSnapshot $snapshot */
-        $snapshot = $preview['snapshot'];
-        $products = $preview['products'];
-        $usdtBalance = app(CustomerUsdtBalanceLedger::class)->snapshot($context->customer);
-        $spendingAvailable = app(CustomerUsdtFundingGate::class)->spendingAvailability()->available;
-        $usdtBalanceSelectable = $context->isPrivate()
-            && $context->chatId === (string) $context->customer->telegram_id
-            && $snapshot->usdtTotal() !== null
-            && $usdtBalance->isAvailable() && ! $usdtBalance->isFrozen()
-            && $spendingAvailable;
-        $showUsdtPricing = ($this->checkoutIntents->binanceRailSelectable() || $usdtBalanceSelectable) && $snapshot->usdtTotal() !== null;
-        $summaryLines = [$this->locale->translate($context->customer, 'checkout.payment_method')];
-        foreach ($cart->cartItems as $item) {
-            $quote = $snapshot->quoteForItem($item);
-            $product = $products->get((int) $item->product_id);
-            $summaryLines[] = $this->locale->translate(
-                $context->customer,
-                $showUsdtPricing ? 'checkout.cart_item_dual' : 'checkout.cart_item',
-                [
-                    'product' => $product?->name ?? 'Product',
-                    'quantity' => (int) $item->quantity,
-                    'unit' => number_format($quote->effectiveIdrUnitAmount, 0, ',', '.'),
-                    'subtotal' => number_format($quote->idrSubtotal, 0, ',', '.'),
-                    ...($showUsdtPricing ? [
-                        'usdt_unit' => $this->checkoutIntents->formatUsdt((int) $quote->effectiveUsdtUnitAmount),
-                        'usdt_subtotal' => $this->checkoutIntents->formatUsdt((int) $quote->usdtSubtotal),
-                    ] : []),
-                ],
-            );
-            if ($product instanceof Product) {
-                foreach ($quote->tiers() as $tier) {
-                    if ($tier->minimumQuantity <= $product->availableStock()) {
-                        $summaryLines[] = $this->locale->translate(
-                            $context->customer,
-                            $showUsdtPricing ? 'checkout.cart_tier_dual' : 'checkout.cart_tier',
-                            [
-                                'minimum' => $tier->minimumQuantity,
-                                'amount' => number_format($tier->priceAmount, 0, ',', '.'),
-                                ...($showUsdtPricing ? ['usdt' => $this->checkoutIntents->formatUsdt((int) $tier->usdtPriceAmount)] : []),
-                            ],
-                        );
-                    }
-                }
-                if ($quote->nextTier !== null
-                    && $quote->nextTier->minimumQuantity <= $product->availableStock()) {
-                    $nextTierQuantity = $quote->nextTier->minimumQuantity;
-                    $nextTierQuote = $this->safeQuote($product, $nextTierQuantity);
-                    if ($nextTierQuote !== null) {
-                        $summaryLines[] = $this->locale->translate($context->customer, 'checkout.cart_next_tier', [
-                            'quantity' => $nextTierQuantity - $quote->quantity,
-                        ]);
-                        $summaryLines[] = $this->locale->translate(
-                            $context->customer,
-                            $showUsdtPricing ? 'checkout.cart_next_tier_total_dual' : 'checkout.cart_next_tier_total',
-                            [
-                                'quantity' => $nextTierQuantity,
-                                'amount' => number_format($nextTierQuote->idrSubtotal, 0, ',', '.'),
-                                ...($showUsdtPricing ? ['usdt' => $this->checkoutIntents->formatUsdt((int) $nextTierQuote->usdtSubtotal)] : []),
-                            ],
-                        );
-                    }
-                }
-            }
-            $usdtSavings = $quote->usdtSavings();
-            if ($quote->idrSavings() > 0 && $usdtSavings !== null && $usdtSavings > 0) {
-                $summaryLines[] = $this->locale->translate($context->customer, 'checkout.cart_savings_dual', [
-                    'idr' => number_format($quote->idrSavings(), 0, ',', '.'),
-                    'usdt' => $this->checkoutIntents->formatUsdt($usdtSavings),
-                ]);
-            } elseif ($quote->idrSavings() > 0) {
-                $summaryLines[] = $this->locale->translate($context->customer, 'checkout.cart_savings', [
-                    'amount' => number_format($quote->idrSavings(), 0, ',', '.'),
-                ]);
-            } elseif ($usdtSavings !== null && $usdtSavings > 0) {
-                $summaryLines[] = $this->locale->translate($context->customer, 'checkout.cart_savings_usdt', [
-                    'amount' => $this->checkoutIntents->formatUsdt($usdtSavings),
-                ]);
-            }
-        }
-        $summaryLines[] = $this->locale->translate(
-            $context->customer,
-            $showUsdtPricing ? 'checkout.cart_total_dual' : 'checkout.cart_total',
-            [
-                'amount' => number_format($snapshot->idrTotal(), 0, ',', '.'),
-                ...($showUsdtPricing ? ['usdt' => $this->checkoutIntents->formatUsdt((int) $snapshot->usdtTotal())] : []),
-            ],
-        );
-
-        $qrisButton = [[
-            'text' => $this->locale->translate($context->customer, 'checkout.payment.qris', [
-                'amount' => number_format($snapshot->idrTotal(), 0, ',', '.'),
-            ]),
-            'callback_data' => 'checkout:current',
-        ]];
-        $balanceButton = [[
-            ...$this->uiIcons->apply('menu.balance', $this->locale->translate($context->customer, 'checkout.wallet.pay')),
-            'callback_data' => 'checkout:balance',
-        ]];
-        $buttons = [$qrisButton];
-        if ($spendingAvailable) {
-            // The IDR store-balance rail shares the USDT spending/restore
-            // barrier, so an active pause hides it instead of offering a
-            // button that is guaranteed to be rejected.
-            $buttons[] = $balanceButton;
-        }
-        if ($this->checkoutIntents->binanceRailSelectable() && $snapshot->usdtTotal() !== null) {
-            $buttons[] = [[
-                'text' => $this->locale->translate($context->customer, 'checkout.payment.binance', [
-                    'amount' => $this->checkoutIntents->formatUsdt($snapshot->usdtTotal()),
-                ]),
-                'callback_data' => 'checkout:binance',
-            ]];
-        }
-
-        $starsButton = $context->isPrivate() ? $this->stars->offer($context->customer, $context->chatId, $cart, bin2hex(random_bytes(8))) : null;
-        if ($starsButton !== null) {
-            $buttons[] = [$starsButton];
-        }
-        $this->bot->answerCallbackQuery($context->callbackQueryId);
-        $paymentMethodMessage = $this->captions->html(implode("\n", $summaryLines), 4096)
-            ."\n\n"
-            .$this->captions->blockquote($this->locale->qrisCrossBorderSupport($context->customer));
-        $response = $this->bot->sendMessage($context->chatId, $paymentMethodMessage, ['inline_keyboard' => $buttons], ['parse_mode' => 'HTML']);
-        $messageId = data_get($response, 'result.message_id');
-        if ($starsButton !== null && ($response['ok'] ?? false) === true && is_int($messageId)) {
-            $this->stars->bindOffer($context->customer, $starsButton, $messageId);
-        }
-    }
-
-    private function checkout(TelegramCallbackContext $context, string|bool $rail = 'qris', bool $answerCallback = true, ?string $checkoutKey = null, ?BalanceCheckoutRequest $balanceRequest = null, bool $recovering = false, bool $manualAlternative = false, bool $membershipChecked = false): void
-    {
-        if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
-            if ($answerCallback) {
-                $this->bot->answerCallbackQuery($context->callbackQueryId);
-            }
-
-            return;
-        }
-        if (! $recovering && $checkoutKey !== null) {
-            $recovery = Cache::get($this->recoveryKey($context->customer, substr($checkoutKey, 0, 32)));
-            if (is_array($recovery)) {
-                $this->retryCheckout($context, $recovery, true);
-
-                return;
-            }
-        }
-        $paymentRail = is_bool($rail)
-            ? ($rail ? CheckoutPaymentIntents::RAIL_BINANCE_PAY_ID : CheckoutPaymentIntents::RAIL_QRIS)
-            : CheckoutPaymentIntents::normalizePaymentRail($rail);
-        $binance = CheckoutPaymentIntents::isBinancePaymentRail($paymentRail);
-        $maintenance = $this->maintenance->current();
-        if ($maintenance->active) {
-            if ($answerCallback) {
-                $this->bot->answerCallbackQuery($context->callbackQueryId);
-            }
-            $this->bot->sendMessage(
-                $context->chatId,
-                $this->maintenanceMessage($context->customer, $maintenance),
-                $this->maintenanceKeyboard($context->customer),
-            );
-
-            return;
-        }
-
-        if (! $membershipChecked && ! $this->logMembership->allows($context)) {
-            return;
-        }
-
-        if ($answerCallback) {
-            $this->bot->answerCallbackQuery($context->callbackQueryId);
-        }
-
+    private function checkout(
+        TelegramCallbackContext $context,
+        string $paymentRail,
+        string $checkoutKey,
+        Product $product,
+        ProductPriceQuote $quote,
+        ?BalanceCheckoutRequest $balanceRequest = null,
+        bool $manualAlternative = false,
+    ): void {
         try {
-            $cart = $this->carts->currentActiveCartFor($context->customer);
-            if (! $cart) {
-                throw new InvalidCheckout('Cart is empty.');
-            }
-            $preview = $this->cartPricing($cart);
-            if ($preview === 'stock_conflict') {
-                throw new InsufficientStock('Cart stock changed.');
-            }
-            if ($preview === null) {
-                throw new InvalidCartState('Cart pricing is no longer available.');
-            }
-            if ($binance) {
-                $railReady = $paymentRail === CheckoutPaymentIntents::RAIL_BINANCE_PAY_ID
-                    ? $this->checkoutIntents->binancePayEnabled()
-                    : $this->checkoutIntents->bscRailSelectable();
-                if (! $railReady || $preview['snapshot']->usdtTotal() === null) {
-                    $this->bot->sendMessage(
-                        $context->chatId,
-                        $this->locale->translate($context->customer, 'cart.binance_unavailable_cart'),
-                        [
-                            'inline_keyboard' => [[[
-                                'text' => $this->locale->translate($context->customer, 'catalog.detail.pay_qris'),
-                                'callback_data' => 'checkout:current',
-                            ]]],
-                        ],
-                    );
-
-                    return;
-                }
-            }
-
-            $recoveryFingerprint = $this->recoveryFingerprint($cart, $preview['snapshot']);
+            $recoveryFingerprint = $paymentRail === CheckoutPaymentIntents::RAIL_QRIS ? $this->recoveryFingerprint($product, $quote) : null;
             $selection = $manualAlternative ? null : $this->paymentIntentSelector->select($paymentRail);
-            $paymentMode = $manualAlternative ? PaymentProvider::MANUAL : $selection->paymentMode;
-            $paymentIntent = $manualAlternative ? CheckoutPaymentIntents::manualQris() : $selection->paymentIntent;
+            $paymentIntent = $selection?->paymentIntent ?? CheckoutPaymentIntents::manualQris();
             $this->assertSupportedPostCreationBehavior($paymentIntent->postCreationBehavior());
             $order = DogfoodTiming::time('dogfood.telegram.checkout_step', [
                 'step' => 'order_checkout',
-                'payment_mode' => $paymentMode,
+                'payment_mode' => $selection?->paymentMode ?? PaymentProvider::MANUAL,
                 'customer_correlation_id' => DogfoodTiming::correlation($context->customer->telegram_id),
-                'cart_correlation_id' => DogfoodTiming::correlation($cart->id),
-            ], fn () => $this->checkout->checkout($cart, $balanceRequest === null ? $paymentIntent : null, checkoutKey: $checkoutKey, balanceRequest: $balanceRequest));
+            ], fn () => $this->checkout->checkoutTelegramDirect($context->customer, $product, $quote->quantity, $checkoutKey, $paymentIntent, $balanceRequest));
         } catch (CheckoutMaintenanceActive $exception) {
             $this->bot->sendMessage(
                 $context->chatId,
@@ -1082,11 +648,11 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             return;
         } catch (InsufficientStock) {
-            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'checkout.stock_conflict'));
+            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'catalog.selection.unavailable'));
 
             return;
         } catch (InvalidCheckout|InvalidCartState) {
-            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'checkout.invalid_cart'));
+            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'catalog.selection.unavailable'));
 
             return;
         }
@@ -1102,14 +668,16 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         return 'telegram:checkout-recovery:'.$customer->getKey().':'.$nonce;
     }
 
-    private function recoveryFingerprint(Cart $cart, CheckoutPricingSnapshot $pricing): string
+    private function recoveryFingerprint(Product $product, ProductPriceQuote $quote): string
     {
         $setting = ManualPaymentSetting::current();
 
         return hash_hmac('sha256', json_encode([
-            'cart' => $cart->getKey(),
-            'items' => $this->cartFingerprint($cart),
-            'quotes' => $pricing->quotes(),
+            'product' => $product->getKey(),
+            'quantity' => $quote->quantity,
+            'idr' => $quote->idrSubtotal,
+            'usdt' => $quote->usdtSubtotal,
+            'tier' => $quote->appliedTierMinimum,
             'setting' => $setting === null ? null : [
                 $setting->getKey(), $setting->payment_provider_version,
                 $setting->payment_mode, $setting->sakurupiah_channel,
@@ -1143,17 +711,24 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             return;
         }
+        $maintenance = $this->maintenance->current();
+        if ($maintenance->active) {
+            $this->bot->answerCallbackQuery($context->callbackQueryId);
+            $this->bot->sendMessage($context->chatId, $this->maintenanceMessage($context->customer, $maintenance), $this->maintenanceKeyboard($context->customer));
+
+            return;
+        }
         $original = new TelegramCallbackContext($context->customer, $context->chatId,
             $context->callbackQueryId, $state['data'], $context->chatType, $state['messageId']);
-        $cart = $this->carts->currentActiveCartFor($context->customer);
-        $preview = $cart === null ? null : $this->cartPricing($cart);
         $selection = $this->session->get($context->customer);
-        $detailMatches = preg_match('/^detail:pay:qris:([1-9][0-9]*):([a-f0-9]{16})$/', $state['data'], $matches) === 1;
-        if (! is_array($preview)
-            || ! hash_equals($state['fingerprint'], $this->recoveryFingerprint($cart, $preview['snapshot']))
-            || ($detailMatches && ($selection === null || $selection['mode'] !== 'browsing'
-                || $selection['productId'] !== (int) $matches[1]
-                || ! hash_equals($selection['interactionToken'], $matches[2])))) {
+        $detailMatches = preg_match('/^detail:pay:qris:([1-9][0-9]*):([A-Za-z0-9_-]+)$/', $state['data'], $matches) === 1;
+        $product = $detailMatches ? Product::query()->withAvailability()->publicVisible()->find((int) $matches[1]) : null;
+        $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
+        if ($quote === null || $product->availableStock() < $quote->quantity
+            || $selection === null || $selection['mode'] !== 'browsing'
+            || $selection['productId'] !== (int) $matches[1]
+            || ! hash_equals($selection['interactionToken'], $matches[2])
+            || ! hash_equals($state['fingerprint'], $this->recoveryFingerprint($product, $quote))) {
             $this->bot->answerCallbackQuery($context->callbackQueryId);
             $this->sendPaymentUnavailable($original, new CheckoutPaymentUnavailable(
                 'Checkout recovery snapshot changed.', reason: 'snapshot_changed',
@@ -1168,8 +743,12 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
 
             return;
         }
-        $this->checkout($original, $state['rail'], true, $checkoutKey, recovering: true, manualAlternative: $manualAlternative);
-        if ($detailMatches && $this->checkoutIntentAlreadyHandled($checkoutKey)) {
+        if (! $this->logMembership->allows($context)) {
+            return;
+        }
+        $this->bot->answerCallbackQuery($context->callbackQueryId);
+        $this->checkout($original, $state['rail'], $checkoutKey, $product, $quote, manualAlternative: $manualAlternative);
+        if ($this->checkoutIntentAlreadyHandled($checkoutKey)) {
             $this->session->forget($context->customer);
         }
     }
@@ -1234,7 +813,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
     {
         $reason = in_array($exception->reason, [
             'rate_limit_cooldown', 'lookup_temporarily_unavailable', 'observation_refresh_busy', 'cache_unavailable',
-            'configuration_invalid', 'channel_inactive', 'channel_invalid', 'snapshot_changed',
+            'configuration_invalid', 'channel_inactive', 'channel_invalid', 'snapshot_changed', 'customer_contact_missing',
         ], true) ? $exception->reason : 'configuration_invalid';
         $temporary = in_array($reason, [
             'rate_limit_cooldown', 'lookup_temporarily_unavailable', 'observation_refresh_busy', 'cache_unavailable',
@@ -1310,53 +889,6 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'checkout.recovery.cache_unavailable'));
             }
         }
-    }
-
-    /**
-     * @return array{snapshot: CheckoutPricingSnapshot, products: Collection<int, Product>}|'stock_conflict'|null
-     */
-    private function cartPricing(Cart $cart): array|string|null
-    {
-        $cart->loadMissing('cartItems');
-        $items = $cart->cartItems;
-        if ($items->isEmpty()) {
-            return null;
-        }
-
-        $productIds = $items
-            ->pluck('product_id')
-            ->map(static fn (mixed $productId): int => (int) $productId)
-            ->filter(static fn (int $productId): bool => $productId > 0)
-            ->unique()
-            ->values();
-        if ($productIds->count() !== $items->count()) {
-            return null;
-        }
-
-        $products = Product::query()
-            ->withAvailability()
-            ->publicVisible()
-            ->whereKey($productIds)
-            ->get()
-            ->keyBy(static fn (Product $product): int => (int) $product->getKey());
-        foreach ($items as $item) {
-            $product = $products->get((int) $item->product_id);
-            $quantity = (int) $item->quantity;
-            if (! $product instanceof Product || $quantity < 1) {
-                return null;
-            }
-            if ($product->availableStock() < $quantity) {
-                return 'stock_conflict';
-            }
-        }
-
-        try {
-            $snapshot = CheckoutPricingSnapshot::fromCartItems($items, $products, $this->pricing);
-        } catch (\InvalidArgumentException) {
-            return null;
-        }
-
-        return ['snapshot' => $snapshot, 'products' => $products];
     }
 
     private function safeQuote(Product $product, int $quantity): ?ProductPriceQuote
@@ -1516,33 +1048,6 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         ]);
 
         return hash_hmac('sha256', $payload, (string) config('app.key'));
-    }
-
-    private function checkoutIntentKey(Customer $customer, string $chatId, ?int $messageId, string $data): ?string
-    {
-        if ($messageId === null) {
-            return null;
-        }
-
-        $payload = implode('|', [
-            'telegram-direct-checkout',
-            $customer->getKey(),
-            $customer->telegram_id,
-            $chatId,
-            $messageId,
-            $data,
-        ]);
-
-        return hash_hmac('sha256', $payload, (string) config('app.key'));
-    }
-
-    private function checkoutIntentPayload(string $data): string
-    {
-        if (in_array($data, ['checkout:current', 'checkout:balance', 'checkout:binance'], true)) {
-            return 'checkout:choice';
-        }
-
-        return $data;
     }
 
     private function checkoutIntentAlreadyHandled(?string $checkoutKey): bool

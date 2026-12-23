@@ -101,7 +101,7 @@ class TelegramCheckoutOutboundEffectTest extends TelegramBotTestSupport
         $cart = app(CartService::class)->activeCartFor($customer);
         app(CartService::class)->addItem($cart, $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(2681, 'cb-268-klik', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(2681, 'cb-268-klik', $this->detailPaymentAction($customer, $product)))->assertOk();
         $update = TelegramUpdate::query()->sole();
         (new ProcessTelegramUpdate($update->id))->handle(app(TelegramUpdateProcessor::class));
 

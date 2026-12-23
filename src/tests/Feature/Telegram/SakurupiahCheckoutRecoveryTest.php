@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Services\CartService;
+use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Telegram\Callbacks\TelegramCheckoutCallbackHandler;
 use App\Services\Telegram\TelegramCallbackContext;
 use App\Services\Telegram\TelegramIntentSession;
@@ -28,12 +29,13 @@ class SakurupiahCheckoutRecoveryTest extends TelegramBotTestSupport
         $cart = app(CartService::class)->activeCartFor($customer);
         app(CartService::class)->setItemQuantity($cart, $product, 10);
         $this->fakeTelegramHttp();
+        $action = $this->detailPaymentAction($customer, $product, quantity: 10);
         $handler = app(TelegramCheckoutCallbackHandler::class);
         $cache = \Mockery::mock(Cache::getFacadeRoot());
         $cache->shouldReceive('lock')->andThrow(new \RuntimeException('coordination unavailable'));
         Cache::swap($cache);
         $handler->handle(new TelegramCallbackContext(
-            $customer, '12345', 'fixture-outage', 'checkout:current', 'private', 123457,
+            $customer, '12345', 'fixture-outage', $action, 'private', 123457,
         ));
         $this->assertSame(0, Order::query()->count());
         $this->assertSame(0, Payment::query()->count());
@@ -55,7 +57,7 @@ class SakurupiahCheckoutRecoveryTest extends TelegramBotTestSupport
             ->push(['status' => '200', 'data' => [['kode' => 'QRIS', 'nama' => 'QRIS', 'minimal' => 500,
                 'maksimal' => 2_000_000, 'tipe' => 'DIRECT', 'status' => 'Aktif', 'addition' => ['default_expired' => 24]]]])]);
         $setting = ManualPaymentSetting::create(['payment_mode' => 'sakurupiah', 'sakurupiah_channel' => 'QRIS', 'is_active' => true]);
-        $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'en']);
+        $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'en', 'phone_number' => '08123456789']);
         $other = Customer::factory()->create(['telegram_id' => 12346, 'locale' => 'en']);
         $product = Product::factory()->create(['price_amount' => 600, 'stock' => 20, 'reserved_stock' => 0, 'is_active' => true]);
         $this->postTelegramWebhook($this->callbackUpdate(71001, 'open', 'product:'.$product->id))->assertOk();
@@ -69,12 +71,29 @@ class SakurupiahCheckoutRecoveryTest extends TelegramBotTestSupport
             && str_contains(json_encode($request['reply_markup'] ?? []), 'checkout:retry:'))->last();
         $this->assertNotNull($retry);
         $callback = $retry[0]['reply_markup']['inline_keyboard'][0][0]['callback_data'];
-        $this->assertSame(10, CartItem::query()->sole()->quantity);
+        $this->assertDatabaseEmpty('carts');
         $this->assertSame(0, Order::query()->count());
         $this->postTelegramWebhook($this->callbackUpdate(71005, 'foreign', $callback, chatId: 12346, messageId: 123457))->assertOk();
         $this->postTelegramWebhook($this->callbackUpdate(71006, 'wrong-message', $callback, messageId: 999))->assertOk();
         $this->assertSame(0, Order::query()->count());
         $this->assertNull($other->carts()->first());
+        if ($change === 'balance') {
+            app(StoreBalanceLedger::class)->creditTopUp($customer, 6000, 'qris-recovery-balance', 'qris-recovery-balance');
+            $balanceAction = 'detail:pay:balance:'.$product->id.':'.$selection['interactionToken'];
+            $this->postTelegramWebhook($this->callbackUpdate(71010, 'choose-balance', $balanceAction, messageId: 123457))->assertOk();
+            $chooser = Http::recorded(fn ($request) => str_contains(json_encode($request['reply_markup'] ?? []), 'checkout:wallet:idr:'))->last();
+            $this->assertNotNull($chooser);
+            $walletAction = $chooser[0]['reply_markup']['inline_keyboard'][0][0]['callback_data'];
+            $this->postTelegramWebhook($this->callbackUpdate(71011, 'pay-balance', $walletAction, messageId: 123457))->assertOk();
+            $this->travel(60)->seconds();
+            $this->postTelegramWebhook($this->callbackUpdate(71012, 'retry-qris', $callback, messageId: 123457))->assertOk();
+
+            $order = Order::sole();
+            $this->assertSame(10, $order->orderItems()->sole()->quantity);
+            $this->assertSame('store_balance', $order->payments()->sole()->provider);
+
+            return;
+        }
         $this->travel(60)->seconds();
         match ($change) {
             'settings' => $setting->increment('payment_provider_version'),
@@ -99,13 +118,14 @@ class SakurupiahCheckoutRecoveryTest extends TelegramBotTestSupport
             $this->assertSame(0, Order::query()->count());
             $this->assertSame(0, Payment::query()->count());
             $this->assertSame(0, $product->fresh()->reserved_stock);
-            $this->assertSame(10, CartItem::query()->sole()->quantity);
+            $this->assertDatabaseEmpty('carts');
         }
     }
 
     public static function recoveryChanges(): array
     {
-        return array_combine(['none', 'settings', 'channel', 'price', 'stock', 'selection'],
-            array_map(fn ($value) => [$value], ['none', 'settings', 'channel', 'price', 'stock', 'selection']));
+        $cases = ['none', 'settings', 'channel', 'price', 'stock', 'selection', 'balance'];
+
+        return array_combine($cases, array_map(fn ($value) => [$value], $cases));
     }
 }

@@ -37,7 +37,7 @@ final class CheckoutLogMembershipTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['stock' => 2, 'reserved_stock' => 0, 'is_active' => true]);
         $carts = app(CartService::class);
         $cart = $carts->activeCartFor($buyer);
-        $action = 'checkout:current';
+        $action = $this->detailPaymentAction($buyer, $product);
         if ($direct) {
             $this->postTelegramWebhook($this->callbackUpdate(100, 'browse', 'product:'.$product->id))->assertOk();
             $revision = app(TelegramIntentSession::class)->get($buyer)['interactionToken'];
@@ -81,9 +81,10 @@ final class CheckoutLogMembershipTest extends TelegramBotTestSupport
         ManualPaymentSetting::create(['payment_mode' => 'manual', 'is_active' => true]);
         $buyer = Customer::factory()->create(['telegram_id' => 12345]);
         $carts = app(CartService::class);
-        $carts->addItem($carts->activeCartFor($buyer), Product::factory()->create(['stock' => 2, 'reserved_stock' => 0]), 1);
+        $product = Product::factory()->create(['stock' => 2, 'reserved_stock' => 0]);
+        $carts->addItem($carts->activeCartFor($buyer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(101, 'gate-off', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(101, 'gate-off', $this->detailPaymentAction($buyer, $product)))->assertOk();
 
         $this->assertDatabaseCount('orders', 1);
         Http::assertNotSent(fn (Request $request) => str_ends_with($request->url(), '/getChatMember'));

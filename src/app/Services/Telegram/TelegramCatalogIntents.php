@@ -565,7 +565,8 @@ class TelegramCatalogIntents
                     'callback_data' => 'detail:pay:qris:'.$productId.':'.$token,
                     'style' => 'primary',
                 ]];
-                if ($this->usdtFundingGate->spendingAvailability()->available) {
+                if (($quote->idrSubtotal > 0 || ($quote->usdtSubtotal ?? 0) > 0)
+                    && $this->usdtFundingGate->spendingAvailability()->available) {
                     // The IDR store-balance rail shares the USDT spending and
                     // post-restore barrier, so an active pause hides this
                     // button instead of offering a guaranteed rejection.

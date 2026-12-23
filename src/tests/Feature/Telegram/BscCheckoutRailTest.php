@@ -92,7 +92,7 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
 
     #[TestWith(['amount_unique'])]
     #[TestWith(['order_id'])]
-    public function test_cart_binance_callback_opens_a_bound_selector_and_bsc_creates_a_distinct_effect(string $mode): void
+    public function test_product_binance_callback_opens_a_bound_selector_and_bsc_creates_a_distinct_effect(string $mode): void
     {
         ManualPaymentSetting::current()->update(['binance_verification_mode' => $mode]);
         Queue::fake([SendBscCheckoutInstructions::class]);
@@ -108,14 +108,12 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
                 ->push(['ok' => true, 'result' => ['status' => 'member']]),
         ]);
         $customer = Customer::factory()->create(['telegram_id' => 44501, 'locale' => 'en']);
-        $product = Product::factory()->create(['stock' => 1, 'reserved_stock' => 0, 'usdt_price_amount' => 2_500_000]);
-        app(CartService::class)->addItem(
-            app(CartService::class)->activeCartFor($customer),
-            $product,
-            1,
-        );
+        $product = Product::factory()->create(['stock' => 2, 'reserved_stock' => 0, 'usdt_price_amount' => 2_500_000]);
+        $other = Product::factory()->create(['stock' => 1, 'usdt_price_amount' => 1_000_000]);
+        $cart = app(CartService::class)->activeCartFor($customer);
+        app(CartService::class)->addItem($cart, $other, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(9001, 'selector', 'checkout:binance', ['id' => 44501], 44501, 'private', 7001))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(9001, 'selector', $this->detailPaymentAction($customer, $product, 'binance', 2), ['id' => 44501], 44501, 'private', 7001))->assertOk();
         $selector = $this->latestSelectorMarkup();
         $this->assertNotNull($selector['nonce']);
         $this->assertSame(0, Order::count());
@@ -150,6 +148,9 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
         $this->assertSame('0x1111111111111111111111111111111111111111', $payment->bscDetail->receiver_address);
 
         $order = $payment->order;
+        $this->assertNotSame($cart->id, $order->cart_id);
+        $this->assertSame($product->id, $order->orderItems()->sole()->product_id);
+        $this->assertSame(2, $order->orderItems()->sole()->quantity);
         $effect = TelegramOutboundEffect::query()->sole();
         (new SendBscCheckoutInstructions($order->id, null, $effect->id))->handle(app(TelegramCheckoutIntents::class));
         $this->assertSame(TelegramOutboundEffectState::Sent, $effect->fresh()->state);
@@ -158,7 +159,7 @@ final class BscCheckoutRailTest extends TelegramBotTestSupport
         $entities = $instructionPayload['entities'] ?? [];
         $this->assertSame(['code', 'code'], array_column($entities, 'type'));
         $this->assertSame(
-            ['2.5', '0x1111111111111111111111111111111111111111'],
+            ['5', '0x1111111111111111111111111111111111111111'],
             array_map(
                 fn (array $entity): string => $this->telegramEntityText((string) $instructionPayload['text'], $entity),
                 $entities,

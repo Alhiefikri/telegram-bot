@@ -78,7 +78,7 @@ class CheckoutMaintenanceTest extends TelegramBotTestSupport
             ->last()[0];
         $activePayload = json_encode($activeMessage->data(), JSON_THROW_ON_ERROR);
         $this->assertStringContainsString('Admin sedang sinkronisasi payment provider.', (string) $activeMessage['text']);
-        $this->assertStringContainsString('produk, stok, dan mengelola keranjang', (string) $activeMessage['text']);
+        $this->assertStringContainsString('produk dan stok', (string) $activeMessage['text']);
         $this->assertStringContainsString('Pesanan yang sudah dibuat tetap diproses.', (string) $activeMessage['text']);
         $this->assertStringContainsString('Silakan cek status kembali beberapa saat lagi.', (string) $activeMessage['text']);
         $this->assertStringContainsString('checkout-maintenance:status', $activePayload);
@@ -236,8 +236,8 @@ class CheckoutMaintenanceTest extends TelegramBotTestSupport
         $carts = app(CartService::class);
         $carts->addItem($carts->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(40, 'checkout-first', 'checkout', ['id' => 12345, 'username' => 'buyer'], 12345, 'private', 99040))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(41, 'checkout-qris', 'checkout:current', ['id' => 12345, 'username' => 'buyer'], 12345, 'private', 99040))->assertOk();
+        $action = $this->detailPaymentAction($customer, $product);
+        $this->postTelegramWebhook($this->callbackUpdate(41, 'checkout-qris', $action, ['id' => 12345, 'username' => 'buyer'], 12345, 'private', 99040))->assertOk();
         $this->assertSame(1, Order::query()->count());
 
         CheckoutMaintenanceSetting::query()->firstOrFail()->update([
@@ -246,7 +246,7 @@ class CheckoutMaintenanceTest extends TelegramBotTestSupport
             'activated_at' => now(),
         ]);
 
-        $this->postTelegramWebhook($this->callbackUpdate(42, 'checkout-repeat', 'checkout:current', ['id' => 12345, 'username' => 'buyer'], 12345, 'private', 99040))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(42, 'checkout-repeat', $action, ['id' => 12345, 'username' => 'buyer'], 12345, 'private', 99040))->assertOk();
 
         $this->assertSame(1, Order::query()->count());
         $maintenanceAnswers = Http::recorded(fn ($request) => str_ends_with($request->url(), '/answerCallbackQuery')

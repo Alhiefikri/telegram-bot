@@ -26,7 +26,7 @@ use Tests\Support\TelegramBotTestSupport;
 
 class OrderStatusHistoryTest extends TelegramBotTestSupport
 {
-    public function test_batal_abandons_cart_and_status_reports_latest_order(): void
+    public function test_batal_leaves_the_active_cart_alone_and_status_reports_latest_order(): void
     {
         $this->fakeTelegramHttp();
         $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'id']);
@@ -36,7 +36,7 @@ class OrderStatusHistoryTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->messageUpdate(115, '/batal'))->assertOk();
         $this->postTelegramWebhook($this->messageUpdate(116, '/status'))->assertOk();
 
-        $this->assertDatabaseHas('carts', ['customer_id' => $customer->id, 'status' => 'abandoned']);
+        $this->assertDatabaseHas('carts', ['customer_id' => $customer->id, 'status' => 'active']);
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage') && str_contains($r['text'], $order->invoice_number));
     }
 

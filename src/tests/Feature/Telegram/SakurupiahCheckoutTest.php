@@ -12,6 +12,7 @@ use App\Models\ManualPaymentSetting;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
+use App\Models\Product;
 use App\Models\TelegramOutboundEffect;
 use App\Services\ProviderVerification\ProviderVerificationProfiles;
 use App\Services\Sakurupiah\SakurupiahAmount;
@@ -31,6 +32,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Support\TelegramBotTestSupport;
 
 class SakurupiahCheckoutTest extends TelegramBotTestSupport
@@ -63,6 +65,80 @@ class SakurupiahCheckoutTest extends TelegramBotTestSupport
                 'expiry_confirmed' => true,
             ],
         ]));
+    }
+
+    #[TestWith(['shop phone'])]
+    #[TestWith(['buyer phone'])]
+    #[TestWith(['missing phone'])]
+    public function test_product_checkout_validates_sakurupiah_contact_before_creating_the_invoice(string $contact): void
+    {
+        ManualPaymentSetting::create([
+            'payment_mode' => 'sakurupiah', 'sakurupiah_channel' => 'QRIS', 'is_active' => true,
+            'whatsapp_support_number' => $contact === 'shop phone' ? '08123456789' : null,
+        ]);
+        Queue::fake([SendSakurupiahCheckoutInstructions::class, PollActiveSakurupiahPayment::class]);
+        $customer = Customer::factory()->create([
+            'telegram_id' => 12345, 'locale' => 'en',
+            'phone_number' => $contact === 'buyer phone' ? '08987654321' : null,
+        ]);
+        $product = Product::factory()->create(['price_amount' => 10_000, 'stock' => 2]);
+        $this->fakeTelegramHttp([
+            'https://sakurupiah.id/api-sanbox/list-payment.php' => Http::response([
+                'status' => '200', 'data' => [[
+                    'kode' => 'QRIS', 'nama' => 'QRIS', 'minimal' => 500, 'maksimal' => 2_000_000,
+                    'tipe' => 'DIRECT', 'status' => 'Aktif', 'addition' => ['default_expired' => 24],
+                ]],
+            ]),
+            'https://sakurupiah.id/api-sanbox/create.php' => fn (Request $request) => Http::response([
+                'status' => '200', 'data' => [[
+                    'trx_id' => 'telegram-direct-qris', 'merchant_ref' => $request['merchant_ref'], 'payment_kode' => 'QRIS',
+                    'payment_status' => 'pending', 'amount' => '20000', 'total' => '20000',
+                    'fee' => '0', 'merchant_fee' => 'Merchant', 'qr' => self::DIRECT_QRIS_20_000,
+                    'expired' => now()->addDay()->format('Y-m-d H:i:s'),
+                ]],
+            ]),
+        ]);
+
+        $action = $this->detailPaymentAction($customer, $product, quantity: 2);
+        $this->postTelegramWebhook($this->callbackUpdate(72001, 'sakurupiah-pay', $action, messageId: 123457))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(72002, 'sakurupiah-replay', $action, messageId: 123457))->assertOk();
+
+        if ($contact === 'missing phone') {
+            $this->assertDatabaseEmpty('orders');
+            $this->assertDatabaseEmpty('payments');
+            $this->assertDatabaseEmpty('carts');
+            $this->assertSame(0, $product->fresh()->reserved_stock);
+            Queue::assertNotPushed(SendSakurupiahCheckoutInstructions::class);
+            Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/create.php')
+                || str_ends_with($request->url(), '/sendPhoto'));
+            Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/sendMessage')
+                && str_contains((string) ($request['text'] ?? ''), 'QRIS is unavailable for this purchase'));
+
+            return;
+        }
+
+        $order = Order::sole();
+        $payment = $order->payments()->sole();
+        $this->assertSame(2, $order->orderItems()->sole()->quantity);
+        $this->assertSame('sakurupiah', $payment->provider);
+        Queue::assertPushed(SendSakurupiahCheckoutInstructions::class, 1);
+        $job = Queue::pushed(SendSakurupiahCheckoutInstructions::class)->sole();
+        $job->handle(app(TelegramCheckoutIntents::class));
+        $job->handle(app(TelegramCheckoutIntents::class));
+
+        $creates = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/create.php'));
+        $this->assertCount(1, $creates, 'Provider create error: '.$payment->fresh()->provider_create_last_error);
+        $create = $creates->first()[0];
+        $this->assertSame($contact === 'buyer phone' ? '08987654321' : '628123456789', $create['phone']);
+        $this->assertSame($payment->merchant_ref, $create['merchant_ref']);
+        $this->assertSame(20_000, (int) $create['amount']);
+        $photo = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/sendPhoto'))->sole()[0];
+        $this->assertStringContainsString("\x89PNG\r\n\x1A\n", $photo->body());
+        $this->assertStringContainsString($order->invoice_number, $photo->body());
+        $this->assertStringContainsString('Rp20.000', $photo->body());
+        $this->assertSame('telegram-direct-qris', $payment->fresh()->provider_reference);
+        $this->assertNotNull($order->fresh()->manual_checkout_customer_notification_message_id);
+        $this->assertSame(2, $product->fresh()->reserved_stock);
     }
 
     public function test_undispatched_create_recovers_the_same_order_without_the_rejection_delay(): void

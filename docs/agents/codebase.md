@@ -139,8 +139,8 @@ definitions.
 
 ## Telegram Stars customer checkout (#745)
 
-`TelegramStarsCheckout` adds a private payment option in Product Detail and
-Cart checkout only when the existing DB issuance gate and local-stock preview
+`TelegramStarsCheckout` adds a private payment option in Product Detail
+only when the existing DB issuance gate and local-stock preview
 allow it. The blue button uses the `payment.stars` slot in the bot's existing
 Ikon Menu capture flow. A missing icon uses `⭐` by default; if Telegram rejects
 a captured custom icon, the retry uses the slot's Unicode fallback.
@@ -148,8 +148,8 @@ a captured custom icon, the retry uses the slot's Unicode fallback.
 The preview is a separate message: Back removes only that preview and leaves
 the original payment choices and canonical navigation intact. The server binds
 opaque offer and consent callbacks to their acknowledged messages, Customer,
-Product revision or Cart snapshot, and versioned terms. A changed policy or
-Cart quote requires new consent; an old Product revision is rejected. Confirm
+Product revision, and versioned terms. A changed policy or
+quote requires new consent; an old Product revision is rejected. Confirm
 uses the original prompt's checkout key and stores the accepted terms version
 and timestamp on the Order. A Stars direct purchase does not touch the active
 Cart. No provider call is part of accepting a quote or reserving stock.

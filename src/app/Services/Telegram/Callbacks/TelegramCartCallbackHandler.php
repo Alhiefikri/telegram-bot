@@ -2,8 +2,6 @@
 
 namespace App\Services\Telegram\Callbacks;
 
-use App\Enums\CartOrigin;
-use App\Enums\CartStatus;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Services\CheckoutMaintenance\CheckoutMaintenance;
@@ -50,8 +48,7 @@ class TelegramCartCallbackHandler implements TelegramCallbackHandler
         if ($context->data === 'batal') {
             $this->bot->answerCallbackQuery($context->callbackQueryId);
             $this->session->forgetWithLock($context->customer);
-            $context->customer->carts()->where('origin', CartOrigin::Customer)->where('status', CartStatus::Active)->update(['status' => CartStatus::Abandoned]);
-            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'cart.cancelled'));
+            $this->bot->sendMessage($context->chatId, $this->locale->translate($context->customer, 'catalog.selection.cancelled'));
 
             return true;
         }

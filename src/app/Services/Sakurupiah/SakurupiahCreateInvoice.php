@@ -10,6 +10,8 @@ final readonly class SakurupiahCreateInvoice
 
     public const METHOD_QRISC = 'QRISC';
 
+    public const MAX_PHONE_LENGTH = 32;
+
     public SakurupiahAmount $amount;
 
     public string $method;
@@ -43,7 +45,7 @@ final readonly class SakurupiahCreateInvoice
         ?int $expired = null,
     ) {
         $this->method = self::requiredText($method, 'method', 64);
-        $this->phone = self::requiredText($phone, 'phone', 32);
+        $this->phone = self::requiredText($phone, 'phone', self::MAX_PHONE_LENGTH);
         if (! SakurupiahChannelPolicy::supports($this->method)) {
             throw new InvalidArgumentException('Sakurupiah invoice method is not a supported QRIS channel.');
         }

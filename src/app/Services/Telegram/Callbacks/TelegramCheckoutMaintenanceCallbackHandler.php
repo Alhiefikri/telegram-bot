@@ -3,7 +3,6 @@
 namespace App\Services\Telegram\Callbacks;
 
 use App\Models\Customer;
-use App\Services\CartService;
 use App\Services\CheckoutMaintenance\CheckoutMaintenance;
 use App\Services\CheckoutMaintenance\CheckoutMaintenanceState;
 use App\Services\Telegram\TelegramBotClient;
@@ -18,7 +17,6 @@ final class TelegramCheckoutMaintenanceCallbackHandler implements TelegramCallba
         private TelegramBotClient $bot,
         private CheckoutMaintenance $maintenance,
         private TelegramLocale $locale,
-        private CartService $carts,
     ) {}
 
     public function stage(): TelegramCallbackStage
@@ -72,24 +70,12 @@ final class TelegramCheckoutMaintenanceCallbackHandler implements TelegramCallba
     /** @return list<list<array<string, string>>> */
     private function reopenedKeyboard(Customer $customer): array
     {
-        $keyboard = [[[
+        return [[[
             'text' => $this->locale->translate($customer, 'checkout.browse_button'),
             'callback_data' => 'katalog',
-        ]]];
-
-        $cart = $this->carts->currentActiveCartFor($customer);
-        if ($cart?->cartItems()->exists()) {
-            $keyboard[] = [[
-                'text' => $this->locale->translate($customer, 'checkout.continue_button'),
-                'callback_data' => 'checkout',
-            ]];
-        }
-
-        $keyboard[] = [[
+        ]], [[
             'text' => $this->locale->translate($customer, 'checkout.orders_button'),
             'callback_data' => 'status',
-        ]];
-
-        return $keyboard;
+        ]]];
     }
 }

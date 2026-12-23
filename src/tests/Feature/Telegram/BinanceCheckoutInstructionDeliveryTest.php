@@ -237,7 +237,8 @@ class BinanceCheckoutInstructionDeliveryTest extends TelegramBotTestSupport
 
     private function selectBinanceRail(Customer $customer): void
     {
-        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-binance-selector', 'checkout:binance', [], 12345, 'private', 8100))->assertOk();
+        $action = $this->detailPaymentAction($customer, Product::sole(), 'binance');
+        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-binance-selector', $action, [], 12345, 'private', 8100))->assertOk();
         $selection = app(TelegramBinanceRailSelectionSession::class)->get($customer);
         $this->assertNotNull($selection);
 

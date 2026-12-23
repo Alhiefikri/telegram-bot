@@ -29,7 +29,7 @@ final class TelegramBinanceRailSelectionSession
             || (int) ($state['customerId'] ?? 0) !== (int) $customer->getKey()
             || ! is_string($state['nonce'] ?? null)
             || preg_match('/\A[a-f0-9]{16}\z/D', (string) $state['nonce']) !== 1
-            || ! in_array($state['source'] ?? null, ['cart', 'detail'], true)
+            || ($state['source'] ?? null) !== 'detail'
             || ! is_int($state['messageId'] ?? null)
             || $state['messageId'] < 1
         ) {

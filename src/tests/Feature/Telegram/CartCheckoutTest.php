@@ -29,7 +29,6 @@ use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\OrderCheckoutService;
 use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Telegram\TelegramBinanceRailSelectionSession;
-use App\Services\Telegram\TelegramCartIntents;
 use App\Services\Telegram\TelegramCheckoutIntents;
 use App\Services\Telegram\TelegramIntentSession;
 use App\Services\Telegram\TelegramOutboundEffectService;
@@ -99,15 +98,14 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $carts->addItem($carts->activeCartFor($customer), $product, 1);
         $this->assertSame(1, Cart::where('status', CartStatus::Active)->count());
 
-        $this->postTelegramWebhook($this->callbackUpdate(1952, 'checkout-first', 'checkout', [], 7101, 'private', 8100))
+        $action = $this->detailPaymentAction($customer, $product);
+        $this->postTelegramWebhook($this->callbackUpdate(1953, 'checkout-qris', $action, [], 7101, 'private', 8100))
             ->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1953, 'checkout-qris', 'checkout:current', [], 7101, 'private', 8100))
-            ->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1954, 'checkout-duplicate', 'checkout:current', [], 7101, 'private', 8100))
+        $this->postTelegramWebhook($this->callbackUpdate(1954, 'checkout-duplicate', $action, [], 7101, 'private', 8100))
             ->assertOk();
         $this->assertSame(1, Order::count());
         $this->assertSame(1, Cart::where('status', CartStatus::CheckedOut)->count());
-        $this->assertSame(0, Cart::where('status', CartStatus::Active)->count());
+        $this->assertSame(1, Cart::where('status', CartStatus::Active)->count());
     }
 
     public function test_checkout_retains_cart_when_stock_changes(): void
@@ -117,10 +115,10 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $customer = Customer::factory()->create(['telegram_id' => 12345, 'locale' => 'id']);
         $product = Product::factory()->create(['name' => 'Berubah', 'stock' => 1, 'reserved_stock' => 0, 'is_active' => true]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
+        $action = $this->detailPaymentAction($customer, $product);
         $product->forceFill(['stock' => 0, 'reserved_stock' => 0])->save();
 
-        $this->postTelegramWebhook($this->callbackUpdate(1954, 'checkout-changed-stock', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(1955, 'checkout-changed-stock-confirm', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(1955, 'checkout-changed-stock-confirm', $action))->assertOk();
 
         $this->assertSame(0, Order::count());
         $this->assertSame(0, Payment::count());
@@ -150,22 +148,24 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $this->assertSame(1, $answers);
     }
 
-    public function test_batal_abandons_active_cart_clears_selected_product_and_is_repeatable(): void
+    public function test_batal_clears_selected_product_without_abandoning_the_active_cart(): void
     {
         $this->fakeTelegramHttp();
         $customer = Customer::factory()->create(['telegram_id' => 12345, 'username' => 'buyer', 'locale' => 'id']);
         $product = Product::factory()->create(['name' => 'Kopi', 'stock' => 5, 'reserved_stock' => 0]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
+        $action = $this->detailPaymentAction($customer, $product);
 
         $this->postTelegramWebhook($this->messageUpdate(191, '/batal'))->assertOk();
         $this->postTelegramWebhook($this->messageUpdate(192, '/batal'))->assertOk();
         $this->postTelegramWebhook($this->messageUpdate(193, '2'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(194, 'cancelled-selection', $action))->assertOk();
 
         $this->assertSame(1, CartItem::count());
-        $this->assertSame(CartStatus::Abandoned, $customer->carts()->firstOrFail()->status);
-        $this->assertSame(0, $customer->carts()->where('status', CartStatus::Active)->count());
+        $this->assertSame(CartStatus::Active, $customer->carts()->sole()->status);
+        $this->assertDatabaseEmpty('orders');
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendMessage')
-            && str_contains($r['text'], 'Keranjang aktif sudah dibatalkan.'));
+            && str_contains($r['text'], 'Pilihan produk dibatalkan.'));
     }
 
     public function test_checkout_callback_creates_manual_order_sends_payment_instructions_and_notifies_admin(): void
@@ -177,8 +177,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'GPT Plus', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(17, 'cb3', 'checkout', ['username' => 'buyer']))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(18, 'cb3-qris', 'checkout:current', ['username' => 'buyer']))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(18, 'cb3-qris', $this->detailPaymentAction($customer, $product), ['username' => 'buyer']))->assertOk();
         $order = Order::firstOrFail();
         $this->assertDatabaseHas('payments', ['order_id' => $order->id, 'provider' => 'manual', 'method' => 'QR_MANUAL', 'provider_reference' => null]);
         Http::assertSent(fn ($r) => str_ends_with($r->url(), '/sendPhoto')
@@ -205,7 +204,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $this->assertNotNull($order->fresh()->admin_pending_order_notified_at);
     }
 
-    public function test_store_balance_cart_checkout_shows_balance_rail_and_finishes_paid_without_provider_instructions(): void
+    public function test_store_balance_direct_checkout_finishes_paid_without_provider_instructions(): void
     {
         $this->fakeTelegramHttp();
         config(['services.telegram.admin_telegram_chat_id' => '999123']);
@@ -221,13 +220,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
             'balance_top_up:12348:credit',
         );
 
-        $this->postTelegramWebhook($this->callbackUpdate(30, 'balance-selector', 'checkout', [], 12348, 'private', 9001))
-            ->assertOk();
-        $selectorPayload = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
-            && (string) ($request['chat_id'] ?? '') === '12348')->first()[0]->data();
-        $selectorJson = json_encode($selectorPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        $this->assertStringContainsString('checkout:balance', $selectorJson);
-        $this->postTelegramWebhook($this->callbackUpdate(31, 'balance-checkout', 'checkout:balance', [], 12348, 'private', 9001))
+        $this->postTelegramWebhook($this->callbackUpdate(31, 'balance-checkout', $this->detailPaymentAction($customer, $product, 'balance'), [], 12348, 'private', 9001))
             ->assertOk();
         $this->assertDatabaseCount('orders', 0);
         $wallet = Http::recorded(fn ($request): bool => str_contains(json_encode($request->data()), 'checkout:wallet:idr:'))->last()[0]->data();
@@ -252,7 +245,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $review = ManualFulfillmentReview::where('order_id', $order->id)->sole();
         $this->assertSame(ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING, $review->reason);
         $this->assertSame(ManualFulfillmentReview::STATE_PENDING, $review->state);
-        $this->postTelegramWebhook($this->callbackUpdate(32, 'balance-checkout-replay', 'checkout:balance', [], 12348, 'private', 9001))
+        $this->postTelegramWebhook($this->callbackUpdate(34, 'balance-checkout-replay', $callback, [], 12348, 'private', 123457))
             ->assertOk();
         $this->assertSame(1, ManualFulfillmentReview::where('payment_id', $payment->id)->count());
         $this->assertSame(1, TelegramOutboundEffect::where('source_type', ManualFulfillmentReview::class)
@@ -261,40 +254,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
             && str_contains((string) ($request['body'] ?? ''), 'Scan the QR'));
     }
 
-    public function test_cart_add_confirmation_shows_tiers_and_next_tier_projection(): void
-    {
-        $this->fakeTelegramHttp();
-        $customer = Customer::factory()->create(['telegram_id' => 12349, 'locale' => 'en']);
-        $product = Product::factory()->withQuantityPriceTiers([
-            ['minimum_quantity' => 2, 'price_amount' => 23_000, 'usdt_price_amount' => null],
-        ])->create([
-            'name' => 'Tiered Cart Product',
-            'price_amount' => 25_000,
-            'stock' => 4,
-            'reserved_stock' => 0,
-            'is_active' => true,
-        ]);
-
-        $this->assertTrue(app(TelegramCartIntents::class)->addProductToCart(
-            $customer,
-            (string) $customer->telegram_id,
-            $product->id,
-            1,
-        ));
-
-        $request = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
-            && str_contains((string) ($request['text'] ?? ''), 'Tiered Cart Product'))->last();
-        $this->assertNotNull($request);
-        $text = (string) $request[0]->data()['text'];
-        $this->assertStringContainsString('🛍️ Tiered Cart Product', $text);
-        $this->assertStringContainsString('Subtotal: Rp25.000', $text);
-        $this->assertStringContainsString('Base price: Rp25.000/unit', $text);
-        $this->assertStringContainsString('Wholesale 2+: Rp23.000/unit', $text);
-        $this->assertStringContainsString('🔥 Add 1 more units to unlock wholesale pricing.', $text);
-        $this->assertStringContainsString('Total for 2 units: Rp46.000', $text);
-    }
-
-    public function test_payment_choice_preview_quotes_mixed_cart_tiers_and_effective_usdt_total(): void
+    public function test_old_checkout_buttons_do_not_submit_a_multi_product_cart(): void
     {
         config()->set('services.binance.pay_id', '987654321');
         $this->fakeTelegramHttp();
@@ -304,9 +264,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
             'is_active' => true,
         ]);
         $customer = Customer::factory()->create(['telegram_id' => 12350, 'locale' => 'en']);
-        $first = Product::factory()->withQuantityPriceTiers([
-            ['minimum_quantity' => 2, 'price_amount' => 18_000, 'usdt_price_amount' => 3_000_000],
-        ])->create([
+        $first = Product::factory()->create([
             'name' => 'Mixed First',
             'price_amount' => 25_000,
             'usdt_price_amount' => 3_250_000,
@@ -314,9 +272,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
             'reserved_stock' => 0,
             'is_active' => true,
         ]);
-        $second = Product::factory()->withQuantityPriceTiers([
-            ['minimum_quantity' => 3, 'price_amount' => 9_000, 'usdt_price_amount' => 1_800_000],
-        ])->create([
+        $second = Product::factory()->create([
             'name' => 'Mixed Second',
             'price_amount' => 10_000,
             'usdt_price_amount' => 2_000_000,
@@ -328,31 +284,17 @@ class CartCheckoutTest extends TelegramBotTestSupport
         app(CartService::class)->addItem($cart, $first, 2);
         app(CartService::class)->addItem($cart, $second, 3);
 
-        $this->postTelegramWebhook($this->callbackUpdate(
-            123501,
-            'mixed-payment-preview',
-            'checkout',
-            [],
-            12350,
-            'private',
-            9010,
-        ))->assertOk();
+        foreach (['checkout', 'checkout:current', 'checkout:balance', 'checkout:binance'] as $index => $action) {
+            $this->postTelegramWebhook($this->callbackUpdate(123501 + $index, 'old-'.$index, $action, [], 12350, 'private', 9010))->assertOk();
+        }
 
-        $request = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
-            && (string) ($request['chat_id'] ?? '') === '12350')->last();
-        $this->assertNotNull($request);
-        $payload = $request[0]->data();
-        $text = (string) $payload['text'];
-        $keyboard = json_encode($payload['reply_markup'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        $this->assertStringContainsString('Mixed First × 2 · Rp18.000/unit · 💎 3 USDT/unit · Total Rp36.000 · 💎 6 USDT', $text);
-        $this->assertStringContainsString('Mixed Second × 3 · Rp9.000/unit · 💎 1.8 USDT/unit · Total Rp27.000 · 💎 5.4 USDT', $text);
-        $this->assertStringContainsString('Wholesale 2+: Rp18.000/unit · 💎 3 USDT/unit', $text);
-        $this->assertStringContainsString('Wholesale 3+: Rp9.000/unit · 💎 1.8 USDT/unit', $text);
-        $this->assertStringContainsString('Total: Rp63.000 · 💎 11.4 USDT', $text);
-        $this->assertStringContainsString('QRIS · Rp63.000', $keyboard);
-        $this->assertStringContainsString('USDT · 11.4 USDT', $keyboard);
-        $this->assertStringNotContainsString('checkout.payment_method', $text);
-        $this->assertSame(0, Order::count());
+        Http::assertSentCount(4);
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/answerCallbackQuery')
+            && str_contains($request['text'], 'Open the product details again'));
+        $this->assertDatabaseEmpty('orders');
+        $this->assertDatabaseEmpty('payments');
+        $this->assertSame(CartStatus::Active, $cart->fresh()->status);
+        $this->assertSame(2, $cart->cartItems()->count());
     }
 
     public function test_manual_paid_button_edits_qr_caption_to_proof_instructions_without_new_buyer_message(): void
@@ -366,8 +308,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Manual Proof Product', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(18, 'checkout-manual-proof', 'checkout', [], 12346))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(181, 'checkout-manual-proof-qris', 'checkout:current', [], 12346))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(181, 'checkout-manual-proof-qris', $this->detailPaymentAction($customer, $product), [], 12346))->assertOk();
 
         $order = Order::query()->sole();
         $this->postTelegramWebhook($this->callbackUpdate(
@@ -391,7 +332,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $this->assertSame('buyer:cancel-pending:'.$order->id, $edited['reply_markup']['inline_keyboard'][0][0]['callback_data']);
         $buyerMessages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
             && (string) ($request['chat_id'] ?? '') === '12346');
-        $this->assertCount(1, $buyerMessages);
+        $this->assertCount(0, $buyerMessages);
         $photo = $this->paymentPhotoUpdate(182, '', [], 12346);
         unset($photo['message']['caption']);
         $photo['message']['reply_to_message'] = ['message_id' => 123456];
@@ -409,8 +350,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Expired Proof Product', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(20, 'expired-checkout', 'checkout', [], 12347))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(201, 'expired-checkout-qris', 'checkout:current', [], 12347))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(201, 'expired-checkout-qris', $this->detailPaymentAction($customer, $product), [], 12347))->assertOk();
         $order = Order::query()->sole();
         $order->update(['expires_at' => now()->subMinute()]);
 
@@ -427,8 +367,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $this->assertCount(0, Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/editMessageCaption')));
         $buyerMessages = Http::recorded(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
             && (string) ($request['chat_id'] ?? '') === '12347');
-        $this->assertCount(1, $buyerMessages);
-        $this->assertStringContainsString('Choose a payment method', (string) $buyerMessages->first()[0]->data()['text']);
+        $this->assertCount(0, $buyerMessages);
         Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/answerCallbackQuery')
             && ($request['callback_query_id'] ?? null) === 'expired-manual-paid'
             && str_contains((string) ($request['text'] ?? ''), 'no longer awaiting payment'));
@@ -445,8 +384,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'GPT Plus', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(173, 'cb-manual-queued', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-manual-queued-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-manual-queued-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
 
         $order = Order::firstOrFail();
         Queue::assertPushedOn('telegram-outbound', SendManualCheckoutNotifications::class, fn (SendManualCheckoutNotifications $job): bool => $job->orderId === $order->id);
@@ -478,7 +416,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $cart = app(CartService::class)->activeCartFor($customer);
         app(CartService::class)->addItem($cart, $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-binance-selector', 'checkout:binance', [], 12345, 'private', 8100))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(174, 'cb-binance-selector', $this->detailPaymentAction($customer, $product, 'binance'), [], 12345, 'private', 8100))->assertOk();
         $selection = app(TelegramBinanceRailSelectionSession::class)->get($customer);
         $this->assertNotNull($selection);
         $this->postTelegramWebhook($this->callbackUpdate(
@@ -630,8 +568,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'GPT Plus', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(172, 'cb-manual-timing', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(173, 'cb-manual-timing-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(173, 'cb-manual-timing-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
 
         foreach ([
             'order_checkout',
@@ -656,8 +593,7 @@ class CartCheckoutTest extends TelegramBotTestSupport
         $product = Product::factory()->create(['name' => 'Premium Account', 'stock' => 5]);
         app(CartService::class)->addItem(app(CartService::class)->activeCartFor($customer), $product, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(171, 'cb-manual-override', 'checkout'))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(172, 'cb-manual-override-qris', 'checkout:current'))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(172, 'cb-manual-override-qris', $this->detailPaymentAction($customer, $product)))->assertOk();
 
         $order = Order::firstOrFail();
         $this->assertDatabaseHas('payments', [

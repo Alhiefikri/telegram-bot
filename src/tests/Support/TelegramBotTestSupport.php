@@ -2,8 +2,11 @@
 
 namespace Tests\Support;
 
+use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Product;
 use App\Models\TelegramOutboundEffect;
+use App\Services\Telegram\TelegramIntentSession;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Services\Telegram\TelegramReceiptNotifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -99,6 +102,13 @@ abstract class TelegramBotTestSupport extends TestCase
         return $this->postJson('/api/webhook/telegram', $payload, [
             'X-Telegram-Bot-Api-Secret-Token' => $secret,
         ]);
+    }
+
+    protected function detailPaymentAction(Customer $customer, Product $product, string $rail = 'qris', int $quantity = 1): string
+    {
+        $selection = app(TelegramIntentSession::class)->start($customer, $product->id, $quantity, $customer->locale ?? 'id');
+
+        return "detail:pay:{$rail}:{$product->id}:{$selection['interactionToken']}";
     }
 
     /**

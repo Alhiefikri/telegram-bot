@@ -97,17 +97,56 @@ class OrderCheckoutService
                 return $existing;
             }
 
-            // Direct purchases must not amend or consume the buyer's active Cart.
-            $cart = Cart::create([
-                'customer_id' => $customer->id,
-                'origin' => CartOrigin::TelegramDirect,
-                'status' => CartStatus::Active,
-                'expires_at' => now()->addHour(),
-            ]);
-            $cart->cartItems()->create(['product_id' => $product->id, 'quantity' => $quantity]);
+            $cart = $this->createTelegramDirectCart($customer, $product, $quantity);
 
             return $this->checkoutOnce($cart, $intent, $key, $preflight, $termsVersion, $termsAcceptedAt);
         });
+    }
+
+    public function checkoutTelegramDirect(
+        Customer $customer,
+        Product $product,
+        int $quantity,
+        string $checkoutKey,
+        CheckoutPaymentIntent $intent,
+        ?BalanceCheckoutRequest $balanceRequest = null,
+    ): Order {
+        if ($quantity < 1) {
+            throw new InvalidCheckout('Direct Telegram checkout requires a single Product selection.');
+        }
+        $preflight = $this->runPreflight($intent);
+
+        return $this->retryCheckout(function () use ($customer, $product, $quantity, $checkoutKey, $balanceRequest, $intent, $preflight): Order {
+            $lockedCustomer = Customer::query()->whereKey($customer->id)
+                ->lock(DB::getDriverName() === 'pgsql' ? 'for no key update' : true)->first();
+            if ($lockedCustomer === null || $lockedCustomer->telegram_id === null || $lockedCustomer->telegram_id !== $customer->telegram_id) {
+                throw new InvalidCheckout('Telegram buyer is unavailable.');
+            }
+            if (($existing = Order::query()->where('checkout_key', $checkoutKey)->first()) !== null) {
+                $this->assertCheckoutOwner($existing, $lockedCustomer->id);
+                $this->assertCheckoutRailCanBeReused($existing, $intent);
+
+                return $existing;
+            }
+
+            $cart = $this->createTelegramDirectCart($lockedCustomer, $product, $quantity);
+
+            return $this->checkoutOnce($cart, $intent, $checkoutKey, $preflight, null, null, balanceRequest: $balanceRequest, directCustomer: $lockedCustomer);
+        });
+    }
+
+    private function createTelegramDirectCart(Customer $customer, Product $product, int $quantity): Cart
+    {
+        // Direct purchases must not amend or consume the buyer's active Cart.
+        $cart = Cart::create([
+            'customer_id' => $customer->id,
+            'origin' => CartOrigin::TelegramDirect,
+            'status' => CartStatus::Active,
+            'expires_at' => now()->addHour(),
+        ]);
+        $cart->cartItems()->create(['product_id' => $product->id, 'quantity' => $quantity]);
+
+        return $cart;
     }
 
     public function checkout(
@@ -197,6 +236,7 @@ class OrderCheckoutService
         ?BalanceCheckoutRequest $balanceRequest = null,
         ?string $apiOrderClaimId = null,
         ?StorefrontCheckoutAdmission $storefrontAdmission = null,
+        ?Customer $directCustomer = null,
     ): Order {
         if ($storefrontAdmission !== null) {
             if ($checkoutKey === null) {
@@ -224,8 +264,8 @@ class OrderCheckoutService
             return $existing;
         }
 
-        $balanceCustomer = null;
-        if (in_array(strtolower(trim($paymentIntent->provider())), [PaymentProvider::STORE_BALANCE, PaymentProvider::USDT_BALANCE], true)) {
+        $balanceCustomer = $directCustomer;
+        if ($balanceCustomer === null && in_array(strtolower(trim($paymentIntent->provider())), [PaymentProvider::STORE_BALANCE, PaymentProvider::USDT_BALANCE], true)) {
             // CartService takes Customer before Cart. This shared prefix also
             // fences preference edits and first-account FK creation vs top-ups.
             $customerId = Cart::query()->whereKey($cart->id)->value('customer_id');
@@ -233,8 +273,8 @@ class OrderCheckoutService
         }
 
         $lockedCart = Cart::whereKey($cart->id)->lockForUpdate()->firstOrFail();
-        if ($lockedCart->origin === CartOrigin::TelegramDirect && $starsCustomer === null) {
-            throw new InvalidCheckout('This Cart is reserved for Telegram Stars direct checkout.');
+        if ($lockedCart->origin === CartOrigin::TelegramDirect && $starsCustomer === null && $directCustomer === null) {
+            throw new InvalidCheckout('This Cart is reserved for Telegram direct checkout.');
         }
         if ($lockedCart->origin === CartOrigin::StorefrontBalance && ! $paymentIntent instanceof StorefrontBalanceCheckoutIntent) {
             throw new InvalidCheckout('This Cart is reserved for Storefront Balance checkout.');
@@ -383,7 +423,7 @@ class OrderCheckoutService
             preflight: $preflight,
             pricing: $pricing,
             intent: $paymentIntent,
-            lockedCustomer: $starsCustomer,
+            lockedCustomer: $starsCustomer ?? $directCustomer,
         ));
         $isStoreBalance = $paymentPlan->postCreationBehavior() === CheckoutPostCreationBehavior::StoreBalancePaid;
         $isUsdtBalance = $paymentPlan->postCreationBehavior() === CheckoutPostCreationBehavior::UsdtBalancePaid;
@@ -544,7 +584,12 @@ class OrderCheckoutService
     private function assertCheckoutCustomer(Order $order, Cart $cart): void
     {
         $customerId = Cart::query()->whereKey($cart->getKey())->value('customer_id');
-        if ($customerId === null || (int) $order->customer_id !== (int) $customerId) {
+        $this->assertCheckoutOwner($order, $customerId === null ? null : (int) $customerId);
+    }
+
+    private function assertCheckoutOwner(Order $order, ?int $customerId): void
+    {
+        if ($customerId === null || (int) $order->customer_id !== $customerId) {
             throw new InvalidCheckout('Checkout key belongs to another Customer.');
         }
     }

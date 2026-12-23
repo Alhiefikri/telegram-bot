@@ -311,7 +311,8 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $selector->shouldReceive('select')->once()->andThrow(new CheckoutPaymentUnavailable('Channel inactive', reason: 'channel_inactive'));
         $this->app->instance(TelegramCheckoutPaymentIntentSelector::class, $selector);
         $handler = app(TelegramCheckoutCallbackHandler::class);
-        $handler->handle(new TelegramCallbackContext($customer, '12345', 'first', 'checkout:current', 'private', 600));
+        $action = $this->detailPaymentAction($customer, $product, quantity: 2);
+        $handler->handle(new TelegramCallbackContext($customer, '12345', 'first', $action, 'private', 600));
         $this->assertDatabaseCount('orders', 0);
         $request = Http::recorded(fn ($request) => str_ends_with($request->url(), '/sendMessage'))->last()[0];
         $keyboard = $request['reply_markup'];
@@ -326,7 +327,7 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $handler->handle(new TelegramCallbackContext($customer, '12345', 'replay', 'checkout:manual:confirm:'.$nonce, 'private', 123457));
         $order = Order::query()->sole();
         $this->assertSame($state['checkoutKey'], $order->checkout_key);
-        $this->assertSame($cart->id, $order->cart_id);
+        $this->assertNotSame($cart->id, $order->cart_id);
         $this->assertSame(24_000, $order->total_amount);
         $this->assertSame('manual', $order->payments()->sole()->provider);
         $this->assertSame(2, $product->fresh()->reserved_stock);

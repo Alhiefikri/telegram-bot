@@ -198,23 +198,25 @@ final class TelegramStarsCheckoutUxTest extends TelegramBotTestSupport
         $this->assertDatabaseCount('cart_items', 1);
     }
 
-    public function test_cart_policy_and_quantity_changes_require_a_fresh_confirm_and_use_same_checkout_attempt(): void
+    public function test_policy_change_requires_a_fresh_confirm_for_the_selected_product_quantity(): void
     {
         ManualPaymentSetting::create(['payment_mode' => 'manual', 'is_active' => true]);
         $buyer = $this->buyer();
-        $cart = $this->starsCart($buyer, $this->starsProduct(3, withTier: true));
-        $this->tap($buyer, 'checkout', 400);
-        $method = $this->last('sendMessage');
-        $methodId = $this->outgoing;
+        $product = $this->starsProduct(3, withTier: true);
+        $cart = $this->starsCart($buyer, $product);
+        [, $origin] = $this->openProduct($buyer, $product);
+        $detail = $this->lastWithButton('stars:open:');
+        $this->tap($buyer, $this->button($detail, 'detail:qty:+:')['callback_data'], $origin);
+        $method = $this->lastWithButton('stars:open:');
+        $methodId = $method['message_id'];
         $open = $this->button($method, 'stars:open:')['callback_data'];
-        $this->assertNotNull($this->button($method, 'checkout:current'));
-        $this->assertNotNull($this->button($method, 'checkout:balance'));
+        $this->assertNotNull($this->button($method, 'detail:pay:qris:'));
+        $this->assertNotNull($this->button($method, 'detail:pay:balance:'));
         $this->tap($buyer, $open, $methodId - 1);
         $this->assertStringContainsString('no longer valid', $this->last('answerCallbackQuery')['text']);
         $this->tap($buyer, $open, $methodId);
         $confirm = $this->button($this->last('sendMessage'), 'stars:confirm:')['callback_data'];
         $first = $this->outgoing;
-        $cart->cartItems()->update(['quantity' => 2]);
         DB::table('stars_pricing_policies')->update(['idr_per_usd' => 18_500, 'version' => 2]);
         $this->tap($buyer, $confirm, $first);
         $new = $this->lastWithButton('stars:confirm:');
@@ -226,10 +228,10 @@ final class TelegramStarsCheckoutUxTest extends TelegramBotTestSupport
         $this->assertDatabaseEmpty('orders');
         $this->assertDatabaseEmpty('inventory_movements');
         $this->tap($buyer, $this->button($new, 'stars:confirm:')['callback_data'], $newId);
-        $this->assertSame(CartStatus::CheckedOut, $cart->fresh()->status);
-        $this->tap($buyer, 'checkout:current', $methodId);
+        $this->assertSame(CartStatus::Active, $cart->fresh()->status);
+        $this->tap($buyer, $this->button($method, 'detail:pay:qris:')['callback_data'], $methodId);
         $order = Order::query()->sole();
-        $this->assertSame($cart->id, $order->cart_id);
+        $this->assertNotSame($cart->id, $order->cart_id);
         $this->assertSame(49, $order->payments()->sole()->amount);
     }
 
@@ -371,9 +373,8 @@ final class TelegramStarsCheckoutUxTest extends TelegramBotTestSupport
         $cart = $this->starsCart($buyer, $this->starsProduct());
         $cart->cartItems()->create(['product_id' => $numeric->id, 'quantity' => 1]);
         $this->tap($buyer, 'checkout', 400);
-        $method = $this->last('sendMessage');
-        $this->assertNotNull($this->button($method, 'checkout:current'));
-        $this->assertNull($this->button($method, 'stars:open:'));
+        $this->assertStringContainsString('Open the product details again', $this->last('answerCallbackQuery')['text']);
+        $this->assertDatabaseEmpty('orders');
     }
 
     public function test_icon_capture_supports_the_stars_slot_and_rejected_premium_icon_preserves_the_fallback(): void

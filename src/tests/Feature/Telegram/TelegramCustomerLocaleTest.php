@@ -317,16 +317,10 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
         $this->postTelegramWebhook($this->callbackUpdate(41051, 'checkout-id', 'checkout', ['id' => 41051], 41051))->assertOk();
         $this->postTelegramWebhook($this->callbackUpdate(41052, 'checkout-en', 'checkout', ['id' => 41052], 41052))->assertOk();
 
-        $this->assertLocalizedCopy(
-            $this->customerPayload('/sendMessage', 41051),
-            ['Checkout belum berhasil.', 'Keranjang kosong'],
-            ['Checkout could not be completed.', 'Your cart is empty'],
-        );
-        $this->assertLocalizedCopy(
-            $this->customerPayload('/sendMessage', 41052),
-            ['Checkout could not be completed.', 'Your cart is empty'],
-            ['Checkout belum berhasil.', 'Keranjang kosong'],
-        );
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/answerCallbackQuery')
+            && $request['callback_query_id'] === 'checkout-id' && str_contains($request['text'], 'Buka /produk'));
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/answerCallbackQuery')
+            && $request['callback_query_id'] === 'checkout-en' && str_contains($request['text'], 'Open the product details again'));
     }
 
     public function test_binance_rail_selector_follows_customer_locale(): void
@@ -350,9 +344,9 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
         $carts->addItem($carts->activeCartFor($english), $englishProduct, 1);
         $carts->addItem($carts->activeCartFor($malay), $malayProduct, 1);
 
-        $this->postTelegramWebhook($this->callbackUpdate(41061, 'binance-id', 'checkout:binance', ['id' => 41061], 41061, 'private', 91061))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(41062, 'binance-en', 'checkout:binance', ['id' => 41062], 41062, 'private', 91062))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(41063, 'binance-ms', 'checkout:binance', ['id' => 41063], 41063, 'private', 91063))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(41061, 'binance-id', $this->detailPaymentAction($indonesian, $indonesianProduct, 'binance'), ['id' => 41061], 41061, 'private', 91061))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(41062, 'binance-en', $this->detailPaymentAction($english, $englishProduct, 'binance'), ['id' => 41062], 41062, 'private', 91062))->assertOk();
+        $this->postTelegramWebhook($this->callbackUpdate(41063, 'binance-ms', $this->detailPaymentAction($malay, $malayProduct, 'binance'), ['id' => 41063], 41063, 'private', 91063))->assertOk();
 
         $this->assertLocalizedCopy(
             $this->customerPayload('/sendMessage', 41061),
@@ -434,7 +428,7 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
         $this->assertLocalizedCopy($msPayload, ['🌍 QRIS Rentas Sempadan', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN', 'Ketersediaan bergantung pada aplikasi bayaran, penyedia pembayaran dan peniaga.'], ['QRIS Rentas Sempadan:', 'Ketersediaan masih bergantung pada aplikasi/penyedia pembayaran']);
     }
 
-    public function test_checkout_method_prompt_explains_qris_cross_border_support_in_customer_locale(): void
+    public function test_product_payment_prompt_formats_the_localized_cross_border_block(): void
     {
         config()->set('services.binance.pay_id', '987654321');
         $this->fakeTelegramHttp();
@@ -454,31 +448,26 @@ class TelegramCustomerLocaleTest extends TelegramBotTestSupport
             'reserved_stock' => 0,
             'is_active' => true,
         ]);
-        $carts = app(CartService::class);
-        $carts->addItem($carts->activeCartFor($indonesian), $product, 1);
-        $carts->addItem($carts->activeCartFor($english), $product, 1);
-        $carts->addItem($carts->activeCartFor($malay), $product, 1);
-
-        $this->postTelegramWebhook($this->callbackUpdate(41081, 'qris-choice-id', 'checkout', ['id' => 41081], 41081))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(41082, 'qris-choice-en', 'checkout', ['id' => 41082], 41082))->assertOk();
-        $this->postTelegramWebhook($this->callbackUpdate(41083, 'qris-choice-ms', 'checkout', ['id' => 41083], 41083))->assertOk();
+        foreach ([$indonesian, $english, $malay] as $customer) {
+            $this->postTelegramWebhook($this->callbackUpdate($customer->telegram_id, 'qris-choice-'.$customer->locale, 'product:'.$product->id, ['id' => $customer->telegram_id], $customer->telegram_id))->assertOk();
+        }
 
         $idCheckoutPayload = $this->customerPayload('/sendMessage', 41081);
         $enCheckoutPayload = $this->customerPayload('/sendMessage', 41082);
         $msCheckoutPayload = $this->customerPayload('/sendMessage', 41083);
         $this->assertLocalizedCopy(
             $idCheckoutPayload,
-            ['Pilih metode pembayaran di bawah.', '🌍 QRIS Antarnegara', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
+            ['🌍 QRIS Antarnegara', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
             ['Choose a payment method below.', 'Cross-Border QRIS'],
         );
         $this->assertLocalizedCopy(
             $enCheckoutPayload,
-            ['Choose a payment method below.', '🌍 Cross-Border QRIS', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
+            ['🌍 Cross-Border QRIS', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
             ['Pilih metode pembayaran di bawah.', 'QRIS Antarnegara'],
         );
         $this->assertLocalizedCopy(
             $msCheckoutPayload,
-            ['Pilih kaedah bayaran di bawah.', '🌍 QRIS Rentas Sempadan', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
+            ['🌍 QRIS Rentas Sempadan', 'ID', 'TH', 'MY', 'SG', 'JP', 'KR', 'CN'],
             ['Pilih metode pembayaran di bawah.', 'Choose a payment method below.'],
         );
 
