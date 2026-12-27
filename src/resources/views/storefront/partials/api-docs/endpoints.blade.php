@@ -63,6 +63,12 @@
                     </div>
                 @endforeach
 
+                <details class="mt-3" data-api-docs-endpoint-details>
+                    <summary class="flex min-h-11 cursor-pointer items-center text-sm font-bold text-[var(--sf-accent)]">
+                        <span data-api-docs-block="id">Lihat detail dan contoh</span>
+                        <span data-api-docs-block="en">Show details and examples</span>
+                    </summary>
+
                 @if ($operation['parameters'] !== [])
                     <h4 class="mt-5 text-[11px] font-black uppercase tracking-[0.14em] text-[var(--sf-muted)]">
                         <span data-api-docs-block="id">{{ $labels['parameters']['id'] }}</span>
@@ -213,6 +219,7 @@
                         </div>
                     @endforeach
                 </div>
+                </details>
             </article>
         @endforeach
     </div>

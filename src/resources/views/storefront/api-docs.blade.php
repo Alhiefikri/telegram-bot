@@ -1,7 +1,7 @@
 @php
     $origin = rtrim(url('/'), '/');
     $baseUrl = $origin.\App\ApiDocs\CustomerApiDocumentation::API_PREFIX;
-    $guideSections = $guide->sections();
+    $guideSections = $guide->sections($origin);
     $operations = $documentation->operations();
     $languages = $examples->languages();
     $machineFiles = [
@@ -40,6 +40,10 @@
                         >Copy</button>
                         <span class="sr-only" aria-live="polite" data-copy-status></span>
                     </div>
+
+                    <a href="#quickstart" class="neo-button mt-5 inline-flex min-h-11 items-center justify-center bg-[var(--sf-accent-soft)] px-4 text-sm font-black text-[var(--sf-ink)]">
+                        Mulai cepat / Quickstart
+                    </a>
                 </header>
 
                 <ul class="mt-6 grid gap-3 sm:grid-cols-3">

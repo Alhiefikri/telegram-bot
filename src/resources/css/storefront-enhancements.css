@@ -713,6 +713,7 @@
       ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     font-size: 0.8125rem;
     color: var(--sf-ink);
+    overflow-wrap: anywhere;
   }
 
   .api-docs-prose table,
@@ -748,7 +749,8 @@
     color: var(--sf-muted);
   }
 
-  .api-docs-code {
+  .api-docs-code,
+  .api-docs-prose pre {
     border: 1px solid var(--sf-trend-border);
     border-radius: 0.75rem;
     background: var(--sf-trend-panel);
@@ -758,8 +760,12 @@
 
   .api-docs-code pre {
     margin: 0;
-    padding: 1rem;
     overflow-x: auto;
+  }
+
+  .api-docs-code pre,
+  .api-docs-prose pre {
+    padding: 1rem;
     font-size: 0.8125rem;
     line-height: 1.65;
     tab-size: 4;
@@ -770,6 +776,15 @@
       ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     color: var(--sf-trend-text);
     white-space: pre;
+  }
+
+  .api-docs-prose pre code {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .api-docs-code pre:focus-visible {

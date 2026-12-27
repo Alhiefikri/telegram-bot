@@ -57,6 +57,22 @@ class StorefrontApiDocsTest extends TestCase
         $this->assertStringNotContainsString('capi_', $body);
     }
 
+    public function test_catalog_quickstart_precedes_checkout_and_is_discoverable_without_javascript(): void
+    {
+        $catalogUrl = url('/api/v1/products').'?limit=5&quantity=1';
+        $this->get('/api-docs')->assertOk()
+            ->assertSee('href="#quickstart"', false)
+            ->assertSeeInOrder(['id="quickstart"', e($catalogUrl), 'Harga USD belum tersedia', 'USD price unavailable', 'id="checkout"'], false);
+
+        $this->get('/api-docs/reference.md')->assertOk()
+            ->assertSeeInOrder(['## Quickstart', $catalogUrl, '"effective_unit": "2.5"', '422 currency_unavailable', '## Checkout'], false)
+            ->assertSee('This GET creates no order and debits no balance.', false)
+            ->assertSee('If `eligible: false`, display **USD price unavailable**.', false);
+
+        $this->get('/llms.txt')->assertOk()
+            ->assertSee(route('storefront.api-docs.reference').'#quickstart', false);
+    }
+
     public function test_reseller_delayed_delivery_guidance_is_published_without_changing_the_stock_schema(): void
     {
         $stock = '{"stock":{"available":null,"is_available":true,"quantity_available":true}}';
@@ -309,10 +325,10 @@ class StorefrontApiDocsTest extends TestCase
         $documentation = new CustomerApiDocumentation;
         foreach ($documentation->operations() as $operation) {
             $this->assertStringContainsString('### `'.$operation['method'].' '.$operation['path'].'`', $body);
-            foreach (['```bash', '```python', '```javascript', '```php'] as $fence) {
-                $this->assertStringContainsString($fence, $body);
-            }
         }
+        $this->assertSame(count($documentation->operations()), substr_count($body, '#### cURL example'));
+        $this->assertStringNotContainsString('```python', $body);
+        $this->assertStringNotContainsString('```php', $body);
 
         foreach (array_keys($documentation->errors()) as $code) {
             $this->assertStringContainsString('`'.$code.'`', $body);
@@ -321,9 +337,8 @@ class StorefrontApiDocsTest extends TestCase
         $this->assertStringContainsString('not a fiat-custody claim', $body);
         $this->assertStringContainsString('Never retry a purchase with a new key', $body);
         $this->assertStringContainsString('Authorization: Bearer <secret>', $body);
-        $this->assertStringContainsString('store the key and exact authorized body together', $body);
+        $this->assertStringContainsString('Save one `Idempotency-Key` per order with its authorized body', $body);
         $this->assertStringContainsString('The API does not return a Recovery Key', $body);
-        $this->assertStringContainsString('10,000 unprotected unaccepted claims per Customer', $body);
         $this->assertStringNotContainsString('nothing was charged', strtolower($body));
         $this->assertStringContainsString(route('storefront.api-docs.openapi'), $body);
     }

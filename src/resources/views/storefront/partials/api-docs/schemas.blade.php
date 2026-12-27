@@ -36,7 +36,11 @@
                     <p class="mt-2 text-xs font-semibold leading-6 text-[var(--sf-muted)]">{{ $schema['description'] }}</p>
                 @endif
 
-                <div class="mt-3">
+                <details class="mt-2">
+                    <summary class="flex min-h-11 cursor-pointer items-center text-sm font-bold text-[var(--sf-accent)]">
+                        <span data-api-docs-block="id">Lihat field</span>
+                        <span data-api-docs-block="en">Show fields</span>
+                    </summary>
                     @include('storefront.partials.api-docs.table', [
                         'headers' => $schemaLabels,
                         'rows' => array_map(static fn (array $row): array => [
@@ -48,7 +52,7 @@
                         'monoColumns' => [0],
                         'caption' => $name.' fields',
                     ])
-                </div>
+                </details>
 
                 @if (isset($sampleData[$name]))
                     <details class="mt-3 rounded-md border-2 border-[var(--sf-border)] bg-[var(--sf-surface)] p-3">

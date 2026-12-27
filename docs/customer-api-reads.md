@@ -41,9 +41,10 @@ positive and fit a signed 64-bit integer. Treat IDs and cursors as opaque string
   Visible manual-unlimited Products appear in `available=true` even without
   local stock. Delivery can be automatic or manual; this filter is not a
   promise of instant delivery.
-- `currency`: detail only, `IDR` or `USD`. Both quote objects are always returned.
-  Explicit `USD` rejects a missing USD price with 422 `currency_unavailable`;
-  without that assertion the USD object is returned with `eligible: false`.
+- `currency`: detail only, `IDR` or `USD`. Successful reads return both quote objects.
+  Explicit `USD` rejects a missing or zero USD base price with 422 `currency_unavailable`.
+  Without that assertion the USD quote has `eligible: false`; its amounts can be
+  null for a missing price or `"0"` for a legacy zero price. Check `eligible` before displaying it.
 
 ## Balance schema
 

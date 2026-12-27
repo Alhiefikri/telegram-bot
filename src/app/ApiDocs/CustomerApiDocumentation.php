@@ -245,8 +245,8 @@ final class CustomerApiDocumentation
                     'en' => 'Traverse publicly visible Products with price quotes for the requested quantity.',
                 ],
                 'description' => [
-                    'id' => 'Urutan menaik berdasarkan id Produk dengan keyset `cursor`. Kutipan memakai harga normal, tier kuantitas, dan override reseller akun yang sama seperti checkout, tetapi tidak mengunci harga dan tidak menahan stok. Produk yang tidak dapat dibeli tetap muncul dengan `stock` yang jujur.',
-                    'en' => 'Ascending Product id with keyset `cursor` pagination. Quotes use the same normal price, quantity tiers and account reseller override as checkout, but they neither lock a price nor reserve stock. Unavailable Products still appear with honest `stock`.',
+                    'id' => 'Produk diurutkan berdasarkan ID dengan paginasi `cursor`. Harga reseller yang diatur pada produk berlaku untuk integrasi API; jika tidak diatur, harga mengikuti tier kuantitas atau harga dasar. Kutipan tidak mengunci harga atau menahan stok.',
+                    'en' => 'Products are sorted by ID with `cursor` pagination. A reseller price configured on the product applies to API integrations; otherwise the quantity tier or base price applies. Quotes neither lock prices nor reserve stock.',
                 ],
                 'parameters' => [
                     self::query('limit', 'string', 'Jumlah baris per halaman, 1 sampai 100. Default 20. Tidak ada query total.',
@@ -562,7 +562,7 @@ final class CustomerApiDocumentation
                     'stock' => ['$ref' => '#/components/schemas/ProductStock'],
                     'manual_support' => ['$ref' => '#/components/schemas/ManualSupport', 'description' => 'Present for manual-unlimited Products. Use it to indicate that delivery may be processed manually, not to infer that an order is already waiting.'],
                     'quantity' => ['type' => 'integer', 'minimum' => self::QUANTITY_MIN, 'maximum' => self::QUANTITY_MAX, 'description' => 'Quantity used for both quotes.'],
-                    'quotes' => ['type' => 'array', 'description' => 'Exactly the IDR quote followed by the USD quote, including an ineligible USD quote with null values.', 'items' => ['$ref' => '#/components/schemas/Quote']],
+                    'quotes' => ['type' => 'array', 'description' => 'The IDR quote followed by the USD quote. Use `eligible` to decide whether to display a price. An ineligible USD quote can have null values or a legacy zero price.', 'items' => ['$ref' => '#/components/schemas/Quote']],
                     'input_requirements' => ['type' => 'array', 'maxItems' => 0, 'items' => ['type' => 'object'], 'description' => 'Always empty: canonical automatic checkout accepts no buyer-supplied Product input fields.'],
                     'metadata' => ['$ref' => '#/components/schemas/ProductMetadata'],
                     'informational' => ['type' => 'boolean', 'const' => true, 'description' => 'Always true: nothing here reserves stock or freezes a price.'],

@@ -33,8 +33,8 @@ instead of hand-maintained three times:
 | Class                                               | Ownership                                                                                                                                                                                                                                                                                                     |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CustomerApiDocumentation`                          | Document version, `/api/v1` prefix, body/page/quantity/idempotency bounds, money patterns, security scheme, admission budgets, machine error codes, the seven operations (bilingual summary and description, parameters, request body, responses, error codes, notes) and every response/request JSON Schema. |
-| `CustomerApiGuide`                                  | The bilingual long-form explanations as Markdown bodies (overview, quickstart, authentication, money, pricing, balances, consent, idempotency, fulfilment, refunds, limits, errors, scope, machine files).                                                                                                    |
-| `CustomerApiExamples`                               | The runnable cURL, Python, JavaScript/TypeScript and PHP example for each operation.                                                                                                                                                                                                                          |
+| `CustomerApiGuide`                                  | The bilingual task guides: catalog quickstart, API access, checkout, retries, delivery, errors, and rate limits. |
+| `CustomerApiExamples`                               | The runnable cURL, Python, JavaScript/TypeScript and PHP examples for the page; the Markdown reference uses cURL per operation. |
 | `CustomerApiSamples`                                | One synthetic JSON example per documented schema and request body.                                                                                                                                                                                                                                            |
 | `DocumentationTables`                               | Parameter, schema-field, error and budget rows, plus the page filter haystack, shared by the page and the Markdown reference.                                                                                                                                                                                 |
 | `OpenApiDocument`, `ReferenceMarkdown`, `LlmsIndex` | The three machine renderers.                                                                                                                                                                                                                                                                                  |
@@ -51,9 +51,8 @@ state; they never contain keys or balances.
 
 ## What the page publishes
 
-- All seven operations with method, path, bilingual title, summary, description, parameter
-  tables, request-body tables with a JSON example, response tables, an error table and
-  notes.
+- All seven operation summaries, with parameters, requests, responses, error codes
+  and code examples available in expandable details. Schema field tables also expand on demand.
 - Money, pricing precedence, the four preference modes, expected-price consent, durable
   idempotency across rotation, timeout and partial-delivery recovery, refunds, key
   security, admission budgets, safe error handling, and the honest scope/status limits.

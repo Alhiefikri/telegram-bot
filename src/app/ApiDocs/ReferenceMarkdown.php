@@ -21,7 +21,7 @@ final class ReferenceMarkdown
     public function render(string $origin): string
     {
         $origin = rtrim($origin, '/');
-        $sections = $this->guide->sections();
+        $sections = $this->guide->sections($origin);
         $operations = $this->documentation->operations();
 
         $lines = [
@@ -200,17 +200,12 @@ final class ReferenceMarkdown
             $lines[] = '';
         }
 
-        $lines[] = '#### Examples';
+        $lines[] = '#### cURL example';
         $lines[] = '';
-        $languages = $this->examples->languages();
-        foreach ($this->examples->for($operation['id']) as $language => $code) {
-            $lines[] = '**'.$languages[$language]['label'].'**';
-            $lines[] = '';
-            $lines[] = '```'.$languages[$language]['syntax'];
-            $lines[] = $code;
-            $lines[] = '```';
-            $lines[] = '';
-        }
+        $lines[] = '```bash';
+        $lines[] = $this->examples->for($operation['id'])['curl'];
+        $lines[] = '```';
+        $lines[] = '';
 
         return $lines;
     }

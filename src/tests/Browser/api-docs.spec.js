@@ -65,7 +65,7 @@ test("desktop shows every endpoint, both languages and readable code in the init
   expect(await page.locator("[data-api-docs-example-block]").count()).toBe(28);
   expect(
     await page.locator("[data-api-docs-example-block]:visible").count()
-  ).toBe(28);
+  ).toBe(0);
 
   for (const [id, method, endpoint] of [
     ["getbalance", "GET", "/api/v1/balance"],
@@ -82,6 +82,9 @@ test("desktop shows every endpoint, both languages and readable code in the init
     await expect(article.locator("span").first()).toHaveText(method);
   }
 
+  await page
+    .locator("#endpoint-getbalance [data-api-docs-endpoint-details] > summary")
+    .click();
   const code = page
     .locator('[data-api-docs-example-block="curl"]')
     .first()
@@ -155,6 +158,9 @@ test("keyboard focuses the controls and switches the explained language", async 
   await expect(englishProse).toBeHidden();
   await expect(indonesianProse).toBeVisible();
 
+  await page
+    .locator("#endpoint-getbalance [data-api-docs-endpoint-details] > summary")
+    .click();
   const python = page.locator('[data-api-docs-example-button="python"]');
   await python.focus();
   await page.keyboard.press("Enter");
@@ -209,6 +215,9 @@ test("copy actions copy the base URL and a code sample", async ({
   const copiedBase = await page.evaluate(() => navigator.clipboard.readText());
   expect(copiedBase).toBe(`${baseUrl}/api/v1`);
 
+  await page
+    .locator("#endpoint-createorder [data-api-docs-endpoint-details] > summary")
+    .click();
   const codeCopy = page
     .locator('#endpoint-createorder [data-api-docs-example-block="python"]')
     .locator("[data-api-docs-copy]");
@@ -284,9 +293,15 @@ test("without JavaScript both languages and all samples stay readable and no con
   await expect(
     page.locator('#overview .api-docs-prose[data-api-docs-block="en"]')
   ).toBeVisible();
-  expect(
-    await page.locator("[data-api-docs-example-block]:visible").count()
-  ).toBe(28);
+  await expect(
+    page.locator("[data-api-docs-example-block]:visible")
+  ).toHaveCount(0);
+  await page
+    .locator("#endpoint-getbalance [data-api-docs-endpoint-details] > summary")
+    .click();
+  await expect(
+    page.locator("[data-api-docs-example-block]:visible")
+  ).toHaveCount(4);
   await expect(
     page.locator('[data-api-docs-example-block="php"]').first().locator("pre")
   ).toContainText("CURLOPT_TIMEOUT");
