@@ -1986,6 +1986,19 @@ test("customer checkout: proves direct and Family review geometry across require
     await page.setViewportSize(viewport);
     await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded" });
     await navigateToCheckoutFromProductCard(page, "Browser QA Produk A");
+    const challenge = page.locator("#checkout-challenge");
+    const widget = challenge.locator(".cf-turnstile");
+    const status = challenge.getByRole("status");
+    await expect(widget).toHaveAttribute("data-size", "flexible");
+    await expect(status).toHaveText(
+      "Verifikasi selesai. Anda dapat membuat invoice."
+    );
+    const widgetBox = await widget.locator("iframe").boundingBox();
+    const statusBox = await status.boundingBox();
+    const challengeBox = await challenge.boundingBox();
+    expect(widgetBox.width).toBeGreaterThanOrEqual(300);
+    expect(widgetBox.width).toBeLessThanOrEqual(challengeBox.width + 1);
+    expect(statusBox.y).toBeGreaterThan(widgetBox.y + widgetBox.height);
     await expectStorefrontCheckoutResponsiveContract(page, viewport);
 
     await page.goto(`${baseUrl}/shop`, { waitUntil: "domcontentloaded" });
@@ -7531,8 +7544,11 @@ async function fakeCheckoutWidget(context) {
               proof.name = "cf-turnstile-response";
               proof.value = "browser-checkout-proof";
               widget.append(proof);
-              // Match the public compact widget footprint for layout coverage.
-              Object.assign(widget.style, { width: "150px", height: "140px", maxWidth: "100%" });
+               // Match Cloudflare's flexible iframe footprint for layout coverage.
+               const frame = document.createElement("iframe");
+               frame.title = "Cloudflare Turnstile";
+               Object.assign(frame.style, { display: "block", width: "100%", minWidth: "300px", height: "65px", border: "0" });
+               widget.append(frame);
               window[widget.dataset.callback]?.();
             });
           };

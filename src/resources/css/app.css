@@ -1669,6 +1669,14 @@
     padding-inline: clamp(12px, 4vw, 24px);
   }
 
+  @media (width < 356px) {
+    /* Leave 300px for the horizontal Turnstile widget on 320px screens. */
+    .checkout-frame,
+    .checkout-frame [data-checkout-payment] {
+      padding-inline: 4px;
+    }
+  }
+
   .checkout-payment-option:has(:checked, [type="hidden"]) {
     border-color: var(--checkout-focus);
     background: var(--sf-paper);

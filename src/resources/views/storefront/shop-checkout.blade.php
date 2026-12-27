@@ -324,10 +324,10 @@
                         @enderror
 
                         @if ($checkoutCanSubmit)
-                            <section id="checkout-challenge" aria-label="{{ __('storefront_funnel.security_check') }}" class="flex min-w-0 flex-wrap items-center gap-2 text-sm text-[var(--sf-muted)]">
+                             <section id="checkout-challenge" aria-label="{{ __('storefront_funnel.security_check') }}" class="grid min-w-0 gap-2 text-sm text-[var(--sf-muted)]">
                                 @if ($checkoutChallengeSiteKey !== null)
-                                    <div class="cf-turnstile max-w-full" data-sitekey="{{ $checkoutChallengeSiteKey }}" data-action="checkout" data-size="compact" data-callback="checkoutChallengeReady" data-error-callback="checkoutChallengeError" data-expired-callback="checkoutChallengeExpired" data-timeout-callback="checkoutChallengeExpired" data-refresh-expired="auto" data-refresh-timeout="auto" aria-describedby="checkout-challenge-status"></div>
-                                    <p id="checkout-challenge-status" class="min-w-0 flex-[1_1_9rem]" role="status">{{ __('storefront_funnel.finish_security_check') }}</p>
+                                     <div class="cf-turnstile min-w-0" data-sitekey="{{ $checkoutChallengeSiteKey }}" data-action="checkout" data-size="flexible" data-callback="checkoutChallengeReady" data-error-callback="checkoutChallengeError" data-expired-callback="checkoutChallengeExpired" data-timeout-callback="checkoutChallengeExpired" data-refresh-expired="auto" data-refresh-timeout="auto" aria-describedby="checkout-challenge-status"></div>
+                                     <p id="checkout-challenge-status" role="status">{{ __('storefront_funnel.finish_security_check') }}</p>
                                     <noscript><p>{{ __('storefront_funnel.enable_js_checkout') }}</p></noscript>
                                 @else
                                     <p role="status">{{ __('storefront_funnel.challenge_unavailable') }}</p>
