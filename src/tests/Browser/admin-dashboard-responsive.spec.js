@@ -1987,9 +1987,12 @@ test("customer checkout: proves direct and Family review geometry across require
     await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded" });
     await navigateToCheckoutFromProductCard(page, "Browser QA Produk A");
     const challenge = page.locator("#checkout-challenge");
-    const widget = challenge.locator(".cf-turnstile");
+    const widget = challenge.locator("#checkout-challenge-widget");
     const status = challenge.getByRole("status");
-    await expect(widget).toHaveAttribute("data-size", "flexible");
+    await expect(widget.locator("iframe")).toHaveAttribute(
+      "data-size",
+      "flexible"
+    );
     await expect(status).toHaveText(
       "Verifikasi selesai. Anda dapat membuat invoice."
     );
@@ -2431,6 +2434,14 @@ test("customer checkout: supports keyboard activation, disclosures, reduced moti
     }
 
     await expectStorefrontPageCheckout(zoomPage);
+    const widget = zoomPage.locator("#checkout-challenge-widget");
+    await expect(widget.locator("iframe")).toHaveAttribute(
+      "data-size",
+      "compact"
+    );
+    await expect(
+      widget.locator('input[name="cf-turnstile-response"]')
+    ).toHaveCount(1);
     await expectStorefrontCheckoutResponsiveContract(
       zoomPage,
       zoomScale.fallbackViewport
@@ -7532,31 +7543,36 @@ async function addProductCardToCart(page, productName) {
 async function fakeCheckoutWidget(context) {
   // The PHP router fakes siteverify; no browser or server contacts Cloudflare.
   await context.route(
-    "https://challenges.cloudflare.com/turnstile/v0/api.js",
+    "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=renderCheckoutChallenge",
     (route) =>
       route.fulfill({
         contentType: "application/javascript",
         body: `
-          const renderBrowserCheckoutFixture = () => {
-            document.querySelectorAll('.cf-turnstile[data-sitekey="browser-only-turnstile-site-key"][data-action="checkout"]').forEach((widget) => {
+          window.turnstile = {
+            render(widget, options) {
+              if (options.sitekey !== "browser-only-turnstile-site-key" || options.action !== "checkout") {
+                throw new Error("Unexpected checkout challenge configuration");
+              }
               const proof = document.createElement("input");
               proof.type = "hidden";
               proof.name = "cf-turnstile-response";
               proof.value = "browser-checkout-proof";
-              widget.append(proof);
-               // Match Cloudflare's flexible iframe footprint for layout coverage.
-               const frame = document.createElement("iframe");
-               frame.title = "Cloudflare Turnstile";
-               Object.assign(frame.style, { display: "block", width: "100%", minWidth: "300px", height: "65px", border: "0" });
-               widget.append(frame);
-              window[widget.dataset.callback]?.();
-            });
+              const frame = document.createElement("iframe");
+              frame.title = "Cloudflare Turnstile";
+              frame.dataset.size = options.size;
+              const dimensions = options.size === "compact"
+                ? { width: "150px", height: "140px" }
+                : { width: "100%", minWidth: "300px", height: "65px" };
+              Object.assign(frame.style, { display: "block", border: "0" }, dimensions);
+              widget.append(proof, frame);
+              options.callback(proof.value);
+              return widget.id;
+            },
+            remove(widgetId) {
+              document.getElementById(widgetId).replaceChildren();
+            },
           };
-          if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", renderBrowserCheckoutFixture, { once: true });
-          } else {
-            renderBrowserCheckoutFixture();
-          }
+          window.renderCheckoutChallenge();
         `,
       })
   );

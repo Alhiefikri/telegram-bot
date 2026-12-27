@@ -8,17 +8,39 @@
                 const status = document.getElementById('checkout-challenge-status');
                 if (status) status.textContent = message;
             }
-            function checkoutChallengeReady() {
-                checkoutChallengeStatus(@js(__('storefront_funnel.challenge_ready')));
-            }
-            function checkoutChallengeExpired() {
-                checkoutChallengeStatus(@js(__('storefront_funnel.challenge_expired')));
-            }
             function checkoutChallengeError() {
                 checkoutChallengeStatus(@js(__('storefront_funnel.challenge_error')));
             }
+            function renderCheckoutChallenge() {
+                const widget = document.getElementById('checkout-challenge-widget');
+                let widgetId = null;
+                let currentSize = null;
+
+                const render = () => {
+                    const size = widget.clientWidth >= 300 ? 'flexible' : 'compact';
+                    if (size === currentSize) return;
+
+                    if (widgetId !== null) window.turnstile.remove(widgetId);
+                    currentSize = size;
+                    checkoutChallengeStatus(@js(__('storefront_funnel.finish_security_check')));
+                    widgetId = window.turnstile.render(widget, {
+                        sitekey: widget.dataset.sitekey,
+                        action: 'checkout',
+                        size,
+                        callback: () => checkoutChallengeStatus(@js(__('storefront_funnel.challenge_ready'))),
+                        'error-callback': checkoutChallengeError,
+                        'expired-callback': () => checkoutChallengeStatus(@js(__('storefront_funnel.challenge_expired'))),
+                        'timeout-callback': () => checkoutChallengeStatus(@js(__('storefront_funnel.challenge_expired'))),
+                        'refresh-expired': 'auto',
+                        'refresh-timeout': 'auto',
+                    });
+                };
+
+                render();
+                new ResizeObserver(render).observe(widget);
+            }
         </script>
-        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer onerror="checkoutChallengeError()"></script>
+        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&amp;onload=renderCheckoutChallenge" defer onerror="checkoutChallengeError()"></script>
     @endif
 </head>
 <body class="text-[var(--sf-ink)] antialiased">
@@ -324,10 +346,10 @@
                         @enderror
 
                         @if ($checkoutCanSubmit)
-                             <section id="checkout-challenge" aria-label="{{ __('storefront_funnel.security_check') }}" class="grid min-w-0 gap-2 text-sm text-[var(--sf-muted)]">
+                            <section id="checkout-challenge" aria-label="{{ __('storefront_funnel.security_check') }}" class="grid min-w-0 gap-2 text-sm text-[var(--sf-muted)]">
                                 @if ($checkoutChallengeSiteKey !== null)
-                                     <div class="cf-turnstile min-w-0" data-sitekey="{{ $checkoutChallengeSiteKey }}" data-action="checkout" data-size="flexible" data-callback="checkoutChallengeReady" data-error-callback="checkoutChallengeError" data-expired-callback="checkoutChallengeExpired" data-timeout-callback="checkoutChallengeExpired" data-refresh-expired="auto" data-refresh-timeout="auto" aria-describedby="checkout-challenge-status"></div>
-                                     <p id="checkout-challenge-status" role="status">{{ __('storefront_funnel.finish_security_check') }}</p>
+                                    <div id="checkout-challenge-widget" class="min-w-0" data-sitekey="{{ $checkoutChallengeSiteKey }}" aria-describedby="checkout-challenge-status"></div>
+                                    <p id="checkout-challenge-status" role="status">{{ __('storefront_funnel.finish_security_check') }}</p>
                                     <noscript><p>{{ __('storefront_funnel.enable_js_checkout') }}</p></noscript>
                                 @else
                                     <p role="status">{{ __('storefront_funnel.challenge_unavailable') }}</p>

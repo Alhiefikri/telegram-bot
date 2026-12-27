@@ -561,13 +561,20 @@ test("release guest direct, cart, payment and Recovery Key", async ({
     await page.route("https://challenges.cloudflare.com/**", (route) =>
       route.fulfill({
         contentType: "application/javascript",
-        body: `window.addEventListener('load', () => {
-        const widget = document.querySelector('.cf-turnstile');
-        if (!widget) return;
-        const input = Object.assign(document.createElement('input'), {type: 'hidden', name: 'cf-turnstile-response', value: 'browser-checkout-proof'});
-        widget.append(input);
-        window.checkoutChallengeReady?.('browser-checkout-proof');
-      });`,
+        body: `
+          window.turnstile = {
+            render(widget, options) {
+              const input = Object.assign(document.createElement('input'), {type: 'hidden', name: 'cf-turnstile-response', value: 'browser-checkout-proof'});
+              widget.append(input);
+              options.callback(input.value);
+              return widget.id;
+            },
+            remove(widgetId) {
+              document.getElementById(widgetId).replaceChildren();
+            },
+          };
+          window.renderCheckoutChallenge();
+        `,
       })
     );
     await fresh.route(/^(?!http:\/\/127\.0\.0\.1:)/, (route) => route.abort());
