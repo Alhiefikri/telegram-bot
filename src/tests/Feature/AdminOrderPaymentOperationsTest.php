@@ -251,7 +251,7 @@ class AdminOrderPaymentOperationsTest extends TestCase
         }
     }
 
-    public function test_manual_qris_approval_does_not_bypass_proof_for_gateway_fallback(): void
+    public function test_expired_gateway_fallback_without_proof_cannot_be_approved(): void
     {
         $admin = User::factory()->create(['role' => UserRole::Admin]);
         $order = Order::factory()->create(['expires_at' => now()->addMinute()]);
@@ -259,12 +259,53 @@ class AdminOrderPaymentOperationsTest extends TestCase
         $manual = Payment::factory()->for($order)->create([
             'provider' => 'manual', 'method' => 'QR_MANUAL', 'manual_alternative_for_payment_id' => $original->id,
         ]);
+        $this->travel(2)->minutes();
         $approve = route('admin.orders.approve-manual-qris', $order);
 
         $this->actingAs($admin)->get(route('admin.orders.show', $order))->assertOk()->assertDontSee($approve);
         $this->post($approve)->assertSessionHasErrors('order');
         $this->assertSame(PaymentStatus::Pending, $manual->fresh()->status);
         $this->assertNull($manual->fresh()->payment_proof_submitted_at);
+    }
+
+    public function test_dashboard_approves_a_gateway_fallback_with_stored_proof_after_the_deadline(): void
+    {
+        Queue::fake();
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $support = User::factory()->create(['role' => UserRole::Support]);
+        $cart = app(CartService::class)->activeCartFor(Customer::factory()->create());
+        $product = Product::factory()->create(['stock' => 5, 'reserved_stock' => 0]);
+        app(CartService::class)->addItem($cart, $product, 1);
+        $order = app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+        $manual = $order->payments()->sole();
+        $original = Payment::factory()->for($order)->create([
+            'id' => '00000000-0000-4000-8000-000000000001',
+            'provider' => 'klikqris', 'method' => 'QRIS',
+            'status' => PaymentStatus::Expired, 'manual_alternative_at' => now(),
+        ]);
+        $manual->update([
+            'manual_alternative_for_payment_id' => $original->id,
+            'payment_proof_file_id' => 'stored-proof', 'payment_proof_submitted_at' => now(),
+        ]);
+        $this->travel(1)->hours();
+        $detail = route('admin.orders.show', $order);
+        $approve = route('admin.orders.approve-manual-qris', $order);
+
+        $this->actingAs($support)->post($approve)->assertForbidden();
+        $this->actingAs($owner)->get($detail)->assertOk()->assertSee($approve);
+        $this->post($approve)->assertRedirect($detail)->assertSessionHasNoErrors();
+        $this->from($detail)->post($approve)->assertSessionHasErrors('order');
+
+        $this->assertSame(PaymentStatus::Paid, $manual->fresh()->status);
+        $this->assertSame(PaymentStatus::Expired, $original->fresh()->status);
+        $this->assertSame(4, $product->fresh()->stock);
+        $this->assertSame(0, $product->fresh()->reserved_stock);
+        $this->assertDatabaseHas('external_money_receipts', [
+            'account_namespace' => 'owner_attestation',
+            'target_id' => $manual->id,
+        ]);
+        $audit = AuditLog::query()->where('action', 'order.manual_completed')->where('subject_id', $order->id)->sole();
+        $this->assertTrue($audit->new_values['buyer_attachment_received']);
     }
 
     public function test_admin_dashboard_can_reject_a_pending_binance_payment_and_release_stock(): void

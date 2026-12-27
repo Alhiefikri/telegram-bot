@@ -59,13 +59,18 @@ class TelegramAdminOrderNotifier
      *
      * @return array<string, mixed>
      */
-    public function sendPendingEffect(Order $order, string $chatId): array
+    public function sendPendingEffect(Order $order, string $chatId, bool $replaceExisting = false): array
     {
         return $this->sendEffectMessage(
             order: $order,
             chatId: $chatId,
             step: 'admin_pending_order_notification',
             message: fn (Order $claimed): string => $this->pendingMessage($claimed),
+            replaceMessageId: $replaceExisting
+                && $order->admin_pending_order_notification_deleted_at === null
+                && (string) $order->admin_pending_order_notification_chat_id === $chatId
+                ? $order->admin_pending_order_notification_message_id
+                : null,
         );
     }
 
@@ -115,6 +120,7 @@ class TelegramAdminOrderNotifier
             ->where('effect_type', TelegramOutboundEffectService::TYPE_ADMIN_PENDING)
             ->where('state', 'sent')
             ->whereNotNull('telegram_message_id')
+            ->orderByDesc('sequence')
             ->latest('sent_at')
             ->first(['telegram_chat_id', 'telegram_message_id']);
         $chatId = $effect?->telegram_chat_id ?: $target->admin_pending_order_notification_chat_id ?: $this->privateAdminChatId();
@@ -150,7 +156,7 @@ class TelegramAdminOrderNotifier
     /**
      * @return array<string, mixed>
      */
-    private function sendEffectMessage(Order $order, string $chatId, string $step, callable $message): array
+    private function sendEffectMessage(Order $order, string $chatId, string $step, callable $message, ?int $replaceMessageId = null): array
     {
         if (blank(config('services.telegram.token'))
             || preg_match('/^[1-9][0-9]*$/', $chatId) !== 1) {
@@ -164,7 +170,9 @@ class TelegramAdminOrderNotifier
             'payment_mode' => $this->paymentMode($claimed),
             'order_correlation_id' => DogfoodTiming::correlation($claimed->id),
             'customer_correlation_id' => DogfoodTiming::correlation($claimed->customer?->telegram_id ?: $claimed->customer_id),
-        ], fn () => $this->bot->sendMessage($chatId, $this->truncateMessage($message($claimed)), $this->dashboardReplyMarkup($claimed)));
+        ], fn () => $this->bot->editMessageTextOrSend(
+            $chatId, $this->truncateMessage($message($claimed)), $this->dashboardReplyMarkup($claimed), $replaceMessageId,
+        ));
     }
 
     private function shouldDeletePendingNotification(Order $order): bool

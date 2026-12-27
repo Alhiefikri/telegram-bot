@@ -7,6 +7,7 @@ use App\Enums\PaymentStatus;
 use App\Exceptions\InvalidOrderTransition;
 use App\Exceptions\TelegramStarsPaymentVerifying;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\MoneyReceipts\ExternalMoneyReceiptWriter;
@@ -50,21 +51,41 @@ class AdminOrderOperations
             && $order->payments->contains(fn ($payment): bool => $payment->status === PaymentStatus::Pending);
     }
 
-    public function canApprovePendingManualQris(Order $order): bool
+    public function canApprovePendingManualQris(Order $order, bool $allowExpiredAlternativeWithProof = false): bool
+    {
+        return $this->pendingManualQrisForApproval($order, $allowExpiredAlternativeWithProof) !== null;
+    }
+
+    private function pendingManualQrisForApproval(Order $order, bool $allowExpiredAlternativeWithProof): ?Payment
     {
         $order->loadMissing('payments');
-        $payment = $order->payments->first();
+        $payment = $order->payments->first(fn (Payment $payment): bool => $payment->provider === 'manual'
+            && $payment->method === 'QR_MANUAL' && $payment->status === PaymentStatus::Pending);
 
-        return $order->payments->count() === 1
-            && $order->order_status === OrderStatus::PendingPayment
-            && $order->payment_status === PaymentStatus::Pending
-            && $payment?->provider === 'manual'
-            && $payment->method === 'QR_MANUAL'
-            && $payment->status === PaymentStatus::Pending
-            && $payment->manual_alternative_at === null
-            && $payment->manual_alternative_for_payment_id === null
-            && ($order->expires_at === null || $order->expires_at->isFuture())
+        if ($order->order_status !== OrderStatus::PendingPayment || $order->payment_status !== PaymentStatus::Pending
+            || $payment === null || $payment->manual_alternative_at !== null) {
+            return null;
+        }
+
+        $withinDeadline = ($order->expires_at === null || $order->expires_at->isFuture())
             && ($payment->expired_at === null || $payment->expired_at->isFuture());
+
+        if ($payment->manual_alternative_for_payment_id === null) {
+            return $order->payments->count() === 1 && $withinDeadline ? $payment : null;
+        }
+
+        $original = $order->payments->firstWhere('id', $payment->manual_alternative_for_payment_id);
+        if ($order->payments->count() !== 2 || $original === null || $original->provider === 'manual'
+            || $original->manual_alternative_at === null || $original->paid_at !== null
+            || in_array($original->status, [PaymentStatus::Paid, PaymentStatus::Refunded], true)) {
+            return null;
+        }
+
+        // Stored proof keeps a pending reservation reviewable in the Dashboard past the deadline.
+        $hasReviewableProof = $allowExpiredAlternativeWithProof
+            && $payment->payment_proof_submitted_at !== null && filled($payment->payment_proof_file_id);
+
+        return $withinDeadline || $hasReviewableProof ? $payment : null;
     }
 
     public function approvePendingManualQris(Order $order, ?User $user = null, ?string $ip = null, ?int $telegramAdminCustomerId = null): Order
@@ -73,18 +94,19 @@ class AdminOrderOperations
             $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $locked->setRelation('payments', $locked->payments()->orderBy('id')->lockForUpdate()->get());
 
-            if (! $this->canApprovePendingManualQris($locked)) {
+            $payment = $this->pendingManualQrisForApproval($locked, $user !== null && $telegramAdminCustomerId === null);
+            if ($payment === null) {
                 throw new InvalidArgumentException('Order QRIS Manual sudah diproses, kedaluwarsa, atau tidak bisa disetujui.');
             }
 
-            if ($this->manualReceiptHeld($locked)) {
+            if ($this->manualReceiptHeld($payment)) {
                 return null;
             }
 
             return $this->applyManualCompletion($locked, $user, $ip, [
                 'approval_source' => $telegramAdminCustomerId === null ? 'admin_dashboard' : 'telegram_admin',
                 'telegram_admin_customer_id' => $telegramAdminCustomerId,
-                'buyer_attachment_received' => $locked->payments->first()->payment_proof_submitted_at !== null,
+                'buyer_attachment_received' => $payment->payment_proof_submitted_at !== null,
             ]);
         }, 5);
 
@@ -120,18 +142,16 @@ class AdminOrderOperations
 
     public function completeManualOrder(Order $order, ?User $user = null, ?string $ip = null): Order
     {
-        if ($this->manualReceiptHeld($order)) {
+        $order->loadMissing('payments');
+        if ($this->manualReceiptHeld($order->payments->first())) {
             throw new InvalidArgumentException('This manual payment receipt is held for review and cannot be completed.');
         }
 
         return $this->applyManualCompletion($order, $user, $ip);
     }
 
-    private function manualReceiptHeld(Order $order): bool
+    private function manualReceiptHeld(?Payment $payment): bool
     {
-        $order->loadMissing('payments');
-        $payment = $order->payments->first();
-
         return $payment !== null
             && $payment->provider === 'manual'
             && $payment->method !== 'USDT_BEP20'

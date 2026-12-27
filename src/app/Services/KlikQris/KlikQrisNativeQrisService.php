@@ -121,9 +121,7 @@ class KlikQrisNativeQrisService
         $alert = $this->tryWithPaymentLock($payment, function () use ($payment): ?KlikQrisOwnerAlert {
             $payment->refresh();
 
-            $outcome = $payment->status === PaymentStatus::Pending
-                ? $this->classifyPersisted($payment)->outcome()
-                : null;
+            $outcome = $this->ownerAlertOutcome($payment);
             $state = $this->ownerAlertState($outcome);
             $observation = $outcome === KlikQrisNativeQrisOutcome::RecoveryPending
                 ? $this->events->currentOwnerAlertObservation($payment, $state)
@@ -159,6 +157,17 @@ class KlikQrisNativeQrisService
         };
     }
 
+    private function ownerAlertOutcome(Payment $payment): ?KlikQrisNativeQrisOutcome
+    {
+        if ($payment->status !== PaymentStatus::Pending
+            || $payment->manual_alternative_at !== null
+            || $payment->manual_alternative_retirement_token !== null) {
+            return null;
+        }
+
+        return $this->classifyPersisted($payment)->outcome();
+    }
+
     /**
      * Deliver an owner alert while holding the same Payment lock as lifecycle,
      * callback, and reconciliation work. The delivery marker is written only
@@ -176,8 +185,7 @@ class KlikQrisNativeQrisService
         try {
             $payment->refresh();
             $state = $this->ownerAlertState($alert->outcome());
-            if ($payment->status !== PaymentStatus::Pending
-                || $this->classifyPersisted($payment)->outcome() !== $alert->outcome()
+            if ($this->ownerAlertOutcome($payment) !== $alert->outcome()
                 || ! $this->events->ownerAlertNeedsDelivery($payment, $state, $alert->observations())) {
                 return false;
             }
@@ -315,12 +323,15 @@ class KlikQrisNativeQrisService
                 return null;
             }
 
-            if ($payment->status !== PaymentStatus::Pending || $this->hasNonRecoverableState($payment)) {
+            $qrRetired = $payment->manual_alternative_at !== null || $payment->manual_alternative_retirement_token !== null;
+            if ($qrRetired || $this->hasNonRecoverableState($payment)) {
                 $transaction = $this->provider->transactionStatus($payment);
                 $transaction->assertMatches($payment);
                 $onAuthoritativeStatus($payment, $transaction);
 
-                return $this->classifyPersisted($payment->fresh());
+                return $qrRetired
+                    ? KlikQrisNativeQrisLifecycleResult::state(KlikQrisNativeQrisOutcome::Expired)
+                    : $this->classifyPersisted($payment->fresh());
             }
 
             $work = $this->createOrRecoverWithTransaction(

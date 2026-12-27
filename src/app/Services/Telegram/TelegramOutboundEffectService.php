@@ -1012,7 +1012,7 @@ class TelegramOutboundEffectService
         return $this->recordCheckoutInstructions($order, $payment, $customer);
     }
 
-    public function recordAdminOrderPendingNotification(Order $order, ?string $chatId = null): ?TelegramOutboundEffect
+    public function recordAdminOrderPendingNotification(Order $order, ?string $chatId = null, bool $manualAlternative = false): ?TelegramOutboundEffect
     {
         if ($this->hasStarsPayment($order)) {
             return null;
@@ -1024,6 +1024,7 @@ class TelegramOutboundEffectService
             templateVersion: self::TEMPLATE_ADMIN_ORDER_PENDING,
             legacySentColumn: 'admin_pending_order_notified_at',
             chatId: $chatId,
+            manualAlternative: $manualAlternative,
         );
     }
 
@@ -2733,27 +2734,35 @@ class TelegramOutboundEffectService
         string $templateVersion,
         string $legacySentColumn,
         ?string $chatId = null,
+        bool $manualAlternative = false,
     ): ?TelegramOutboundEffect {
         $chatId = $this->adminTargetChatId($chatId);
         if ($chatId === null || blank(config('services.telegram.token'))) {
             return null;
         }
 
-        $effectKey = self::adminOrderEffectKey((string) $order->getKey(), $effectType);
+        $groupKey = self::adminOrderEffectKey((string) $order->getKey(), $effectType);
+        $effectKey = $manualAlternative ? $groupKey.':manual-alternative' : $groupKey;
         $existing = TelegramOutboundEffect::query()->where('effect_key', $effectKey)->first();
         if ($existing !== null) {
             return $existing;
         }
 
-        if ($order->{$legacySentColumn} !== null) {
+        if (! $manualAlternative && $order->{$legacySentColumn} !== null) {
             return null;
         }
+
+        // The switch records this replacement under the Order lock.
+        $previous = $manualAlternative
+            ? TelegramOutboundEffect::query()->where('effect_group_key', $groupKey)->orderByDesc('sequence')->lockForUpdate()->first()
+            : null;
 
         return TelegramOutboundEffect::query()->firstOrCreate(
             ['effect_key' => $effectKey],
             [
-                'effect_group_key' => $effectKey,
-                'sequence' => 1,
+                'effect_group_key' => $groupKey,
+                'sequence' => ($previous?->sequence ?? ($manualAlternative ? 1 : 0)) + 1,
+                'supersedes_effect_id' => $previous?->id,
                 'effect_type' => $effectType,
                 'source_type' => Order::class,
                 'source_id' => (string) $order->getKey(),
@@ -2768,6 +2777,7 @@ class TelegramOutboundEffectService
                 'next_attempt_at' => now(),
                 'outcome_metadata' => [
                     'delivery_context' => 'order_lifecycle',
+                    ...($manualAlternative ? ['manual_alternative' => true] : []),
                 ],
             ],
         );

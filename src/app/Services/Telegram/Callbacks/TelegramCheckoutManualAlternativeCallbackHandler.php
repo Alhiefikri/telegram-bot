@@ -135,6 +135,9 @@ final class TelegramCheckoutManualAlternativeCallbackHandler implements Telegram
                     if ($effect !== null) {
                         $this->dispatcher->dispatch($effect);
                     }
+                    if (isset($result['adminNotice'])) {
+                        $this->dispatcher->dispatch($result['adminNotice']);
+                    }
                     $this->bot->editMessageText($context->chatId, $context->messageId, $this->locale->translate($context->customer, 'payment.manual_alternative.switched'));
                     $this->bot->answerCallbackQuery($context->callbackQueryId);
 

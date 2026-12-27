@@ -135,7 +135,8 @@ class AdminOrderDetailController extends Controller
             'paymentLabels' => $order->payments->map(fn ($payment): string => $payment->payment_method_label.' · '.$payment->status->value.' · '.($payment->paid_at?->format('d M Y H:i') ?? 'belum paid'))->all(),
             'paymentAttention' => $salesData->paymentAttention($order),
             'canCancelRelease' => Gate::forUser($user)->allows('cancelPending', $order) && $operations->canCancelPendingOrder($order),
-            'canApproveManualQris' => Gate::forUser($user)->allows('completeManual', $order) && $operations->canApprovePendingManualQris($order),
+            'canApproveManualQris' => Gate::forUser($user)->allows('completeManual', $order)
+                && $operations->canApprovePendingManualQris($order, allowExpiredAlternativeWithProof: true),
             'canCompleteManual' => $hasMismatchEvidence && Gate::forUser($user)->allows('completeManual', $order) && $operations->canCompleteManualOrder($order),
             'canRejectManual' => $hasMismatchEvidence && Gate::forUser($user)->allows('cancelPending', $order) && $operations->canCancelPendingOrder($order),
             'binanceReview' => $hasMismatchEvidence ? [

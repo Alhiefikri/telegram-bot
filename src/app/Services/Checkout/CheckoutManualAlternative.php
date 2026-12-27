@@ -7,6 +7,7 @@ use App\Enums\PaymentStatus;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\TelegramOutboundEffect;
 use App\Services\Admin\AdminPaymentOperations;
 use App\Services\Sakurupiah\SakurupiahCallbackProcessor;
 use App\Services\Sakurupiah\SakurupiahReconciliationOutcome;
@@ -109,7 +110,7 @@ final class CheckoutManualAlternative
         }
     }
 
-    /** @return array{status: string, order?: Order, payment?: Payment} */
+    /** @return array{status: string, order?: Order, payment?: Payment, adminNotice?: ?TelegramOutboundEffect} */
     public function switch(Customer $customer, Payment $payment, Closure $retireAutomaticQr): array
     {
         $order = $payment->order;
@@ -182,9 +183,16 @@ final class CheckoutManualAlternative
                 'manual_checkout_customer_notified_at' => null,
                 'manual_checkout_customer_notification_deleted_at' => now(),
             ])->save();
-            app(TelegramOutboundEffectService::class)->recordManualCheckout($order, $manual, $customer);
+            $effects = app(TelegramOutboundEffectService::class);
+            $effects->recordManualCheckout($order, $manual, $customer);
+            $adminNotice = $effects->recordAdminOrderPendingNotification($order, manualAlternative: true);
 
-            return ['status' => 'switched', 'order' => $order->fresh(['customer', 'payments', 'orderItems']), 'payment' => $manual];
+            return [
+                'status' => 'switched',
+                'order' => $order->fresh(['customer', 'payments', 'orderItems']),
+                'payment' => $manual,
+                'adminNotice' => $adminNotice,
+            ];
         }, 5);
     }
 

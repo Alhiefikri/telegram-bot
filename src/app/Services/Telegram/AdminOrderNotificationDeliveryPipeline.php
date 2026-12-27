@@ -83,6 +83,15 @@ final class AdminOrderNotificationDeliveryPipeline
                 return;
             }
 
+            if ($claimed->effect_type === TelegramOutboundEffectType::AdminOrderPendingNotification->value
+                && TelegramOutboundEffect::query()->where('effect_group_key', $claimed->effect_group_key)
+                    ->where('sequence', '>', $claimed->sequence)
+                    ->where('outcome_metadata->manual_alternative', true)->exists()) {
+                $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Pending notice replaced after switching to Manual QRIS.');
+
+                return;
+            }
+
             if ($this->isRoutineGroupOrderNotice($claimed, $order)) {
                 $this->finalizeNotDeliverable($claimed, 'admin_notification_not_eligible', 'Pending and expired order notices are not sent to the owner while Group Log is active.');
                 if ($claimed->effect_type === TelegramOutboundEffectType::AdminOrderExpiredNotification->value) {
@@ -102,6 +111,7 @@ final class AdminOrderNotificationDeliveryPipeline
                 TelegramOutboundEffectType::AdminOrderPendingNotification->value => $this->adminOrderNotifier->sendPendingEffect(
                     $order,
                     (string) $claimed->telegram_chat_id,
+                    replaceExisting: $claimed->outcome_metadata['manual_alternative'] ?? false,
                 ),
                 TelegramOutboundEffectType::AdminOrderPaidNotification->value => $this->adminPaidOrderNotifier->sendEffect(
                     $order,
@@ -192,7 +202,7 @@ final class AdminOrderNotificationDeliveryPipeline
                 ->whereIn('effect_type', self::EFFECT_TYPES)
                 ->where('state', TelegramOutboundEffectState::Sent->value)
                 ->whereNotNull('telegram_message_id')
-                // An explicit resend is the only sent version allowed to repair.
+                // Only the newest acknowledged version may repair a projection.
                 ->whereNotExists(function ($newer): void {
                     $newer
                         ->selectRaw('1')
@@ -640,6 +650,10 @@ final class AdminOrderNotificationDeliveryPipeline
 
             return Order::query()
                 ->whereKey($effect->source_id)
+                ->whereNotExists(TelegramOutboundEffect::query()
+                    ->where('effect_group_key', $effect->effect_group_key)
+                    ->where('sequence', '>', $effect->sequence)
+                    ->where('state', TelegramOutboundEffectState::Sent->value))
                 ->where(function ($order) use ($effect, $messageId, $sentAt, $preservePendingCleanup): void {
                     $order
                         ->whereNull('admin_pending_order_notified_at')

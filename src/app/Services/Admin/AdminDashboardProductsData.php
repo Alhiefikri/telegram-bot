@@ -692,7 +692,7 @@ final class AdminDashboardProductsData
             'delete_url' => $editable ? route('admin.products.stock-items.destroy', ['product' => $product, 'stockItem' => $stockItem]) : null,
             'cancel_release_url' => $status === 'DIPESAN' && $order ? route('admin.orders.cancel-release', $order) : null,
             'approve_manual_qris_url' => $status === 'DIPESAN' && $order
-                && Gate::allows('completeManual', $order) && $this->orders->canApprovePendingManualQris($order)
+                && Gate::allows('completeManual', $order) && $this->orders->canApprovePendingManualQris($order, allowExpiredAlternativeWithProof: true)
                 ? route('admin.orders.approve-manual-qris', $order) : null,
         ];
     }

@@ -8,6 +8,7 @@ use App\Enums\PaymentStatus;
 use App\Enums\UserRole;
 use App\Exceptions\CheckoutPaymentUnavailable;
 use App\Exceptions\InvalidOrderTransition;
+use App\Jobs\SendAdminOrderPendingNotification;
 use App\Models\Customer;
 use App\Models\InventoryMovement;
 use App\Models\ManualFulfillmentReview;
@@ -22,12 +23,14 @@ use App\Services\Admin\ManualFulfillmentResolutionService;
 use App\Services\CartService;
 use App\Services\Checkout\CheckoutManualAlternative;
 use App\Services\Checkout\CheckoutPaymentIntents;
+use App\Services\KlikQris\KlikQrisNativeQrisService;
 use App\Services\OrderCheckoutService;
 use App\Services\OrderStateMachine;
 use App\Services\Telegram\Callbacks\TelegramAdminPaymentCallbackHandler;
 use App\Services\Telegram\Callbacks\TelegramCheckoutCallbackHandler;
 use App\Services\Telegram\Callbacks\TelegramCheckoutManualAlternativeCallbackHandler;
 use App\Services\Telegram\CheckoutInstructionDeliveryPipeline;
+use App\Services\Telegram\TelegramAdminOrderNotifier;
 use App\Services\Telegram\TelegramCallbackContext;
 use App\Services\Telegram\TelegramCheckoutIntents;
 use App\Services\Telegram\TelegramCheckoutPaymentIntentSelector;
@@ -57,7 +60,9 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         parent::setUp();
         Queue::fake();
         Cache::flush();
-        $this->fakeTelegramHttp();
+        $this->fakeTelegramHttp([
+            'https://api.telegram.org/*/editMessageText' => Http::response(['ok' => true, 'result' => ['message_id' => 123457]]),
+        ]);
         ManualPaymentSetting::create(['payment_mode' => 'wijayapay', 'admin_telegram_chat_id' => '999', 'is_active' => true]);
         config()->set('services.wijayapay', array_replace(config('services.wijayapay', []), [
             'base_url' => 'https://gateway.wijayapay.com', 'code_merchant' => 'WP692f1c7bafd86', 'api_key' => 'secret',
@@ -260,6 +265,7 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $handler->handle($this->context($customer, $payment, 'confirm', 123457));
         $handler->handle($this->context($customer, $payment, 'confirm', 123457));
         $this->assertSame(2, $order->payments()->count());
+        Queue::assertPushed(SendAdminOrderPendingNotification::class, 1);
         Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/deleteMessage') && (int) $request['message_id'] === 700);
     }
 
@@ -299,6 +305,46 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $this->assertSame($payment->id, $manual->manual_alternative_for_payment_id);
         $this->assertSame(PaymentStatus::Pending, $manual->status);
         Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/deleteMessage') && (int) $request['message_id'] === 700);
+    }
+
+    public function test_switching_a_payable_klikqris_qr_does_not_send_a_recovery_alert(): void
+    {
+        KlikQrisSandboxScenarios::configureReadySandbox();
+        [$customer, $order, $payment] = $this->checkoutFixture();
+        $payment->update([
+            'provider' => 'klikqris', 'provider_reference' => null, 'provider_payload' => null,
+            'provider_create_state' => null, 'provider_total_payment' => null, 'provider_payment_method' => null,
+        ]);
+        $pending = KlikQrisSandboxScenarios::createPayload($payment, ['expired_at' => $order->expires_at->toISOString()]);
+        Http::fake([
+            'https://klikqris.com/api/sandbox/qris/create' => Http::response($pending),
+            'https://klikqris.com/api/sandbox/qris/status/*' => Http::sequence()
+                ->push($pending)
+                ->push($pending)
+                ->push(KlikQrisSandboxScenarios::statusPayload($payment, ['paid_at' => now()->toISOString()])),
+        ]);
+        $this->assertTrue(app(KlikQrisNativeQrisService::class)->lifecycle($payment)->isPayable());
+
+        $result = $this->switch($customer, $payment);
+        $this->assertSame('switched', $result['status']);
+        $this->artisan('klikqris:reconcile --chunk=100')->assertSuccessful();
+
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $detail = route('admin.orders.show', $order);
+        $approve = route('admin.orders.approve-manual-qris', $order);
+        $this->actingAs($owner)->get($detail)->assertOk()->assertSee($approve);
+        $this->post($approve)->assertRedirect($detail)->assertSessionHasNoErrors();
+        $this->assertSame(PaymentStatus::Paid, $result['payment']->fresh()->status);
+        $this->assertNull($result['payment']->fresh()->payment_proof_submitted_at);
+
+        $this->artisan('klikqris:reconcile --chunk=100')->assertSuccessful();
+        $this->assertDatabaseHas('manual_fulfillment_reviews', [
+            'payment_id' => $payment->id,
+            'reason' => ManualFulfillmentReview::REASON_PAYMENT_AFTER_MANUAL_ALTERNATIVE,
+        ]);
+        $this->assertSame(1, $this->sales($order));
+        Http::assertNotSent(fn ($request): bool => str_ends_with($request->url(), '/sendMessage')
+            && str_contains((string) ($request['text'] ?? ''), 'KlikQRIS butuh keputusan owner'));
     }
 
     public function test_no_order_preflight_failure_manual_confirmation_uses_original_checkout_key_and_cart_and_is_replay_safe(): void
@@ -438,6 +484,37 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $this->assertSame(1, $this->sales($order));
     }
 
+    public function test_admin_can_approve_a_switched_qr_from_the_pending_notice_without_a_photo(): void
+    {
+        [$customer, $order, $payment, $product] = $this->checkoutFixture();
+        $admin = Customer::factory()->create(['telegram_id' => 999]);
+        config()->set('services.telegram.admin_user_id', '999');
+        $notifier = app(TelegramAdminOrderNotifier::class);
+        $notifier->sendPending($order->fresh());
+        $this->providerStatus($payment, WijayaPayStatus::Pending);
+        $manual = $this->switch($customer, $payment)['payment'];
+
+        $notice = TelegramOutboundEffect::query()->where('source_id', $order->id)
+            ->where('effect_type', TelegramOutboundEffectService::TYPE_ADMIN_PENDING)->where('sequence', 2)->sole();
+        (new SendAdminOrderPendingNotification($order->id, effectId: $notice->id))->handle();
+        Http::assertSent(fn ($request): bool => str_ends_with($request->url(), '/editMessageText')
+            && data_get($request['reply_markup'], 'inline_keyboard.1.0.callback_data')
+            === 'admin:qris-approve:'.$order->id);
+
+        $handler = app(TelegramAdminPaymentCallbackHandler::class);
+        $handler->handle(new TelegramCallbackContext($admin, '999', 'wrong-card', 'admin:qris-confirm:'.$order->id, 'private', 42));
+        $this->assertSame(PaymentStatus::Pending, $manual->fresh()->status);
+        $handler->handle(new TelegramCallbackContext($admin, '999', 'approve', 'admin:qris-approve:'.$order->id, 'private', 123457));
+        $handler->handle(new TelegramCallbackContext($admin, '999', 'confirm', 'admin:qris-confirm:'.$order->id, 'private', 123457));
+        $handler->handle(new TelegramCallbackContext($admin, '999', 'replay', 'admin:qris-confirm:'.$order->id, 'private', 123457));
+
+        $this->assertSame(PaymentStatus::Paid, $manual->fresh()->status);
+        $this->assertNull($manual->fresh()->payment_proof_submitted_at);
+        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
+        $this->assertSame(3, $product->fresh()->stock);
+        $this->assertSame(1, $this->sales($order));
+    }
+
     #[DataProvider('automaticProviders')]
     public function test_supported_automatic_rail_definite_failure_can_select_real_manual_payment(string $provider): void
     {
@@ -478,6 +555,7 @@ class CheckoutManualAlternativeTest extends TelegramBotTestSupport
         $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
         $this->assertSame(PaymentStatus::Pending, $manual->fresh()->status);
         $this->assertSame(PaymentStatus::Pending, $order->fresh()->payment_status);
+        $this->assertFalse(app(AdminOrderOperations::class)->canApprovePendingManualQris($order->fresh()));
         $this->assertSame(5, $product->fresh()->stock);
         $this->assertSame(2, $product->fresh()->reserved_stock);
         $this->assertSame(0, $this->sales($order));
