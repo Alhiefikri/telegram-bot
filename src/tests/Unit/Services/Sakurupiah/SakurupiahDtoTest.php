@@ -172,6 +172,64 @@ class SakurupiahDtoTest extends TestCase
         $this->assertSame(SakurupiahTransactionStatus::Pending, $status->status);
     }
 
+    #[DataProvider('statusRowsWithOptionalAmount')]
+    public function test_status_parses_amount_and_payment_state_independently(
+        array $row,
+        SakurupiahTransactionStatus $expectedStatus,
+        ?int $expectedAmount,
+        ?int $expectedTotal = null,
+    ): void {
+        $status = SakurupiahStatus::fromPayload(['status' => '200', 'data' => [$row]], 'trx-408');
+
+        $this->assertSame($expectedStatus, $status->status);
+        $this->assertSame($expectedAmount, $status->amountValue());
+        $this->assertSame($expectedTotal, $status->totalValue());
+        $this->assertSame('trx-408', $status->transactionId());
+        $this->assertFalse($status->transactionIdReturned);
+    }
+
+    public static function statusRowsWithOptionalAmount(): array
+    {
+        return [
+            'documented paid response' => [['status' => 'berhasil'], SakurupiahTransactionStatus::Successful, null],
+            'paid under payment_status' => [['payment_status' => 'berhasil'], SakurupiahTransactionStatus::Successful, null],
+            'explicit null amount' => [['status' => 'berhasil', 'amount' => null], SakurupiahTransactionStatus::Successful, null],
+            'blank amount' => [['status' => 'berhasil', 'amount' => ''], SakurupiahTransactionStatus::Successful, null],
+            'total is distinct from amount' => [['status' => 'berhasil', 'total' => '12850'], SakurupiahTransactionStatus::Successful, null, 12850],
+            'base amount and total' => [['status' => 'berhasil', 'amount' => '12500', 'total' => 12850], SakurupiahTransactionStatus::Successful, 12500, 12850],
+            'amount as integer' => [['status' => 'berhasil', 'amount' => 12850], SakurupiahTransactionStatus::Successful, 12850],
+            'pending without amount' => [['status' => 'pending'], SakurupiahTransactionStatus::Pending, null],
+            'expired without amount' => [['status' => 'expired'], SakurupiahTransactionStatus::Expired, null],
+        ];
+    }
+
+    #[DataProvider('invalidStatusAmounts')]
+    public function test_paid_status_with_invalid_amount_is_not_treated_as_amountless(mixed $amount): void
+    {
+        $this->expectException(SakurupiahSchemaException::class);
+
+        SakurupiahStatus::fromPayload(['data' => [['status' => 'berhasil', 'amount' => $amount]]], 'trx-408');
+    }
+
+    public static function invalidStatusAmounts(): array
+    {
+        return [
+            'zero' => [0],
+            'negative' => [-12500],
+            'decimal' => ['12500.50'],
+            'formatted currency' => ['Rp 12.500'],
+            'boolean' => [true],
+            'out of range' => [(string) PHP_INT_MAX.'0'],
+        ];
+    }
+
+    public function test_paid_status_without_amount_rejects_an_explicitly_different_transaction_id(): void
+    {
+        $this->expectException(SakurupiahSchemaException::class);
+
+        SakurupiahStatus::fromPayload(['data' => [['status' => 'berhasil', 'trx_id' => 'trx-other']]], 'trx-408');
+    }
+
     public function test_parsers_reject_missing_identity_invalid_status_overflow_and_malformed_date(): void
     {
         $this->expectException(SakurupiahSchemaException::class);

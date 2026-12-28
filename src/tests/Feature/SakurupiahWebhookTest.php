@@ -94,15 +94,7 @@ class SakurupiahWebhookTest extends TestCase
         $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
             $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, channel: 'QRIS'),
         );
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([
-            new SakurupiahHistoryItem(
-                trxId: (string) $payment->provider_reference,
-                merchantRef: (string) $payment->merchant_ref,
-                paymentCode: 'QRIS',
-                amount: $payment->amount,
-                status: SakurupiahTransactionStatus::Successful,
-            ),
-        ]);
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))->assertOk();
@@ -149,13 +141,14 @@ class SakurupiahWebhookTest extends TestCase
         $this->assertSame('QRIS', $payment->fresh()->provider_payment_method);
     }
 
-    public function test_paid_callback_does_not_use_history_amount_from_another_supported_channel(): void
+    public function test_missing_reference_cannot_be_recovered_from_history_for_another_channel(): void
     {
         Queue::fake();
         $payment = $this->payment(['sakurupiah_channel' => 'QRIS', 'provider_payment_method' => 'QRIS']);
+        $body = $this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]);
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')->once()->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, channel: 'QRIS'),
+            new SakurupiahStatus(trxId: $payment->provider_reference, status: SakurupiahTransactionStatus::Successful),
         );
         $provider->shouldReceive('transactionHistory')->once()->andReturn([
             new SakurupiahHistoryItem(
@@ -166,13 +159,14 @@ class SakurupiahWebhookTest extends TestCase
                 status: SakurupiahTransactionStatus::Successful,
             ),
         ]);
+        $payment->update(['provider_reference' => null, 'provider_create_state' => SakurupiahInvoiceLifecycleService::STATE_OUTCOME_UNKNOWN]);
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
-        $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))->assertOk();
+        $this->postCallback($body)->assertOk();
 
         $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
         $this->assertSame(OrderStatus::PendingPayment, $payment->order->fresh()->order_status);
-        $this->assertSame('authoritative_amount_unverified', $payment->fresh()->provider_create_last_error);
+        $this->assertNull($payment->fresh()->provider_reference);
     }
 
     public function test_invalid_signature_json_event_and_status_are_rejected_without_event_or_lifecycle_mutation(): void
@@ -286,32 +280,46 @@ class SakurupiahWebhookTest extends TestCase
         }
     }
 
-    public function test_paid_callback_requires_authoritative_amount_evidence_and_defers_when_status_has_no_amount(): void
+    public function test_qrismu_paid_callback_completes_order_without_amount_or_history(): void
     {
         config()->set('queue.default', 'database');
         Queue::fake();
-        $payment = $this->payment();
-        $provider = Mockery::mock(SakurupiahProviderAdapter::class);
-        $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
-        );
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([]);
-        $this->app->instance(SakurupiahProviderAdapter::class, $provider);
+        $payment = $this->payment([
+            'sakurupiah_channel' => 'QRISMU',
+            'provider_payment_method' => 'QRISMU',
+            'amount' => 12500,
+            'provider_fee' => 350,
+            'provider_total_payment' => 12850,
+        ]);
+        $statusUrl = 'https://sakurupiah.id/api-sanbox/status-transaction.php';
+        Http::preventStrayRequests();
+        Http::fake([
+            $statusUrl => Http::response(['status' => '200', 'data' => [['status' => 'berhasil']]]),
+            'https://sakurupiah.id/api-sanbox/transaction.php' => Http::response('Not Found', 404),
+        ]);
 
         $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
             ->assertOk()
             ->assertExactJson(['success' => true]);
 
         $payment->refresh();
-        $this->assertSame(PaymentStatus::Pending, $payment->status);
+        $this->assertSame(PaymentStatus::Paid, $payment->status);
+        $this->assertSame(12850, (int) $payment->provider_total_payment);
+        $this->assertSame(350, (int) $payment->provider_fee);
         $this->assertSame(
             SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
             $payment->provider_create_state,
         );
-        $this->assertSame(OrderStatus::PendingPayment, $payment->order->fresh()->order_status);
+        $this->assertSame(OrderStatus::Completed, $payment->order->fresh()->order_status);
         $event = PaymentEvent::query()->where('event_type', PaymentEventType::Callback->value)->sole();
-        $this->assertNull($event->processed_at);
-        Queue::assertPushed(VerifySakurupiahWebhookPayment::class, fn (VerifySakurupiahWebhookPayment $job): bool => $job->eventId === $event->id);
+        $this->assertNotNull($event->processed_at);
+        Queue::assertNotPushed(VerifySakurupiahWebhookPayment::class);
+        Queue::assertPushed(SendTelegramReceipt::class, 1);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->url() === $statusUrl
+            && $request->method() === 'POST'
+            && $request['method'] === 'status'
+            && $request['trx_id'] === $payment->provider_reference);
     }
 
     public function test_customer_check_without_callback_verifies_payment_and_enqueues_credentials_immediately(): void
@@ -349,7 +357,7 @@ class SakurupiahWebhookTest extends TestCase
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')->twice()->andReturn(
             $this->providerStatus($payment, SakurupiahTransactionStatus::Pending),
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, amount: $payment->amount),
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
         );
         $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
@@ -517,15 +525,7 @@ class SakurupiahWebhookTest extends TestCase
         $provider->shouldReceive('transactionStatus')->once()->andReturn(
             $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
         );
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([
-            new SakurupiahHistoryItem(
-                trxId: (string) $payment->provider_reference,
-                merchantRef: (string) $payment->merchant_ref,
-                paymentCode: SakurupiahCreateInvoice::METHOD_QRISC,
-                amount: (int) $payment->provider_total_payment,
-                status: SakurupiahTransactionStatus::Successful,
-            ),
-        ]);
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
@@ -573,43 +573,6 @@ class SakurupiahWebhookTest extends TestCase
         $this->assertNotNull(PaymentEvent::query()->where('event_type', PaymentEventType::Callback->value)->sole()->processed_at);
     }
 
-    public function test_paid_callback_accepts_a_matching_history_amount_when_status_omits_amount(): void
-    {
-        Queue::fake();
-        $payment = $this->payment();
-        $provider = Mockery::mock(SakurupiahProviderAdapter::class);
-        $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
-        );
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([
-            new SakurupiahHistoryItem(
-                trxId: (string) $payment->provider_reference,
-                merchantRef: (string) $payment->merchant_ref,
-                paymentCode: SakurupiahCreateInvoice::METHOD_QRISC,
-                amount: $payment->amount,
-                status: SakurupiahTransactionStatus::Successful,
-                sanitizedPayload: [
-                    'data' => [[
-                        'trx_id' => $payment->provider_reference,
-                        'merchant_ref' => $payment->merchant_ref,
-                        'payment_kode' => SakurupiahCreateInvoice::METHOD_QRISC,
-                        'amount' => (string) $payment->amount,
-                        'status' => 'berhasil',
-                    ]],
-                ],
-            ),
-        ]);
-        $this->app->instance(SakurupiahProviderAdapter::class, $provider);
-
-        $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
-            ->assertOk()
-            ->assertExactJson(['success' => true]);
-
-        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
-        $this->assertSame(OrderStatus::Completed, $payment->order->fresh()->order_status);
-        $this->assertNotNull(PaymentEvent::query()->where('event_type', PaymentEventType::Callback->value)->sole()->processed_at);
-    }
-
     public function test_paid_callback_accepts_the_recorded_final_total_when_the_buyer_bears_the_fee(): void
     {
         Queue::fake();
@@ -621,28 +584,9 @@ class SakurupiahWebhookTest extends TestCase
         $payment = $this->payment();
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, (int) $payment->provider_total_payment),
         );
-        // Live provider behaviour for `merchant_fee = 2`: the history row
-        // reports the final total the customer paid, not the base amount.
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([
-            new SakurupiahHistoryItem(
-                trxId: (string) $payment->provider_reference,
-                merchantRef: (string) $payment->merchant_ref,
-                paymentCode: SakurupiahCreateInvoice::METHOD_QRISC,
-                amount: (int) $payment->provider_total_payment,
-                status: SakurupiahTransactionStatus::Successful,
-                sanitizedPayload: [
-                    'data' => [[
-                        'trx_id' => $payment->provider_reference,
-                        'merchant_ref' => $payment->merchant_ref,
-                        'payment_kode' => SakurupiahCreateInvoice::METHOD_QRISC,
-                        'amount' => (string) $payment->provider_total_payment,
-                        'status' => 'berhasil',
-                    ]],
-                ],
-            ),
-        ]);
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
@@ -656,32 +600,15 @@ class SakurupiahWebhookTest extends TestCase
         $this->assertSame(1, InventoryMovement::query()->where('type', InventoryMovementType::Sale)->count());
     }
 
-    public function test_paid_callback_rejects_a_history_amount_the_payment_does_not_own(): void
+    public function test_paid_callback_rejects_a_status_amount_the_payment_does_not_own(): void
     {
         Queue::fake();
         $payment = $this->payment();
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, (int) $payment->provider_total_payment + 1),
         );
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([
-            new SakurupiahHistoryItem(
-                trxId: (string) $payment->provider_reference,
-                merchantRef: (string) $payment->merchant_ref,
-                paymentCode: SakurupiahCreateInvoice::METHOD_QRISC,
-                amount: (int) $payment->provider_total_payment + 1,
-                status: SakurupiahTransactionStatus::Successful,
-                sanitizedPayload: [
-                    'data' => [[
-                        'trx_id' => $payment->provider_reference,
-                        'merchant_ref' => $payment->merchant_ref,
-                        'payment_kode' => SakurupiahCreateInvoice::METHOD_QRISC,
-                        'amount' => (string) ((int) $payment->provider_total_payment + 1),
-                        'status' => 'berhasil',
-                    ]],
-                ],
-            ),
-        ]);
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
@@ -729,7 +656,7 @@ class SakurupiahWebhookTest extends TestCase
         Queue::assertNotPushed(VerifySakurupiahWebhookPayment::class);
     }
 
-    public function test_paid_callback_duplicate_materializes_each_fulfillment_effect_once(): void
+    public function test_duplicate_paid_callback_without_amount_materializes_each_fulfillment_effect_once(): void
     {
         Queue::fake();
         Http::fake([
@@ -754,7 +681,7 @@ class SakurupiahWebhookTest extends TestCase
         $orderItem = $payment->order->orderItems()->sole();
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')->once()->with($payment->provider_reference)->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, amount: $payment->amount),
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
         );
         $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
@@ -821,10 +748,11 @@ class SakurupiahWebhookTest extends TestCase
         Queue::fake();
         Log::spy();
         $payment = $this->payment();
+        $body = $this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]);
+        $status = new SakurupiahStatus(trxId: $payment->provider_reference, status: SakurupiahTransactionStatus::Successful);
+        $payment->update(['provider_reference' => null, 'provider_create_state' => SakurupiahInvoiceLifecycleService::STATE_OUTCOME_UNKNOWN]);
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
-        $provider->shouldReceive('transactionStatus')->once()->andReturn(
-            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
-        );
+        $provider->shouldReceive('transactionStatus')->once()->andReturn($status);
         $provider->shouldReceive('transactionHistory')->once()->andThrow(
             new SakurupiahHttpException(
                 operation: 'transactionHistory',
@@ -834,7 +762,7 @@ class SakurupiahWebhookTest extends TestCase
         );
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
-        $this->postCallback($this->callbackBody($payment, ['status' => 'berhasil', 'status_kode' => 1]))
+        $this->postCallback($body)
             ->assertOk()->assertExactJson(['success' => true]);
 
         $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);

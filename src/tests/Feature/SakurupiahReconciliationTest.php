@@ -173,36 +173,41 @@ class SakurupiahReconciliationTest extends TestCase
         $this->assertNull($fresh->provider_reference);
     }
 
-    public function test_command_keeps_paid_verification_pending_when_status_has_no_amount_evidence(): void
+    public function test_command_marks_linked_payment_paid_without_amount_after_previous_history_outage(): void
     {
-        $payment = $this->sakurupiahPayment(['merchant_ref' => 'SAKU-NO-AMOUNT']);
+        $payment = $this->sakurupiahPayment([
+            'merchant_ref' => 'SAKU-NO-AMOUNT',
+            'provider_create_state' => SakurupiahInvoiceLifecycleService::STATE_RECOVERY_UNCONFIRMED,
+            'provider_create_last_error' => 'history_unavailable',
+        ]);
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')
             ->once()
             ->with((string) $payment->provider_reference)
             ->andReturn($this->providerStatus($payment, SakurupiahTransactionStatus::Successful));
-        $provider->shouldReceive('transactionHistory')->once()->andReturn([]);
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->artisan('sakurupiah:reconcile --chunk=10')
-            ->expectsOutputToContain('paid=0 expired=0 pending=0 verification_pending=1 invalid=0 busy=0 failed=0')
+            ->expectsOutputToContain('paid=1 expired=0 pending=0 verification_pending=0 invalid=0 busy=0 failed=0')
             ->assertExitCode(0);
 
-        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
-        $this->assertSame(PaymentStatus::Pending, $payment->order->fresh()->payment_status);
+        $this->assertSame(PaymentStatus::Paid, $payment->fresh()->status);
+        $this->assertSame(PaymentStatus::Paid, $payment->order->fresh()->payment_status);
     }
 
-    public function test_command_treats_amount_history_outage_as_verification_pending(): void
+    public function test_command_does_not_treat_missing_amount_as_repair_of_an_invalid_invoice(): void
     {
-        $payment = $this->sakurupiahPayment(['merchant_ref' => 'SAKU-HISTORY-OUTAGE']);
+        $payment = $this->sakurupiahPayment([
+            'provider_create_state' => SakurupiahInvoiceLifecycleService::STATE_PROVIDER_TOTAL_INVALID,
+            'provider_create_last_error' => 'provider_amount_invalid',
+        ]);
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
         $provider->shouldReceive('transactionStatus')
             ->once()
             ->with((string) $payment->provider_reference)
             ->andReturn($this->providerStatus($payment, SakurupiahTransactionStatus::Successful));
-        $provider->shouldReceive('transactionHistory')
-            ->once()
-            ->andThrow(new \RuntimeException('provider history outage'));
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
 
         $this->artisan('sakurupiah:reconcile --chunk=10')
@@ -210,21 +215,28 @@ class SakurupiahReconciliationTest extends TestCase
             ->assertExitCode(0);
 
         $this->assertSame(
-            SakurupiahInvoiceLifecycleService::STATE_RECOVERY_UNCONFIRMED,
+            SakurupiahInvoiceLifecycleService::STATE_PROVIDER_TOTAL_INVALID,
             $payment->fresh()->provider_create_state,
         );
+        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
     }
 
-    public function test_success_observed_before_history_outage_is_recovered_after_local_expiry(): void
+    public function test_success_with_amount_mismatch_can_be_verified_after_local_expiry(): void
     {
         $payment = $this->sakurupiahPayment();
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);
-        $provider->shouldReceive('transactionStatus')->once()->andReturn($this->providerStatus($payment, SakurupiahTransactionStatus::Successful));
-        $provider->shouldReceive('transactionHistory')->once()->andThrow(new \RuntimeException('outage'));
+        $provider->shouldReceive('transactionStatus')->andReturn(
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful, (int) $payment->provider_total_payment + 1),
+            $this->providerStatus($payment, SakurupiahTransactionStatus::Successful),
+        )->twice();
+        $provider->shouldReceive('transactionHistory')->never();
         $this->app->instance(SakurupiahProviderAdapter::class, $provider);
         $this->artisan('sakurupiah:reconcile')->assertExitCode(0);
-        $this->assertSame(SakurupiahInvoiceLifecycleService::STATE_RECOVERY_UNCONFIRMED, $payment->fresh()->provider_create_state);
+        $this->assertSame('authoritative_amount_mismatch', $payment->fresh()->provider_create_last_error);
         $this->assertTrue($payment->paymentEvents()->where('provider_status', 'berhasil')->exists());
+        $this->travel(1)->minutes();
+        $this->artisan('sakurupiah:reconcile')->expectsOutputToContain('verification_pending=1')->assertExitCode(0);
+        $this->assertSame(PaymentStatus::Pending, $payment->fresh()->status);
         app(OrderLifecycle::class)->applyPaymentExpired($payment);
 
         $provider = Mockery::mock(SakurupiahProviderAdapter::class);

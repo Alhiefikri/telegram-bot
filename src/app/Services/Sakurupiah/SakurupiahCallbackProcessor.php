@@ -179,37 +179,10 @@ final class SakurupiahCallbackProcessor
         }
 
         if ($status->isSuccessful()) {
-            // Keep the authoritative success indication durable even if the
-            // subsequent amount/history lookup fails or the order expires.
-            $this->lifecycle->persistAuthoritativeStatusObservation(
-                $payment,
-                $status,
-                SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-                'authoritative_amount_unverified',
-            );
-            try {
-                $evidenceStatus = $this->statusWithAmountEvidence($payment, $status);
-            } catch (SakurupiahStatusUnavailableException) {
-                $this->lifecycle->persistRecoveryUnconfirmed($payment, 'history_unavailable');
-
-                return SakurupiahReconciliationOutcome::VerificationPending;
-            }
-            if ($evidenceStatus === null) {
-                $this->lifecycle->persistAuthoritativeStatusObservation(
-                    $payment,
-                    $status,
-                    SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-                    'authoritative_amount_unverified',
-                );
-
+            if (! $this->recordSuccessForLinkedInvoice($payment, $status)) {
                 return SakurupiahReconciliationOutcome::VerificationPending;
             }
 
-            $this->lifecycle->persistAuthoritativeStatusObservation(
-                $payment,
-                $evidenceStatus,
-                SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-            );
             $this->expireOverduePendingPayment($payment);
 
             // The global receipt registry owns the physical money identity: an
@@ -362,7 +335,7 @@ final class SakurupiahCallbackProcessor
             } elseif ($status->merchantRef !== (string) $payment->merchant_ref) {
                 return ['processed' => false, 'defer' => true];
             }
-            $evidenceStatus = $this->statusWithAmountEvidence($payment, $status, $history);
+            $evidenceStatus = $this->statusWithRecoveryAmountEvidence($payment, $status, $history);
             if ($evidenceStatus === null) {
                 return ['processed' => false, 'defer' => true];
             }
@@ -400,29 +373,10 @@ final class SakurupiahCallbackProcessor
                 return ['processed' => false, 'defer' => true];
             }
 
-            $this->lifecycle->persistAuthoritativeStatusObservation(
-                $payment,
-                $status,
-                SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-                'authoritative_amount_unverified',
-            );
-            $evidenceStatus = $this->statusWithAmountEvidence($payment, $status);
-            if ($evidenceStatus === null) {
-                $this->lifecycle->persistAuthoritativeStatusObservation(
-                    $payment,
-                    $status,
-                    SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-                    'authoritative_amount_unverified',
-                );
-
+            if (! $this->recordSuccessForLinkedInvoice($payment, $status)) {
                 return ['processed' => false, 'defer' => true];
             }
 
-            $this->lifecycle->persistAuthoritativeStatusObservation(
-                $payment,
-                $evidenceStatus,
-                SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
-            );
             $this->expireOverduePendingPayment($payment);
 
             if ($this->receipts->claimProviderPayment($payment)->isHeld()) {
@@ -501,7 +455,34 @@ final class SakurupiahCallbackProcessor
         }
     }
 
-    private function statusWithAmountEvidence(Payment $payment, SakurupiahStatus $status, ?SakurupiahHistoryItem $history = null): ?SakurupiahStatus
+    private function recordSuccessForLinkedInvoice(Payment $payment, SakurupiahStatus $status): bool
+    {
+        $amount = $status->amountValue();
+        // An existing reference can also come from an invoice whose amount or
+        // other details failed validation. A bare success cannot clear that fault.
+        if ($amount === null
+            && (in_array($payment->provider_create_state, [
+                SakurupiahInvoiceLifecycleService::STATE_PROVIDER_TOTAL_INVALID,
+                SakurupiahInvoiceLifecycleService::STATE_INVALID_PROVIDER_RESULT,
+            ], true) || $payment->provider_create_last_error === 'authoritative_amount_mismatch')) {
+            $this->events->logReconciliation($payment, $status);
+
+            return false;
+        }
+
+        $amountMismatch = $amount !== null
+            && ! in_array($amount, SakurupiahInvoiceLifecycleService::expectedProviderAmounts($payment), true);
+        $this->lifecycle->persistAuthoritativeStatusObservation(
+            $payment,
+            $status,
+            SakurupiahInvoiceLifecycleService::STATE_PROVIDER_BERHASIL,
+            $amountMismatch ? 'authoritative_amount_mismatch' : null,
+        );
+
+        return ! $amountMismatch;
+    }
+
+    private function statusWithRecoveryAmountEvidence(Payment $payment, SakurupiahStatus $status, ?SakurupiahHistoryItem $history): ?SakurupiahStatus
     {
         $expectedAmounts = SakurupiahInvoiceLifecycleService::expectedProviderAmounts($payment);
 

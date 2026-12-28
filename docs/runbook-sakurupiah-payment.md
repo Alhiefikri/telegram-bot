@@ -26,13 +26,17 @@ boundary. The lease expiry also allows the minute sweep to recover a lost job.
 Queue delay, provider response time, outages, backpressure and the existing
 merchant cooldown can make actual detection exceed 20–30 seconds. A successful
 callback or successful provider observation remains eligible after expiry,
-even if a later amount/history lookup failed. A conflicting provider-expired
+even if verification could not finish. A conflicting provider-expired
 observation does not resolve or erase an earlier success indication.
 Authenticated callbacks are still
-verified against the provider and receipt ownership. If the create response was
-lost and a successful callback identifies a transaction, recovery requires an
-independent matching merchant, transaction, channel and amount before binding
-the reference. Unknown or mismatched results remain unverified. A verified late
+verified against the provider and receipt ownership. For an already linked
+invoice, an authoritative `berhasil` can settle the Payment without `amount`
+or a history request. When the status does include `amount`, it must match
+the order amount or the recorded payable total. A missing amount does not clear
+an existing amount mismatch or known invalid provider result. If the create
+response was lost and a successful callback identifies a transaction, recovery
+requires an independent matching merchant, transaction, channel and amount
+before binding the reference. Unknown or mismatched results remain unverified. A verified late
 payment goes to Late Payment review, without stock sale or automatic fulfillment.
 Provider callbacks and checkout use the existing foreground coordination;
 background work yields to foreground intent, but cannot preempt an in-flight call.
@@ -58,9 +62,9 @@ retries, backlogs and provider errors:
 | Storefront automatic polls | Up to 9 provider checks in the default three-minute window per open page | 0 provider checks; browser-to-store requests remain |
 
 Remaining provider traffic includes checkout `list-payment.php` on readiness
-cache misses (60-second default), `create.php` for a new invoice, status and
-possibly history for callback/manual/success verification, active fallback and
-same-reference recovery. Top-up, admin and health/readiness traffic are separate.
+cache misses (60-second default), `create.php` for a new invoice, status for
+callback/manual verification and active fallback, and history when recovering
+a missing reference. Top-up, admin and health/readiness traffic are separate.
 Retries can add HTTP attempts; foreground requests can still encounter a throttle.
 These are local policy and fixture counts, not a provider quota or a production
 traffic measurement. Local tests include a simulated shared quota and do not prove
@@ -979,12 +983,13 @@ re-observed.
 
 Expected summary counters:
 
-- `paid` — authoritative `berhasil` with amount evidence applied through
+- `paid` — authoritative `berhasil` for the linked invoice, applied through
   `OrderLifecycle`.
 - `expired` — authoritative `expired` applied through `OrderLifecycle`.
 - `pending` — provider still reports pending; no lifecycle change.
-- `verification_pending` — no amount-bearing evidence yet (or provider outage);
-  the Order stays unchanged and the next sweep retries.
+- `verification_pending` — verification could not finish, for example because
+  a reported amount did not match, recovery evidence is incomplete, or a
+  provider lookup failed. The Order stays unchanged and the next sweep retries.
 - `invalid` — identity/amount mismatch recorded; no lifecycle change.
 - `busy` — the Payment lock was held by create/callback/refresh work.
 - `recovered` — this sweep turned an unpresentable Payment payable and queued its
@@ -1050,7 +1055,8 @@ Capture only redacted evidence. Key steps:
    safe instruction is shown to the buyer.
 3. Observe pending/paid/expired callbacks; repeat the same callback and confirm
    dedupe (received_count increments once, one lifecycle transition).
-4. Confirm status/history responses carry amount-bearing evidence for paid.
+4. Confirm a linked invoice settles on `berhasil` even if the response omits
+   `amount`, and that conflicting amounts still block settlement.
 5. Confirm the bounded `sakurupiah:reconcile` behaves correctly on the same
    Payment (paid/expired/pending), including after a restart.
 
@@ -1253,11 +1259,12 @@ evidence; leave the lifecycle to authoritative observation.
 
 Callbacks are untrusted signals. Duplicate deliveries are coalesced through a
 deterministic `PaymentEvent` idempotency key and received-count increments.
-Only an authoritative status/history observation with matching reference and
-amount evidence may transition a Payment to paid; expired requires the
-confirmed status/code pair. If the same callback arrives out of order or after
-a terminal transition, the processor acknowledges it without a second
-lifecycle mutation.
+The callback triggers an independent status check. An authoritative `berhasil`
+for a linked invoice can settle it without `amount`. Recovering a missing
+reference still requires independent identity and amount evidence. Expired
+requires the confirmed status/code pair. If the same callback arrives out of
+order or after a terminal transition, the processor acknowledges it without a
+second lifecycle mutation.
 
 ## Late payment
 
