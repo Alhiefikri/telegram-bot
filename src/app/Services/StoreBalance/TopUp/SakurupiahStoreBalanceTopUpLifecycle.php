@@ -207,7 +207,9 @@ final class SakurupiahStoreBalanceTopUpLifecycle implements StoreBalanceTopUpLif
             return StoreBalanceTopUpReconciliation::state(StoreBalanceTopUpOutcome::InvalidProviderResult);
         }
 
-        if ($status->isSuccessful() && $diagnostics['missing_fields'] !== []) {
+        if ($status->isSuccessful()
+            && $diagnostics['missing_fields'] !== []
+            && ! $this->hasValidatedInvoice($topUp)) {
             try {
                 $history = $this->provider->transactionHistory(new SakurupiahHistoryFilter(
                     mechant: 1,
@@ -653,6 +655,17 @@ final class SakurupiahStoreBalanceTopUpLifecycle implements StoreBalanceTopUpLif
             ['source' => $source, ...$diagnostics],
             (string) $topUp->provider_reference,
         );
+    }
+
+    private function hasValidatedInvoice(StoreBalanceTopUp $topUp): bool
+    {
+        // Only a successfully validated create/recovery may fill in fields
+        // omitted by the status API. The lookup uses its persisted reference.
+        return $topUp->provider_create_state === self::STATE_CREATED
+            && $topUp->provider_total_payment !== null
+            && $topUp->provider_fee !== null
+            && (int) $topUp->provider_fee >= 0
+            && (int) $topUp->provider_total_payment - (int) $topUp->amount === (int) $topUp->provider_fee;
     }
 
     private function evidence(

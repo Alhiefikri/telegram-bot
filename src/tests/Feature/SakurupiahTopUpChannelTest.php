@@ -271,15 +271,17 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $this->assertSame('QRIS', $topUp->fresh()->sakurupiah_channel);
     }
 
-    public function test_partial_success_without_history_is_missing_evidence_not_identity_mismatch(): void
+    #[DataProvider('unvalidatedInvoiceSnapshots')]
+    public function test_partial_success_without_history_is_missing_evidence_not_identity_mismatch(array $overrides): void
     {
         $topUp = $this->topUp();
-        $topUp->update([
+        $topUp->update(array_replace([
             'provider_reference' => 'trx-'.$topUp->id,
+            'provider_create_state' => 'created',
             'provider_total_payment' => 5000,
             'provider_fee' => 0,
             'provider_expires_at' => now()->addHour(),
-        ]);
+        ], $overrides));
         Http::fake([
             '*/status-transaction.php' => Http::response(['status' => '200', 'data' => [['status' => 'berhasil']]]),
             '*/transaction.php' => Http::response(['status' => '200', 'data' => []]),
@@ -290,6 +292,18 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $this->assertSame('provider_evidence_missing', $topUp->fresh()->provider_create_last_error);
         $this->assertSame(StoreBalanceTopUpStatus::InvalidProviderResult, $topUp->fresh()->status);
         $this->assertDatabaseCount('store_balance_entries', 0);
+        Http::assertSentCount(2);
+    }
+
+    public static function unvalidatedInvoiceSnapshots(): array
+    {
+        return [
+            'creation outcome unknown' => [['provider_create_state' => 'outcome_unknown']],
+            'QR never validated' => [['provider_create_state' => 'provider_qris_unusable']],
+            'missing recorded total' => [['provider_total_payment' => null]],
+            'missing recorded fee' => [['provider_fee' => null]],
+            'fee and total do not add up' => [['provider_total_payment' => 5290, 'provider_fee' => 100]],
+        ];
     }
 
     public function test_qrismu_paid_webhook_verifies_provider_and_credits_only_the_original_amount_once(): void
@@ -299,19 +313,14 @@ final class SakurupiahTopUpChannelTest extends TestCase
             'status' => StoreBalanceTopUpStatus::Payable,
             'sakurupiah_channel' => 'QRISMU',
             'provider_reference' => 'trx-'.$topUp->id,
+            'provider_create_state' => 'created',
             'provider_total_payment' => 5290,
             'provider_fee' => 290,
             'provider_expires_at' => now()->addHours(12),
         ]);
         Http::fake([
             '*/status-transaction.php' => Http::response(['status' => '200', 'data' => [['status' => 'berhasil']]]),
-            '*/transaction.php' => Http::response(['status' => '200', 'data' => [[
-                'trx_id' => $topUp->provider_reference,
-                'merchant_ref' => $topUp->merchant_ref,
-                'payment_kode' => 'QRISMU',
-                'amount' => '5290',
-                'status' => 'berhasil',
-            ]]]),
+            '*/transaction.php' => Http::response('Not Found', 404),
         ]);
 
         $this->postPaidCallback($topUp, 'invalid-signature')->assertUnauthorized();
@@ -325,7 +334,61 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
         $this->assertSame(5000, StoreBalanceEntry::query()->sole()->amount);
         $this->assertSame(5000, StoreBalanceEntry::query()->sole()->balance_after);
-        Http::assertSentCount(2);
+        Http::assertSentCount(1);
+    }
+
+    public function test_validated_top_up_invoice_reconciles_success_without_amount_or_history(): void
+    {
+        $topUp = $this->topUp();
+        $adapter = Mockery::mock(SakurupiahProviderAdapter::class);
+        $adapter->shouldReceive('createInvoice')->once()->andReturn($this->invoice($topUp, 'QRIS'));
+        $adapter->shouldReceive('transactionStatus')->once()->with('trx-'.$topUp->id)->andReturn(
+            SakurupiahStatus::fromPayload(['data' => [['status' => 'berhasil']]], 'trx-'.$topUp->id),
+        );
+        $adapter->shouldNotReceive('transactionHistory');
+        $this->app->instance(SakurupiahProviderAdapter::class, $adapter);
+        $this->app->forgetInstance(StoreBalanceTopUpLifecycleResolver::class);
+        $service = app(StoreBalanceTopUpService::class);
+
+        $this->assertTrue($service->lifecycle($topUp)->isPayable());
+        $service->reconcile($topUp);
+        $service->reconcile($topUp);
+
+        $this->assertSame(StoreBalanceTopUpStatus::Paid, $topUp->fresh()->status);
+        $this->assertSame(5000, StoreBalanceEntry::query()->sole()->amount);
+    }
+
+    #[DataProvider('unpaidStatuses')]
+    public function test_validated_invoice_does_not_credit_amountless_unpaid_status(
+        string $status,
+        StoreBalanceTopUpStatus $expectedStatus,
+    ): void {
+        $topUp = $this->topUp();
+        $topUp->update([
+            'status' => StoreBalanceTopUpStatus::Payable,
+            'provider_create_state' => 'created',
+            'provider_reference' => 'trx-'.$topUp->id,
+            'provider_total_payment' => 5290,
+            'provider_fee' => 290,
+            'provider_expires_at' => now()->addHour(),
+        ]);
+        Http::fake([
+            '*/status-transaction.php' => Http::response(['status' => '200', 'data' => [['status' => $status]]]),
+        ]);
+
+        app(StoreBalanceTopUpService::class)->reconcile($topUp);
+
+        $this->assertSame($expectedStatus, $topUp->fresh()->status);
+        $this->assertDatabaseCount('store_balance_entries', 0);
+        Http::assertSentCount(1);
+    }
+
+    public static function unpaidStatuses(): array
+    {
+        return [
+            'pending' => ['pending', StoreBalanceTopUpStatus::Payable],
+            'expired' => ['expired', StoreBalanceTopUpStatus::Expired],
+        ];
     }
 
     public function test_partial_success_with_bound_history_credits_original_amount_not_fee_once(): void
@@ -375,6 +438,7 @@ final class SakurupiahTopUpChannelTest extends TestCase
         $topUp = $this->topUp();
         $topUp->update([
             'provider_reference' => 'trx-'.$topUp->id,
+            'provider_create_state' => 'created',
             'provider_total_payment' => 5000,
             'provider_fee' => 0,
             'provider_expires_at' => now()->addHour(),
