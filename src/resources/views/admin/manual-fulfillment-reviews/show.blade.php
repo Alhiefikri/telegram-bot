@@ -166,16 +166,35 @@
                 && $review->acceptsLocalCredentials()
                 && $review->order->order_status === \App\Enums\OrderStatus::Processing
                 && $review->order->payment_status === \App\Enums\PaymentStatus::Paid
+                && (! $hasLinkPackages || $activePaid)
                 && $localCredentialItems->contains(fn ($row) => $row['missing'] > 0))
                 <x-admin-dashboard.card as="section" id="local-credentials" padding="compact" shadow="sm" class="mt-4">
-                    <h2 class="text-lg font-semibold text-admin-ink">Lengkapi akun lokal</h2>
-                    <p class="mt-1 text-sm leading-6 text-admin-muted">Kirim seluruh unit lokal yang kurang dalam satu pengajuan. Akun ini langsung menjadi milik pesanan, tanpa menambah stok tersedia atau membuat pembelian supplier. Input akun tidak disimpan di formulir setelah gagal.</p>
-                    <form method="POST" action="{{ route('admin.manual-fulfillment-reviews.credentials', $review) }}" class="mt-4 grid gap-4" autocomplete="off">
+                    <h2 class="text-lg font-semibold text-admin-ink">{{ $hasLinkPackages ? 'Lengkapi Paket Link dan unit lokal' : 'Lengkapi akun lokal' }}</h2>
+                    <p class="mt-1 text-sm leading-6 text-admin-muted">{{ $hasLinkPackages
+                        ? 'Tempel satu blok per unit (baris baru tetap dalam unit yang sama). Pratinjau hanya menampilkan perangkat. Konfirmasi setelah semua unit lengkap.'
+                        : 'Kirim seluruh unit lokal yang kurang dalam satu pengajuan. Akun ini langsung menjadi milik pesanan, tanpa menambah stok tersedia atau membuat pembelian supplier. Input akun tidak disimpan di formulir setelah gagal.' }}</p>
+                    <form method="POST" action="{{ route($hasLinkPackages ? 'admin.manual-fulfillment-reviews.link-packages' : 'admin.manual-fulfillment-reviews.credentials', $review) }}" class="mt-4 grid gap-4" autocomplete="off" @if ($hasLinkPackages) x-data="linkPackageReview" x-on:submit.prevent="submit($event)" x-on:input="invalidate()" @endif>
                         @csrf
                         @foreach ($localCredentialItems as $row)
                             @if ($row['missing'] > 0)
                                 <fieldset class="min-w-0 rounded-lg border border-admin-line p-3">
                                     <legend class="px-1 font-semibold text-admin-ink">{{ $row['item']->product_name }} · kurang {{ $row['missing'] }} unit</legend>
+                                    @if ($row['item']->isLinkPackage())
+                                        <p class="text-sm text-admin-muted">Satu URL HTTPS per baris: Mobile / HP / Tablet, Desktop / PC / Laptop, atau Smart TV / TV, diikuti titik dua. Minimal satu perangkat per unit.</p>
+                                        @for ($unit = $row['item']->localQuantity() - $row['missing'] + 1; $unit <= $row['item']->localQuantity(); $unit++)
+                                            <section class="mt-3 rounded border border-admin-line p-3">
+                                                <x-admin-dashboard.field-label>
+                                                    Blok Paket Link · unit {{ $unit }}
+                                                    <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][units][{{ $unit }}][paste]" rows="5" maxlength="16384" class="mt-1" spellcheck="false" />
+                                                </x-admin-dashboard.field-label>
+                                                <x-admin-dashboard.field-label class="mt-2">
+                                                    Catatan pemakaian · unit {{ $unit }} (opsional)
+                                                    <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][units][{{ $unit }}][note]" rows="2" maxlength="500" class="mt-1" spellcheck="false" />
+                                                </x-admin-dashboard.field-label>
+                                                <p role="status" class="mt-2 text-sm" data-location="items.{{ $row['item']->id }}.units.{{ $unit }}" x-text="feedback[$el.dataset.location]"></p>
+                                            </section>
+                                        @endfor
+                                    @else
                                     <x-admin-dashboard.field-label>
                                         Format akun
                                         <x-admin-dashboard.select name="items[{{ $row['item']->id }}][format]" class="mt-1">
@@ -185,13 +204,25 @@
                                     </x-admin-dashboard.field-label>
                                     <x-admin-dashboard.field-label class="mt-3">
                                         Data {{ $row['missing'] }} akun
-                                        <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][credentials]" required rows="6" class="mt-1" spellcheck="false" />
+                                        <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][credentials]" :required="! $hasLinkPackages" rows="6" class="mt-1" spellcheck="false" />
                                         <small class="mt-1 block text-xs leading-5 text-admin-muted">Legacy mengikuti format email | password atau email----password----MFA. Input Akun memakai daftar JSON berisi email, password, access_method (none, otp_mail_link, auth_token), dan access_value bila diperlukan. Panduan mengikuti Product.</small>
                                     </x-admin-dashboard.field-label>
+                                    @endif
+                                    @if ($hasLinkPackages)
+                                        <p role="status" class="mt-2 text-sm" data-location="items.{{ $row['item']->id }}" x-text="feedback[$el.dataset.location]"></p>
+                                    @endif
                                 </fieldset>
                             @endif
                         @endforeach
-                        <x-admin-dashboard.button type="submit" variant="primary">Simpan akun dan lanjutkan pengiriman</x-admin-dashboard.button>
+                        @if ($hasLinkPackages)
+                            <p role="status" class="text-sm" x-text="message"></p>
+                            <div class="flex flex-wrap gap-3">
+                                <x-admin-dashboard.button type="submit" name="operation" value="preview" variant="primary" x-bind:disabled="busy">Pratinjau Paket Link</x-admin-dashboard.button>
+                                <x-admin-dashboard.button type="submit" name="operation" value="confirm" variant="primary" x-bind:disabled="busy || !confirmation" disabled>Konfirmasi dan simpan seluruh unit</x-admin-dashboard.button>
+                            </div>
+                        @else
+                            <x-admin-dashboard.button type="submit" variant="primary">Simpan akun dan lanjutkan pengiriman</x-admin-dashboard.button>
+                        @endif
                     </form>
                 </x-admin-dashboard.card>
             @endif

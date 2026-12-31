@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\CredentialFormat;
+use App\Services\Credentials\LinkPackagePayload;
 use App\Services\Credentials\StructuredCredentialPayload;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
@@ -65,9 +66,15 @@ class ProductStockItem extends Model
                 throw new InvalidArgumentException('Structured Product Stock Item requires a valid payload.');
             }
 
+            if ($format === CredentialFormat::LinkPackage
+                && (! $stockItem->is_order_only || $stockItem->order_item_id === null || $stockItem->supplier_purchase_id !== null)) {
+                throw new InvalidArgumentException('Paket Link requires an order-only allocation.');
+            }
             $stockItem->setAttribute(
                 'credential_payload',
-                StructuredCredentialPayload::fromArray($payload)->toArray(),
+                $format === CredentialFormat::LinkPackage
+                    ? LinkPackagePayload::fromArray($payload)->toArray()
+                    : StructuredCredentialPayload::fromArray($payload)->toArray(),
             );
         });
     }

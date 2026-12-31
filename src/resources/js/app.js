@@ -9,6 +9,7 @@ import modalFocus from "./admin-dashboard/modal-focus";
 import productWorkspace, { workspaceStock } from "./product-workspace.js";
 import productCatalog from "./admin-dashboard/product-catalog.js";
 import "./owner-passkeys.js";
+import linkPackageReview from "./link-package-review";
 import "../css/product-workspace.css";
 
 window.Alpine = Alpine;
@@ -17,6 +18,7 @@ Alpine.data("adminDashboard", adminDashboard);
 Alpine.data("productWorkspace", productWorkspace);
 Alpine.data("workspaceStock", workspaceStock);
 Alpine.data("productCatalog", productCatalog);
+Alpine.data("linkPackageReview", linkPackageReview);
 Alpine.data("dashboardNavigation", () => ({
   ...modalFocus,
   ...dashboardNavigation(),

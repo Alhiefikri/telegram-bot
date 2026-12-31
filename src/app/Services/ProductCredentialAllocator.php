@@ -39,7 +39,7 @@ class ProductCredentialAllocator
     /** The order's original local allocations were released on expiry/cancellation. */
     public function reallocateLateUnlimitedStock(OrderItem $item, Product $product): void
     {
-        if ($product->isPublicVisible()) {
+        if ($product->hasActiveCatalogListing()) {
             $this->reserveUnlimitedStock($item, $product);
         } else {
             $item->update(['deferred_local_quantity' => $item->localQuantity()]);

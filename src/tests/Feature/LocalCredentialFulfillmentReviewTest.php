@@ -2,12 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Enums\CredentialFormat;
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\TelegramOutboundEffectState;
 use App\Enums\TelegramOutboundEffectType;
 use App\Enums\UserRole;
 use App\Exceptions\InsufficientStock;
+use App\Exceptions\InvalidCheckout;
+use App\Models\AuditLog;
 use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
@@ -17,10 +21,13 @@ use App\Models\ProductStockItem;
 use App\Models\SupplierFulfillment;
 use App\Models\TelegramOutboundEffect;
 use App\Models\User;
+use App\Services\Admin\AdminProductWorkspaceData;
 use App\Services\Admin\ManualFulfillmentResolutionService;
 use App\Services\CartService;
+use App\Services\Catalog\CatalogBrowse;
 use App\Services\Checkout\CheckoutPaymentIntents;
 use App\Services\Credentials\CredentialDeliveryEligibility;
+use App\Services\Credentials\CredentialDeliveryPresentation;
 use App\Services\CustomerApi\CustomerApiCatalog;
 use App\Services\CustomerApi\CustomerApiCredentials;
 use App\Services\CustomerApi\CustomerApiFailure;
@@ -33,6 +40,7 @@ use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Telegram\AdminOrderNotificationDeliveryPipeline;
 use App\Services\Telegram\ReceiptDeliveryPipeline;
 use App\Services\Telegram\SalesProofEligibility;
+use App\Services\Telegram\SalesProofPostFormatter;
 use App\Services\Telegram\TelegramAdminPaidOrderNotifier;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
@@ -42,6 +50,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\LinkPackageInvoice;
 use Tests\Support\NonTransactionalDatabaseTestCase;
 
 final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabaseTestCase
@@ -61,6 +70,183 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
     public static function channels(): array
     {
         return [['api', 'IDR'], ['bot', 'IDR'], ['api', 'USDT'], ['bot', 'USDT']];
+    }
+
+    public static function packageQuantities(): array
+    {
+        return [[1, false], [2, true]];
+    }
+
+    #[DataProvider('packageQuantities')]
+    public function test_owner_previews_and_confirms_each_link_unit_once(int $quantity, bool $mixed): void
+    {
+        $order = LinkPackageInvoice::make($quantity, $mixed);
+        $item = $order->orderItems->first(fn (OrderItem $item) => $item->isLinkPackage());
+        $review = $order->manualFulfillmentReviews()->sole();
+        $route = route('admin.manual-fulfillment-reviews.link-packages', $review);
+        $items = LinkPackageInvoice::inputs($order);
+        $presentation = app(CredentialDeliveryPresentation::class);
+        $this->assertSame(OrderStatus::Processing, $order->order_status);
+        $this->assertSame(PaymentStatus::Paid, $review->payment->status);
+        $this->assertSame([], $presentation->linkPackagesForCustomer($order->customer, $order));
+        $this->actingAs(User::factory()->create(['role' => UserRole::Admin]))
+            ->postJson($route, ['operation' => 'preview', 'items' => $items])->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $page = $this->get(route('admin.manual-fulfillment-reviews.show', $review))->assertOk();
+        $this->assertSame($quantity, substr_count($page->getContent(), '][paste]"'));
+        $page->assertDontSee('fixture-link');
+
+        if ($quantity === 2) {
+            $invalid = $items;
+            $invalid[$item->id]['units'][2]['paste'] = 'HP: https://unapproved.example.test/fixture-link';
+            $invalidPreview = $this->postJson($route, ['operation' => 'preview', 'items' => $invalid])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors("items.$item->id.units.2")->assertDontSee('fixture-link');
+            $this->assertSame(['HP', 'TV'], $invalidPreview->json('units')["items.$item->id.units.1"]);
+            unset($invalid[$item->id]['units'][2]);
+            $this->postJson($route, ['operation' => 'preview', 'items' => $invalid])
+                ->assertUnprocessable()->assertJsonValidationErrors("items.$item->id.units.2");
+            $invalid[$item->id]['units'][2] = $items[$item->id]['units'][1];
+            $this->postJson($route, ['operation' => 'preview', 'items' => $invalid])
+                ->assertUnprocessable()->assertJsonValidationErrors("items.$item->id.units.2");
+            $this->assertDatabaseCount('product_stock_items', 0);
+        }
+        $preview = $this->postJson($route, ['operation' => 'preview', 'items' => $items])
+            ->assertOk()->assertDontSee('fixture-link');
+        $this->assertStringContainsString('no-store', $preview->headers->get('Cache-Control'));
+        $this->assertSame(['HP', 'TV'], $preview->json('units')["items.$item->id.units.1"]);
+        $this->assertDatabaseCount('product_stock_items', 0);
+        $this->assertSame([], $presentation->linkPackagesForCustomer($order->customer, $order));
+
+        // Editing the Product after checkout does not alter the invoice.
+        $item->product->forceFill(['delivery_format' => OrderDeliveryFormat::Account->value, 'link_package_origins' => null])->save();
+        $confirmation = ['operation' => 'confirm', 'items' => $items, 'confirmation' => $preview->json('confirmation')];
+        if ($quantity === 2) {
+            $changed = $confirmation;
+            $changed['items'][$item->id]['units'][2]['paste'] = 'TV: https://unapproved.example.test/fixture-link';
+            $this->postJson($route, $changed)->assertConflict();
+            $this->assertDatabaseCount('product_stock_items', 0);
+        }
+        $this->postJson($route, $confirmation)->assertOk()->assertDontSee('fixture-link');
+        $this->postJson($route, $confirmation)->assertConflict();
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(PaymentStatus::Paid, $review->payment->fresh()->status);
+        $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, $review->fresh()->state);
+        $this->assertSame($quantity + (int) $mixed, ProductStockItem::query()->count());
+        $this->assertSame($quantity, $item->stockItems()->where('credential_format', CredentialFormat::LinkPackage)->where('is_order_only', true)->count());
+        $this->assertStringNotContainsString('fixture-link', $item->stockItems()->first()->getRawOriginal('credential_payload'));
+        $this->assertSame([], $presentation->linkPackagesForCustomer(Customer::factory()->create(), $order));
+        $units = $presentation->linkPackagesForCustomer($order->customer, $order);
+        $this->assertCount($quantity, $units);
+        $this->assertSame([
+            ['device' => 'mobile', 'label' => 'HP', 'url' => LinkPackageInvoice::ORIGIN.'/hp/fixture-link-1'],
+            ['device' => 'tv', 'label' => 'TV', 'url' => LinkPackageInvoice::ORIGIN.'/tv/fixture-link-1'],
+        ], $units[0]->toArray()['links']);
+        $this->assertSame('Buka di aplikasi.', $units[0]->package->note);
+        $this->assertSame((int) $mixed, $presentation->forCustomer($order->customer, $order->fresh())->accountCount());
+        $proof = app(SalesProofPostFormatter::class)->formatLegacy($order->fresh());
+        $this->assertStringContainsString('Quantity:', $proof);
+        $this->assertStringNotContainsString('fixture-link', $proof);
+        $effects = TelegramOutboundEffect::query()->where('source_id', $order->id)->get();
+        $this->assertCount(1, $effects->where('effect_group_key', TelegramOutboundEffectService::manualReceiptGroupKey($order->id)));
+        foreach ([$effects, AuditLog::all(), session()->all()] as $output) {
+            $this->assertStringNotContainsString('fixture-link', json_encode($output));
+        }
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 749]])]);
+        app(TelegramAdminPaidOrderNotifier::class)->sendEffect($order->fresh(), '999123', reviewNotice: true);
+        Http::assertSentCount(1);
+        $this->assertStringNotContainsString('fixture-link', json_encode(Http::recorded()->sole()[0]->data()));
+    }
+
+    public function test_confirmation_is_bound_to_owner_invoice_payload_and_current_paid_review(): void
+    {
+        $order = LinkPackageInvoice::make();
+        $review = $order->manualFulfillmentReviews()->sole();
+        $other = LinkPackageInvoice::make()->manualFulfillmentReviews()->sole();
+        $items = LinkPackageInvoice::inputs($order);
+        $route = route('admin.manual-fulfillment-reviews.link-packages', $review);
+        $owner = User::factory()->create(['role' => UserRole::Owner]);
+        $this->actingAs($owner);
+        $preview = fn () => $this->postJson($route, ['operation' => 'preview', 'items' => $items])->assertOk()->json('confirmation');
+        $confirm = ['operation' => 'confirm', 'items' => $items, 'confirmation' => $preview()];
+        $this->postJson(route('admin.manual-fulfillment-reviews.link-packages', $other), $confirm)->assertUnprocessable();
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]))->postJson($route, $confirm)->assertConflict();
+        $this->actingAs($owner);
+        $changed = $confirm;
+        $changed['items'][array_key_first($items)]['units'][1]['note'] = 'Instruksi baru.';
+        $this->postJson($route, $changed)->assertConflict();
+        $review->update(['provider_reference' => 'changed-reference']);
+        $this->postJson($route, $confirm)->assertConflict();
+        $confirm['confirmation'] = $preview();
+        $item = $order->orderItems()->sole();
+        $item->update(['link_package_origins' => ['https://other.example.test']]);
+        $this->postJson($route, $confirm)->assertConflict();
+        $item->update(['link_package_origins' => [LinkPackageInvoice::ORIGIN]]);
+        $confirm['confirmation'] = $preview();
+        $review->payment->update(['status' => PaymentStatus::Pending]);
+        $this->postJson($route, $confirm)->assertConflict();
+        $review->payment->update(['status' => PaymentStatus::Paid]);
+        $confirm['confirmation'] = $preview();
+        app(ManualFulfillmentResolutionService::class)->resolve($review, $owner, 'refund', 'Fixture refund', 'refund-ref', 'success');
+        $this->postJson($route, $confirm)->assertConflict();
+        $this->assertSame(PaymentStatus::Refunded, $order->fresh()->payment_status);
+        $this->assertDatabaseCount('product_stock_items', 0);
+        $this->assertStringNotContainsString('fixture-link', json_encode(session()->all()));
+    }
+
+    public function test_admin_can_configure_package_but_existing_selections_and_direct_sku_cannot_be_sold(): void
+    {
+        [$oldOrder, , $principal, $product] = $this->purchase('api', manualStock: true);
+        $carts = app(CartService::class);
+        $cart = $carts->activeCartFor(Customer::factory()->create());
+        $carts->addItem($cart, $product, 1);
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $settings = [
+            'workspace_section' => 'detail',
+            'workspace_version' => app(AdminProductWorkspaceData::class)->version($product->fresh(), 'detail'),
+            'delivery_format' => OrderDeliveryFormat::LinkPackage->value,
+            'link_package_origins_input' => LinkPackageInvoice::ORIGIN,
+        ];
+        $url = route('admin.products.update', $product);
+        $this->patchJson($url, array_replace($settings, ['link_package_origins_input' => LinkPackageInvoice::ORIGIN.'/invite']))
+            ->assertUnprocessable()->assertJsonValidationErrors('link_package_origins_input');
+        $this->patchJson($url, $settings)->assertOk()->assertJsonPath('workspace.product.delivery_format', 'link_package');
+        $this->assertSame([LinkPackageInvoice::ORIGIN], $product->fresh()->link_package_origins);
+        $this->assertFalse($oldOrder->orderItems()->sole()->isLinkPackage());
+        $this->get(route('storefront.products.show', $product))->assertNotFound();
+        $this->assertFalse(Product::query()->publicVisible()->whereKey($product->id)->exists());
+        $this->assertSame([], app(CatalogBrowse::class)->allPublicEntries());
+        $this->assertSame([], app(CustomerApiCatalog::class)->page($principal, ['after' => 0, 'limit' => 10, 'quantity' => 1])['data']);
+        $request = Request::create('/api/v1/orders', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_IDEMPOTENCY_KEY' => 'blocked-link-fixture', 'HTTP_X_DELIVERY_CAPABILITIES' => 'link_package',
+        ], json_encode(['product_id' => (string) $product->id, 'quantity' => 1, 'preference' => 'idr_only', 'expected_totals' => ['IDR' => '5000']]));
+        try {
+            app(CustomerApiOrderCheckout::class)->place($principal, CustomerApiOrderRequest::fromRequest($request));
+            $this->fail('Reseller checkout accepted the closed SKU.');
+        } catch (CustomerApiFailure $failure) {
+            $this->assertSame('not_found', $failure->machineCode);
+        }
+        $this->expectException(InvalidCheckout::class);
+        app(OrderCheckoutService::class)->checkout($cart, CheckoutPaymentIntents::manualQris());
+    }
+
+    public function test_admin_creation_keeps_a_link_package_unlisted_with_numeric_stock(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $this->post(route('admin.products.store'), [
+            'name' => 'Paket Link fixture',
+            'description' => 'Voucher yang dapat dialihkan.',
+            'price_amount' => 5000,
+            'manual_stock' => true,
+            'manual_stock_quantity' => 2,
+            'delivery_format' => OrderDeliveryFormat::LinkPackage->value,
+            'link_package_origins_input' => LinkPackageInvoice::ORIGIN,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $product = Product::query()->sole();
+        $this->assertTrue($product->isLinkPackage());
+        $this->assertFalse($product->is_active);
+        $this->assertSame(2, $product->stock);
+        $this->assertSame([LinkPackageInvoice::ORIGIN], $product->link_package_origins);
     }
 
     public function test_finite_manual_stock_uses_ordinary_reseller_catalog_and_delivery(): void

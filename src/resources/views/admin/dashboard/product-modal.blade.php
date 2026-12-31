@@ -211,6 +211,27 @@
                                 @endforeach
                             </div>
 
+                            <div>
+                                <x-admin-dashboard.field-label>
+                                    Format pengiriman
+                                    <x-admin-dashboard.select name="delivery_format" x-model="productDeliveryFormat" class="mt-1">
+                                        <option value="account">Akun</option>
+                                        <option value="link_package">Paket Link</option>
+                                    </x-admin-dashboard.select>
+                                </x-admin-dashboard.field-label>
+                                <div x-show="productDeliveryFormat === 'link_package'" class="mt-2">
+                                    <x-admin-dashboard.field-label>
+                                        Origin HTTPS penerbit (satu per baris)
+                                        <x-admin-dashboard.textarea name="link_package_origins_input" x-model="productLinkPackageOrigins" maxlength="4096" rows="3" spellcheck="false" class="mt-1" />
+                                    </x-admin-dashboard.field-label>
+                                    <p class="text-xs text-admin-muted">Gunakan Input Manual (stok terbatas). Penjualan Paket Link belum dibuka di kanal mana pun.</p>
+                                </div>
+                                @foreach (['delivery_format', 'link_package_origins_input'] as $field)
+                                    @error($field, 'productCreate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
+                                    @error($field, 'productUpdate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
+                                @endforeach
+                            </div>
+
                             <x-admin-dashboard.card as="section" padding="sm" shadow="none" aria-labelledby="product-quantity-price-tiers-title">
                                                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                                                             <div class="min-w-0">

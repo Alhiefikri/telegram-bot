@@ -4,13 +4,16 @@ namespace App\Services\Credentials;
 
 use App\Enums\CredentialAccessMethod;
 use App\Enums\CredentialFormat;
+use App\Enums\OrderStatus;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderRefund;
 use App\Models\Payment;
 use App\Models\ProductStockItem;
 use App\Services\CredentialDeliveryFormatter;
 use App\Services\ProductUsageGuide;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -70,13 +73,55 @@ final class CredentialDeliveryPresentation
         return $this->project($order, $accountOffset);
     }
 
+    /** @return list<LinkPackageDeliveryUnit> */
+    public function linkPackagesForCustomer(Customer $customer, Order $order): array
+    {
+        return DB::transaction(function () use ($customer, $order): array {
+            $locked = Order::query()->where('customer_id', $customer->id)->sharedLock()->find($order->id);
+            if ($locked === null || $locked->order_status !== OrderStatus::Completed
+                || $this->eligibility->rejectionReason($locked, $customer) !== null
+                || OrderRefund::query()->where('order_id', $locked->id)->exists()
+                || $locked->manualFulfillmentReviews()->open()->exists()) {
+                return [];
+            }
+
+            try {
+                $units = [];
+                $locked->load('orderItems.stockItems');
+                foreach ($locked->orderItems->sortBy('id') as $item) {
+                    $stock = $item->stockItems->whereNull('retired_at')->sortBy('id')->values();
+                    if ($stock->count() !== $item->quantity) {
+                        return [];
+                    }
+                    if (! $item->isLinkPackage()) {
+                        continue;
+                    }
+                    foreach ($stock as $index => $allocation) {
+                        if (! $allocation->is_order_only || $allocation->safeCredentialFormat() !== CredentialFormat::LinkPackage) {
+                            return [];
+                        }
+                        $units[] = new LinkPackageDeliveryUnit(
+                            (string) $allocation->id, (string) $item->id, $item->product_name, $index + 1,
+                            LinkPackagePayload::fromArray($allocation->credential_payload),
+                        );
+                    }
+                }
+
+                return $units;
+            } catch (Throwable) {
+                return [];
+            }
+        }, attempts: 5);
+    }
+
     /**
      * Project one allocated account without exposing persistence parsing to
      * private per-account pages such as warranty replacement delivery.
      */
     public function forStockItem(Order $order, ProductStockItem $stockItem): ?CredentialDeliveryAccount
     {
-        if ($this->eligibility->rejectionReason($order) !== null || $stockItem->retired_at !== null) {
+        if ($this->eligibility->rejectionReason($order) !== null || $stockItem->retired_at !== null
+            || $stockItem->safeCredentialFormat() === CredentialFormat::LinkPackage) {
             return null;
         }
 
@@ -102,7 +147,7 @@ final class CredentialDeliveryPresentation
             foreach ($order->orderItems->sortBy('id')->values() as $item) {
                 $accounts = [];
                 foreach ($item->stockItems->sortBy('id')->values() as $index => $stockItem) {
-                    if ($stockItem->retired_at !== null) {
+                    if ($stockItem->retired_at !== null || $stockItem->safeCredentialFormat() === CredentialFormat::LinkPackage) {
                         continue;
                     }
                     $account = $this->account($stockItem, $stockItem->supplierAccountUnit?->unit_number ?? $accountOffset + $index + 1, $this->defaultTutorial($item));

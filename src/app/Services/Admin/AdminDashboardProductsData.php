@@ -356,6 +356,8 @@ final class AdminDashboardProductsData
                         'uniqueCredentialEmail' => $product->unique_credential_email,
                         'manualUnlimited' => $product->manual_unlimited,
                         'manualStock' => $product->manual_stock,
+                        'deliveryFormat' => $product->delivery_format,
+                        'linkPackageOrigins' => implode("\n", $product->link_package_origins ?? []),
                         'telegramImageUrl' => $telegramImageUrl,
                         'telegramChannelImageUrl' => $telegramChannelImageUrl,
                         'imageUrl' => $imageUrl,

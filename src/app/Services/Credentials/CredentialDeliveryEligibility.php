@@ -2,6 +2,8 @@
 
 namespace App\Services\Credentials;
 
+use App\Enums\OrderDeliveryFormat;
+use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
@@ -46,9 +48,14 @@ final class CredentialDeliveryEligibility
         $uniqueReview = ManualFulfillmentReview::query()->whereIn('order_id', $ids)
             ->where(fn ($review) => $review->whereIn('reason', [...ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS, ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING])
                 ->orWhere('state', ManualFulfillmentReview::STATE_REFUND_UNCERTAIN))->open()->pluck('order_id')->flip();
+        $incomplete = $orders->filter(fn (Order $order) => $order->order_status !== OrderStatus::Completed)->modelKeys();
         $missingDeferredLocal = OrderItem::query()->whereIn('order_id', $ids)
-            ->where(fn ($items) => $items->where('deferred_local_quantity', '>', 0)->orWhere('manual_stock', true))
-            ->whereRaw('(SELECT COUNT(*) FROM product_stock_items WHERE product_stock_items.order_item_id = order_items.id AND supplier_purchase_id IS NULL AND retired_at IS NULL) < COALESCE(local_quantity, quantity)')
+            ->where(fn ($items) => $items
+                ->where(fn ($units) => $units
+                    ->where(fn ($deferred) => $deferred->where('deferred_local_quantity', '>', 0)->orWhere('manual_stock', true))
+                    ->whereRaw('(SELECT COUNT(*) FROM product_stock_items WHERE product_stock_items.order_item_id = order_items.id AND supplier_purchase_id IS NULL AND retired_at IS NULL) < COALESCE(local_quantity, quantity)'))
+                ->orWhere(fn ($packages) => $packages->whereIn('order_id', $incomplete)
+                    ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)))
             ->pluck('order_id')->flip();
 
         $reasons = [];

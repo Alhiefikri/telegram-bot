@@ -35,7 +35,7 @@ class UpdateProductRequest extends AdminProductFormRequest
         $section = $this->input('workspace_section');
         $fields = is_string($section) ? (AdminProductWorkspaceData::SECTIONS[$section] ?? []) : [];
         if ($section === 'detail') {
-            $fields = [...$fields, 'manual_stock_quantity', 'manual_stock_expected'];
+            $fields = [...$fields, 'manual_stock_quantity', 'manual_stock_expected', 'delivery_format', 'link_package_origins_input'];
         }
         if ($section === 'price') {
             $fields = [...$fields, 'quantity_price_tiers_present', 'quantity_price_tiers', 'quantity_price_tiers.*', 'quantity_price_tiers.*.minimum_quantity', 'quantity_price_tiers.*.price_amount', 'quantity_price_tiers.*.usdt_price_amount'];

@@ -369,6 +369,7 @@ Route::middleware('admin.no-cache')->group(function (): void {
                 Route::post('{review}/balance', [AdminManualFulfillmentReviewController::class, 'convertToBalance'])
                     ->middleware('throttle:6,1,late-payment-balance:')->name('balance');
                 Route::post('{review}/credentials', [AdminManualFulfillmentReviewController::class, 'provideCredentials'])->name('credentials');
+                Route::post('{review}/link-packages', [AdminManualFulfillmentReviewController::class, 'linkPackages'])->name('link-packages');
                 Route::post('{review}/retry-supplier', [AdminManualFulfillmentReviewController::class, 'retryUnlimitedSupplier'])->middleware('throttle:10,1')->name('retry-supplier');
                 Route::post('{review}/supplier/{fulfillment}', [AdminSupplierInvoiceRecoveryController::class, 'fromReview'])->middleware('throttle:10,1')->name('supplier');
             });

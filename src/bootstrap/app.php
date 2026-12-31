@@ -49,7 +49,9 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
         $middleware->prependToPriorityList(StartSession::class, ApplyStorefrontLocale::class);
         $middleware->prependToPriorityList(AuthenticatesRequests::class, ValidateCustomerSession::class);
-        $middleware->trimStrings(except: [fn (Request $request) => $request->isMethod('POST') && $request->is('bahasa')]);
+        $middleware->trimStrings(except: [
+            fn (Request $request) => $request->isMethod('POST') && $request->is('bahasa', 'admin/manual-fulfillment-reviews/*/link-packages'),
+        ]);
         $middleware->append(RedirectToCanonicalHost::class);
 
         $middleware->use([
@@ -68,7 +70,7 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->dontFlash(['api_key', 'credentials', 'token', 'code', 'challenge', 'state', 'access_key']);
+        $exceptions->dontFlash(['api_key', 'credentials', 'items', 'confirmation', 'token', 'code', 'challenge', 'state', 'access_key']);
         $exceptions->dontReportWhen(fn (Throwable $error) => CustomerApiBoundary::matches(request()));
         $exceptions->render(function (Throwable $error, Request $request) {
             if (! CustomerApiBoundary::matches($request)) {

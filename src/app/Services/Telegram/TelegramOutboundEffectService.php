@@ -2,6 +2,7 @@
 
 namespace App\Services\Telegram;
 
+use App\Enums\CredentialFormat;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\StoreBalanceEntryKind;
@@ -2959,7 +2960,9 @@ class TelegramOutboundEffectService
             return true;
         }
 
-        return $plan->accountCount() === $order->orderItems()->withCount('stockItems')->get()->sum('stock_items_count');
+        return $plan->accountCount() === $order->orderItems()
+            ->withCount(['stockItems' => fn ($stock) => $stock->where('credential_format', '!=', CredentialFormat::LinkPackage->value)])
+            ->get()->sum('stock_items_count');
     }
 
     private function receiptActionPanelSource(TelegramOutboundEffect $effect): bool

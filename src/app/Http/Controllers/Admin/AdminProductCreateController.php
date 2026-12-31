@@ -18,6 +18,7 @@ use App\Support\AdminTelegramDogfoodTiming;
 use App\Support\DogfoodTiming;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class AdminProductCreateController extends Controller
@@ -81,6 +82,10 @@ class AdminProductCreateController extends Controller
                 ]);
                 $product->stock = 0;
                 $product->reserved_stock = 0;
+                $request->applyDeliverySettings($product);
+                if ($product->isLinkPackage()) {
+                    $product->is_active = false;
+                }
                 $product->save();
 
                 $tierChange = $tierPricing->replace($product, $request->quantityPriceTiers());
@@ -89,6 +94,7 @@ class AdminProductCreateController extends Controller
                 $newValues['quantity_price_tiers'] = $tierChange['after'];
                 $newValues['telegram_plan_button_label'] = $product->telegram_plan_button_label;
                 $newValues['manual_stock'] = $manualStock;
+                $newValues += $product->only(['delivery_format', 'link_package_origins']);
 
                 $auditLogger->log(
                     'product.created',
@@ -114,6 +120,11 @@ class AdminProductCreateController extends Controller
             $this->discardUploads($images, $imagePath, $telegramImagePath, $telegramChannelImagePath);
 
             return $forms->productCreateBusinessValidationError($request, 'product_family_id', $exception->getMessage());
+        } catch (ValidationException $exception) {
+            $this->discardUploads($images, $imagePath, $telegramImagePath, $telegramChannelImagePath);
+            $errors = $exception->errors();
+
+            return $forms->productCreateBusinessValidationError($request, array_key_first($errors), reset($errors)[0]);
         } catch (Throwable $exception) {
             $this->discardUploads($images, $imagePath, $telegramImagePath, $telegramChannelImagePath);
 

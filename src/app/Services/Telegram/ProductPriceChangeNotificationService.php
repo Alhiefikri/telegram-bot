@@ -39,7 +39,7 @@ class ProductPriceChangeNotificationService
         $oldUsdt = $oldValues['usdt_price_amount'] === null ? null : (int) $oldValues['usdt_price_amount'];
         $newUsdt = $newValues['usdt_price_amount'] === null ? null : (int) $newValues['usdt_price_amount'];
 
-        if (($oldIdr === $newIdr && $oldUsdt === $newUsdt) || ! $product->is_active || $product->availableStock() < 1) {
+        if (($oldIdr === $newIdr && $oldUsdt === $newUsdt) || ! $product->is_active || $product->isLinkPackage() || $product->availableStock() < 1) {
             return null;
         }
 

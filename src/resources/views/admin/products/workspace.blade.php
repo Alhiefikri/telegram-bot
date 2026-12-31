@@ -70,6 +70,18 @@
                             <label class="workspace-checkbox"><input type="checkbox" name="manual_stock" x-model="draft.detail.manual_stock" x-bind:aria-invalid="Boolean(error('detail', 'manual_stock'))"><span>Input Manual (stok terbatas)</span></label>
                             <p class="workspace-muted">Pesanan yang sudah dibayar masuk Manual Review. Isi kredensial di pesanan; supplier otomatis tidak digunakan.</p>
                             <span class="workspace-field-error" x-text="error('detail', 'manual_stock')"></span>
+                            <label>Format pengiriman
+                                <select name="delivery_format" x-model="draft.detail.delivery_format">
+                                    <option value="account">Akun</option>
+                                    <option value="link_package">Paket Link</option>
+                                </select>
+                                <span class="workspace-field-error" x-text="error('detail', 'delivery_format')"></span>
+                            </label>
+                            <label x-show="draft.detail.delivery_format === 'link_package'">Origin HTTPS penerbit (satu per baris)
+                                <textarea name="link_package_origins_input" x-model="draft.detail.link_package_origins_input" maxlength="4096" rows="3" spellcheck="false"></textarea>
+                                <small>Gunakan Input Manual (stok terbatas). Penjualan Paket Link belum dibuka di kanal mana pun.</small>
+                                <span class="workspace-field-error" x-text="error('detail', 'link_package_origins_input')"></span>
+                            </label>
                             <label x-show="draft.detail.manual_stock">
                                 Jumlah stok (termasuk unit yang sedang ditahan)
                                 <input type="number" name="manual_stock_quantity" min="0" step="1" max="2147483647" x-model="draft.detail.manual_stock_quantity" x-bind:placeholder="'Saat ini: ' + workspace.stock.stock" x-bind:aria-invalid="Boolean(error('detail', 'manual_stock_quantity'))">

@@ -496,6 +496,8 @@ class OrderCheckoutService
                 'family_name' => $product->family?->name,
                 'delivery_note' => $product->delivery_note,
                 'delivery_note_snapshotted' => true,
+                'delivery_format' => $product->delivery_format,
+                'link_package_origins' => $product->link_package_origins,
                 'usage_guide_title' => $product->usage_guide_title,
                 'usage_guide_url' => $product->usage_guide_url,
                 'usage_guide_snapshotted' => true,

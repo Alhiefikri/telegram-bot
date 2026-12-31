@@ -15,20 +15,24 @@ use App\Models\Order;
 use App\Models\SupplierFulfillment;
 use App\Models\TelegramOutboundEffect;
 use App\Services\Admin\LatePaymentBalanceConversion;
+use App\Services\Admin\LocalFulfillmentInput;
 use App\Services\Admin\ManualFulfillmentResolutionService;
 use App\Services\Admin\SupplierOperationConfirmation;
 use App\Services\Credentials\UniqueCredentialEmailPolicy;
 use App\Services\Suppliers\SupplierFulfillmentService;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Support\Money;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use JsonException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Throwable;
 
 class AdminManualFulfillmentReviewController extends Controller
 {
@@ -50,6 +54,7 @@ class AdminManualFulfillmentReviewController extends Controller
         Gate::authorize('view', $review);
 
         $review->load(['order.customer', 'order.orderItems.product', 'payment', 'actor']);
+        $hasLinkPackages = $review->order->orderItems->contains(fn ($item) => $item->isLinkPackage());
         $activePaid = $review->state === ManualFulfillmentReview::STATE_PENDING
             && $review->order->order_status === OrderStatus::Processing
             && $review->order->payment_status === PaymentStatus::Paid
@@ -76,7 +81,7 @@ class AdminManualFulfillmentReviewController extends Controller
             })->filter(fn (array $row): bool => $row['item']->localQuantity() > 0)
             : collect();
         $credentialEmailHistory = $review->order->orderItems
-            ->filter(fn ($item): bool => (bool) ($item->unique_credential_email || $item->product?->unique_credential_email))
+            ->filter(fn ($item): bool => ! $item->isLinkPackage() && ($item->unique_credential_email || $item->product?->unique_credential_email))
             ->map(function ($item) use ($emailPolicy): array {
                 try {
                     return ['item' => $item, 'history' => $emailPolicy->history($item), 'error' => null];
@@ -107,6 +112,7 @@ class AdminManualFulfillmentReviewController extends Controller
             'activePaid' => $activePaid,
             'handoffKey' => (string) Str::uuid(),
             'localCredentialItems' => $localCredentialItems,
+            'hasLinkPackages' => $hasLinkPackages,
             'credentialEmailHistory' => $credentialEmailHistory,
             'receiptEffect' => $receiptEffect,
             'showBalanceConversion' => $showBalanceConversion,
@@ -172,7 +178,7 @@ class AdminManualFulfillmentReviewController extends Controller
                     $data['refund_provider_result'] ?? null,
                     $request->ip(),
                 );
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             return back()->withErrors(['review' => $exception->getMessage()]);
         }
 
@@ -213,27 +219,12 @@ class AdminManualFulfillmentReviewController extends Controller
         Gate::authorize('provideCredentials', $review);
 
         try {
-            $data = Validator::make($request->all(), [
+            $data = Validator::make($request->only('items'), [
                 'items' => ['required', 'array'],
-                'items.*' => ['required', 'array'],
-                'items.*.format' => ['required', 'in:legacy,structured_account'],
-                'items.*.credentials' => ['required', 'string', 'max:1048576'],
             ])->validate();
             $credentials = [];
             foreach ($data['items'] as $itemId => $input) {
-                if ($input['format'] === 'structured_account') {
-                    $accounts = json_decode($input['credentials'], true, 512, JSON_THROW_ON_ERROR);
-                    if (! is_array($accounts) || ! array_is_list($accounts)
-                        || count(array_filter($accounts, 'is_array')) !== count($accounts)) {
-                        throw ValidationException::withMessages(['credentials' => 'Input Akun harus berupa daftar JSON akun.']);
-                    }
-                    $credentials[$itemId] = $accounts;
-                } else {
-                    $credentials[$itemId] = array_values(array_filter(
-                        array_map('trim', preg_split('/\r\n|\r|\n/', $input['credentials'])),
-                        fn (string $line): bool => $line !== '',
-                    ));
-                }
+                $credentials[$itemId] = LocalFulfillmentInput::accounts($input);
             }
             $resolutions->provideLocalCredentials(
                 $review,
@@ -244,13 +235,52 @@ class AdminManualFulfillmentReviewController extends Controller
             );
         } catch (ValidationException $exception) {
             return back()->withErrors($exception->errors());
-        } catch (JsonException) {
-            return back()->withErrors(['credentials' => 'JSON akun tidak valid. Periksa format lalu kirim ulang.']);
         } catch (InvalidOrderTransition $exception) {
             return back()->withErrors(['credentials' => $exception->getMessage()]);
         }
 
         return redirect()->route('admin.manual-fulfillment-reviews.show', $review)->with('status', 'Akun lokal disimpan. Pengiriman dilanjutkan setelah seluruh unit pesanan siap.');
+    }
+
+    public function linkPackages(Request $request, ManualFulfillmentReview $review, ManualFulfillmentResolutionService $resolutions): JsonResponse
+    {
+        Gate::authorize('provideCredentials', $review);
+        $actor = $request->attributes->get('adminUser');
+        abort_unless($actor?->role === UserRole::Owner, 403);
+        $headers = ['Cache-Control' => 'no-store'];
+        try {
+            $data = Validator::make($request->only('items', 'operation', 'confirmation'), [
+                'items' => ['required', 'array'],
+                'operation' => ['required', 'in:preview,confirm'],
+                'confirmation' => ['required_if:operation,confirm', 'nullable', 'string', 'max:1024'],
+            ])->validate();
+            if (max((int) $request->server('CONTENT_LENGTH'), strlen(serialize($data['items']))) > 2 * 1024 * 1024) {
+                return response()->json(['errors' => ['items' => ['Total input maksimal 2 MiB.']]], 422, $headers);
+            }
+            $outcome = $resolutions->submitLinkPackages(
+                $review, $actor, $data['items'], $data['operation'] === 'confirm' ? $data['confirmation'] : null, $request->ip(),
+            );
+        } catch (ValidationException $exception) {
+            return response()->json(['errors' => $exception->errors()], 422, $headers);
+        } catch (InvalidOrderTransition $exception) {
+            return response()->json(['errors' => ['review' => [$exception->getMessage()]]], 409, $headers);
+        } catch (HttpExceptionInterface $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            Log::error('manual_fulfillment_review.link_package_failed', [
+                'review_id' => $review->id,
+                'exception' => $exception::class,
+            ]);
+
+            return response()->json(['errors' => ['review' => ['Paket Link belum dapat diproses. Muat ulang invoice.']]], 500, $headers);
+        }
+
+        if (is_array($outcome)) {
+            return response()->json($outcome, isset($outcome['errors']) ? 422 : 200, $headers);
+        }
+        $request->session()->flash('status', 'Seluruh unit pesanan telah disimpan.');
+
+        return response()->json(['redirect' => route('admin.manual-fulfillment-reviews.show', $review)], 200, $headers);
     }
 
     private function amount(int $amount, string $currency): string

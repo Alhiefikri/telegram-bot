@@ -207,7 +207,7 @@ final class CustomerApiOrders
             return [];
         }
         $orders->loadMissing(['payments:id,order_id,status,currency,amount,paid_at,created_at',
-            'orderItems:id,order_id,product_id,product_name,quantity,manual_unlimited,delivery_note,delivery_note_snapshotted,usage_guide_title,usage_guide_url,usage_guide_snapshotted']);
+            'orderItems:id,order_id,product_id,product_name,quantity,manual_unlimited,delivery_format,delivery_note,delivery_note_snapshotted,usage_guide_title,usage_guide_url,usage_guide_snapshotted']);
         $ids = $orders->modelKeys();
         $reasons = $this->eligibility->rejectionReasons($orders);
         $units = DB::table('product_stock_items')->join('order_items', 'order_items.id', '=', 'product_stock_items.order_item_id')
@@ -224,7 +224,9 @@ final class CustomerApiOrders
             $amount = $payment === null ? null : (int) $payment->amount;
             $quantity = (int) $order->orderItems->sum('quantity');
             $allocated = (int) ($units[$order->id]->allocated ?? 0);
-            $released = $reasons[$order->id] === null ? (int) ($units[$order->id]->active ?? 0) : 0;
+            $released = $reasons[$order->id] === null && ! $order->orderItems->contains(fn ($item) => $item->isLinkPackage())
+                ? (int) ($units[$order->id]->active ?? 0)
+                : 0;
             $rows = ($refunds[$order->id] ?? collect())->where('currency', $currency);
             $confirmed = $order->payment_status === PaymentStatus::Refunded ? $amount : (int) $rows->where('state', 'confirmed')->sum('amount');
             $pending = (int) $rows->whereIn('state', ['requested', 'uncertain'])->sum('amount');

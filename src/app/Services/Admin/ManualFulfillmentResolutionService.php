@@ -5,6 +5,7 @@ namespace App\Services\Admin;
 use App\Enums\CredentialFormat;
 use App\Enums\ExternalMoneyReceiptClaimOutcome;
 use App\Enums\GuestOrderNotificationEvent;
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\UserRole;
@@ -29,6 +30,7 @@ use App\Models\SupplierManualHandoff;
 use App\Models\SupplierPurchase;
 use App\Models\User;
 use App\Services\AuditLogger;
+use App\Services\Credentials\LinkPackagePayload;
 use App\Services\Credentials\StructuredCredentialPayload;
 use App\Services\Credentials\UniqueCredentialEmailPolicy;
 use App\Services\GuestOrderNotificationService;
@@ -47,6 +49,8 @@ use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Services\TelegramStars\TelegramStarsRefunds;
 use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
 use App\Services\Warranty\RemainderRefundService;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -100,15 +104,34 @@ class ManualFulfillmentResolutionService
     /** @param array<int, list<string|array<string, mixed>>> $credentials */
     public function provideLocalCredentials(ManualFulfillmentReview $review, User $actor, array $credentials, ?string $reason = null, ?string $ip = null): ManualFulfillmentReview
     {
+        return $this->completeLocalReview($review, $actor, $credentials, $reason, $ip);
+    }
+
+    public function submitLinkPackages(ManualFulfillmentReview $review, User $actor, array $items, ?string $confirmation = null, ?string $ip = null): ManualFulfillmentReview|array
+    {
+        abort_unless($actor->role === UserRole::Owner, 403);
+
+        return $this->completeLocalReview($review, $actor, $items, null, $ip, linkSubmission: true, confirmation: $confirmation);
+    }
+
+    private function completeLocalReview(ManualFulfillmentReview $review, User $actor, array $credentials, ?string $reason, ?string $ip, bool $linkSubmission = false, ?string $confirmation = null): ManualFulfillmentReview|array
+    {
         abort_unless($actor->role?->canManagePaymentSettings(), 403);
         $reason = $reason !== null && trim($reason) !== '' ? $reason : null;
 
-        return DB::transaction(function () use ($review, $actor, $credentials, $reason, $ip): ManualFulfillmentReview {
+        return DB::transaction(function () use ($review, $actor, $credentials, $reason, $ip, $linkSubmission, $confirmation): ManualFulfillmentReview|array {
             $initial = ManualFulfillmentReview::query()->findOrFail($review->id);
             $order = Order::query()->lockForUpdate()->findOrFail($initial->order_id);
             Payment::query()->where('order_id', $order->id)->orderBy('id')->lockForUpdate()->get();
             app(SupplierFulfillmentService::class)->lockForReview($order);
             $locked = ManualFulfillmentReview::query()->lockForUpdate()->findOrFail($review->id);
+            $hasLinks = $order->orderItems()->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)->exists();
+            if ($hasLinks || $linkSubmission) {
+                abort_unless(User::query()->find($actor->id)?->role === UserRole::Owner, 403);
+                if (! $hasLinks || ! $linkSubmission) {
+                    throw new InvalidOrderTransition('Gunakan pratinjau Paket Link untuk format pesanan ini.');
+                }
+            }
             $orderOnly = $locked->reason === ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING;
             abort_if($orderOnly && $actor->role !== UserRole::Owner, 403);
             if ($locked->reason === 'supplier_fulfillment'
@@ -119,7 +142,7 @@ class ManualFulfillmentResolutionService
             if (! $locked->acceptsLocalCredentials()) {
                 throw new InvalidOrderTransition('This review does not accept local credentials.');
             }
-            if ($locked->state === ManualFulfillmentReview::STATE_FULFILLED) {
+            if (! $hasLinks && $locked->state === ManualFulfillmentReview::STATE_FULFILLED) {
                 return $locked;
             }
             $payment = Payment::query()->findOrFail($locked->payment_id);
@@ -127,6 +150,7 @@ class ManualFulfillmentResolutionService
             if ($locked->state !== ManualFulfillmentReview::STATE_PENDING
                 || $order->payment_status !== PaymentStatus::Paid
                 || $payment->status !== PaymentStatus::Paid
+                || ($hasLinks && ($payment->order_id !== $order->id || $payment->paid_at === null))
                 || $order->order_status !== OrderStatus::Processing
                 || OrderRefund::query()->where('order_id', $order->id)->exists()) {
                 throw new InvalidOrderTransition('Only an active paid local credential review can accept accounts.');
@@ -136,51 +160,121 @@ class ManualFulfillmentResolutionService
                 || ManualFulfillmentReview::query()->where('order_id', $order->id)->where('id', '!=', $locked->id)->open()->exists())) {
                 throw new InvalidOrderTransition('Pesanan ini memerlukan review terpisah sebelum akun dapat disimpan.');
             }
+            if ($hasLinks && (app(SupplierFulfillmentService::class)->hasPending($order)
+                || ManualFulfillmentReview::query()->where('order_id', $order->id)->whereKeyNot($locked->id)->open()->exists())) {
+                throw new InvalidOrderTransition('Selesaikan unit supplier atau review lain sebelum menyimpan Paket Link.');
+            }
             if ($orderOnly) {
                 $reason = 'Akun disediakan untuk pesanan ini.';
+            }
+            if ($hasLinks) {
+                $reason = 'Seluruh unit lokal disediakan untuk pesanan ini.';
             }
             if ($reason !== null && mb_strlen($reason) > 2000) {
                 throw ValidationException::withMessages(['reason' => 'Catatan resolusi maksimal 2000 karakter.']);
             }
 
             $items = $order->orderItems()->orderBy('product_id')->orderBy('id')->get();
-            $missing = $items->mapWithKeys(function (OrderItem $item): array {
-                $allocated = $item->stockItems()->whereNull('supplier_purchase_id')->whereNull('retired_at')->count();
+            $allocated = [];
+            $missing = $items->mapWithKeys(function (OrderItem $item) use (&$allocated, $hasLinks): array {
+                $stock = $item->stockItems()->whereNull('retired_at');
+                if ($hasLinks) {
+                    $active = $stock->orderBy('id')->get(['id', 'supplier_purchase_id']);
+                    $allocated[$item->id] = $active->modelKeys();
+                    $local = $active->whereNull('supplier_purchase_id')->count();
+                } else {
+                    $local = $stock->whereNull('supplier_purchase_id')->count();
+                }
 
-                return [$item->id => max(0, $item->localQuantity() - $allocated)];
+                return [$item->id => max(0, $item->localQuantity() - $local)];
             })->filter(fn (int $quantity): bool => $quantity > 0);
-            if ($missing->isEmpty() || count($credentials) !== $missing->count()
-                || array_diff(array_keys($credentials), $missing->keys()->all()) !== []) {
+            if ($missing->isEmpty() || array_diff(array_keys($credentials), $missing->keys()->all()) !== []
+                || (! $hasLinks && count($credentials) !== $missing->count())) {
                 throw ValidationException::withMessages(['credentials' => 'Kirim seluruh unit lokal yang masih kurang, tanpa item tambahan.']);
             }
 
             $candidates = [];
             $byProduct = [];
+            $preview = [];
+            $errors = [];
+            $binding = null;
+            if ($hasLinks) {
+                $binding = hash('sha256', serialize([
+                    $actor->id, $locked->getAttributes(), $order->getAttributes(), $payment->getAttributes(),
+                    $items->map->getAttributes()->all(), $allocated, $credentials,
+                ]));
+                if ($confirmation !== null) {
+                    $this->assertLinkConfirmation($confirmation, $binding);
+                }
+                [$credentials, $preview, $errors] = LocalFulfillmentInput::packages($items, $missing, $credentials);
+            }
             foreach ($items as $item) {
                 if (! $missing->has($item->id)) {
                     continue;
                 }
                 $input = $credentials[$item->id] ?? null;
+                if ($item->isLinkPackage()) {
+                    $candidates[$item->id] = array_map(fn (LinkPackagePayload $package): ProductStockItem => new ProductStockItem([
+                        'product_id' => $item->product_id,
+                        'credential_format' => CredentialFormat::LinkPackage,
+                        'credential_payload' => $package->toArray(),
+                    ]), $input ?? []);
+
+                    continue;
+                }
+                if (isset($errors["items.{$item->id}"])) {
+                    continue;
+                }
                 if (! is_array($input) || ! array_is_list($input) || count($input) !== $missing[$item->id]) {
+                    if ($hasLinks) {
+                        $errors["items.{$item->id}"] = ['Jumlah akun harus '.$missing[$item->id].' unit.'];
+
+                        continue;
+                    }
                     throw ValidationException::withMessages(['credentials' => $item->product_name.': jumlah akun harus '.$missing[$item->id].' unit.']);
                 }
                 foreach ($input as $account) {
-                    $candidate = $this->localCredentialCandidate($item, $account);
+                    try {
+                        $candidate = $this->localCredentialCandidate($item, $account);
+                    } catch (ValidationException $exception) {
+                        if (! $hasLinks) {
+                            throw $exception;
+                        }
+                        $errors["items.{$item->id}"] = ['Data akun tidak valid.'];
+                        break;
+                    }
                     $candidates[$item->id][] = $candidate;
                     $byProduct[$item->product_id][] = $candidate;
                 }
             }
-            $policy = app(UniqueCredentialEmailPolicy::class);
-            Product::withTrashed()->whereKey(array_keys($byProduct))->orderBy('id')->lockForUpdate()->get();
-            foreach ($items as $item) {
-                if (isset($candidates[$item->id])) {
-                    $policy->assertCanAssign($item, $byProduct[$item->product_id]);
+            if ($errors !== []) {
+                if ($confirmation === null) {
+                    return ['units' => $preview, 'errors' => $errors];
                 }
+                throw ValidationException::withMessages($errors);
+            }
+            $policy = app(UniqueCredentialEmailPolicy::class);
+            $productsToLock = $items->whereIn('id', array_keys($candidates))->pluck('product_id')->unique()->values();
+            Product::withTrashed()->whereKey($productsToLock->all())->orderBy('id')->lockForUpdate()->get();
+            foreach ($items as $item) {
+                if (! $item->isLinkPackage() && isset($candidates[$item->id])) {
+                    try {
+                        $policy->assertCanAssign($item, $byProduct[$item->product_id]);
+                    } catch (ValidationException $exception) {
+                        if (! $hasLinks) {
+                            throw $exception;
+                        }
+                        throw ValidationException::withMessages(["items.{$item->id}" => 'Email akun gagal diverifikasi. Periksa riwayat akun.']);
+                    }
+                }
+            }
+            if ($hasLinks && $confirmation === null) {
+                return ['units' => $preview, 'confirmation' => Crypt::encryptString($binding.':'.now()->addMinutes(10)->timestamp)];
             }
             foreach ($items as $item) {
                 foreach ($candidates[$item->id] ?? [] as $account) {
                     $account->order_item_id = $item->id;
-                    $account->is_order_only = $orderOnly || $item->manual_stock;
+                    $account->is_order_only = $hasLinks || $orderOnly || $item->manual_stock;
                     $account->save();
                 }
             }
@@ -204,6 +298,9 @@ class ManualFulfillmentResolutionService
             $complete = $items->every(fn (OrderItem $item): bool => $item->stockItems()->whereNull('retired_at')->count() === $item->quantity)
                 && ! app(SupplierFulfillmentService::class)->hasPending($order)
                 && ! ManualFulfillmentReview::query()->where('order_id', $order->id)->open()->exists();
+            if ($hasLinks && ! $complete) {
+                throw new InvalidOrderTransition('Seluruh unit pesanan harus lengkap sebelum Paket Link dilepas.');
+            }
             if ($complete) {
                 $order->update(['order_status' => OrderStatus::Completed]);
                 $this->guestOrderNotifications->record($order, GuestOrderNotificationEvent::FulfillmentCompleted);
@@ -217,14 +314,19 @@ class ManualFulfillmentResolutionService
                     }
                 }
                 app(AdminOrderNotificationDeliveryPipeline::class)->wakePaidOrder((string) $order->id);
-                SendTelegramReceipt::dispatch(
-                    (string) $order->getKey(),
-                    false,
-                    now()->toISOString(),
-                    null,
-                    SendTelegramReceipt::ENQUEUE_FIRST,
-                    SendTelegramReceipt::REASON_MANUAL_FULFILLMENT,
-                )->onQueue(TelegramOutboundEffectService::RECEIPT_QUEUE);
+                $effect = $hasLinks ? app(TelegramOutboundEffectService::class)->recordReceipt($order) : null;
+                if ($effect !== null) {
+                    app(TelegramOutboundEffectDispatcher::class)->dispatch($effect);
+                } elseif (! $hasLinks) {
+                    SendTelegramReceipt::dispatch(
+                        (string) $order->getKey(),
+                        false,
+                        now()->toISOString(),
+                        null,
+                        SendTelegramReceipt::ENQUEUE_FIRST,
+                        SendTelegramReceipt::REASON_MANUAL_FULFILLMENT,
+                    )->onQueue(TelegramOutboundEffectService::RECEIPT_QUEUE);
+                }
             }
             $this->audit->log('manual_fulfillment_review.local_credentials_provided', $locked, ['state' => ManualFulfillmentReview::STATE_PENDING], [
                 'state' => $resolved->state,
@@ -235,6 +337,20 @@ class ManualFulfillmentResolutionService
 
             return $resolved;
         }, attempts: 5);
+    }
+
+    private function assertLinkConfirmation(string $confirmation, string $binding): void
+    {
+        try {
+            [$digest, $expiresAt] = array_pad(explode(':', Crypt::decryptString($confirmation), 2), 2, '');
+            if (ctype_digit($expiresAt) && (int) $expiresAt >= now()->timestamp && hash_equals($binding, $digest)) {
+                return;
+            }
+        } catch (DecryptException) {
+            // Return the same message for expired, changed and invalid previews.
+        }
+
+        throw new InvalidOrderTransition('Pratinjau tidak lagi berlaku. Muat ulang invoice dan pratinjau kembali.');
     }
 
     private function localCredentialCandidate(OrderItem $item, mixed $account): ProductStockItem
@@ -383,7 +499,8 @@ class ManualFulfillmentResolutionService
         }
         $order = Order::query()->lockForUpdate()->findOrFail($review->order_id);
         $late = $review->reason === ManualFulfillmentReview::REASON_LATE_PAYMENT;
-        if (in_array($review->reason, ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS, true)
+        if (($order->orderItems()->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)->exists() && ! $late)
+            || in_array($review->reason, ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS, true)
             || $order->orderItems()->where('deferred_local_quantity', '>', 0)
                 ->when($late, fn ($items) => $items->where('manual_unlimited', false))->exists()) {
             throw new InvalidOrderTransition('Provide all missing local credentials through the account submission form.');

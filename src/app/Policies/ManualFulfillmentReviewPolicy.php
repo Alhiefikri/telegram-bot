@@ -2,6 +2,7 @@
 
 namespace App\Policies;
 
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\UserRole;
 use App\Models\ManualFulfillmentReview;
 use App\Models\User;
@@ -26,6 +27,8 @@ class ManualFulfillmentReviewPolicy
     public function provideCredentials(User $user, ManualFulfillmentReview $review): bool
     {
         return $this->resolve($user, $review)
-            && ($review->reason !== ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING || $user->role === UserRole::Owner);
+            && ($user->role === UserRole::Owner
+                || ($review->reason !== ManualFulfillmentReview::REASON_LOCAL_CREDENTIALS_MISSING
+                    && ! $review->order->orderItems()->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)->exists()));
     }
 }

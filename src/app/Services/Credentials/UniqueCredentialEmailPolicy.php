@@ -52,6 +52,7 @@ final class UniqueCredentialEmailPolicy
         $history = [];
         foreach (ProductStockItem::query()
             ->where('product_id', $productId)
+            ->where('credential_format', '!=', CredentialFormat::LinkPackage->value)
             ->whereHas('orderItem.order', fn ($query) => $query->where('customer_id', $customerId))
             ->with('orderItem.order:id,invoice_number')
             ->lazyById(100) as $stock) {

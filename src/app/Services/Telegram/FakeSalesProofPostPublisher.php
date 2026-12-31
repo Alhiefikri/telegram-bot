@@ -151,7 +151,7 @@ class FakeSalesProofPostPublisher
         }
 
         $product = Product::query()->find($productId);
-        if (! $product) {
+        if (! $product || $product->isLinkPackage()) {
             return ['success' => false, 'skipped' => true, 'message' => 'Produk penghapusan stok sudah tidak tersedia.'];
         }
 

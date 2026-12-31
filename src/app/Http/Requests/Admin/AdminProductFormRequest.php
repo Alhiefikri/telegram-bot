@@ -3,18 +3,45 @@
 namespace App\Http\Requests\Admin;
 
 use App\Catalog\LocalizedProductCopy;
+use App\Enums\OrderDeliveryFormat;
 use App\Models\Product;
 use App\Services\Admin\AdminProductQuantityPricing;
+use App\Services\Credentials\LinkPackagePayload;
 use App\Services\Pricing\ProductQuantityPricing;
 use App\Services\Telegram\TelegramProductContent;
 use Closure;
 use Illuminate\Contracts\Validation\Validator as ValidatorContract;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 abstract class AdminProductFormRequest extends FormRequest
 {
+    public function applyDeliverySettings(Product $product): void
+    {
+        $validated = $this->validated();
+        $format = $validated['delivery_format'] ?? $product->delivery_format;
+        $origins = $product->link_package_origins ?? [];
+        if ($format === OrderDeliveryFormat::LinkPackage->value) {
+            if (! $product->manual_stock || $product->manual_unlimited || $product->unique_credential_email) {
+                throw ValidationException::withMessages(['delivery_format' => 'Paket Link membutuhkan Input Manual (stok terbatas) tanpa aturan email unik.']);
+            }
+            if (array_key_exists('link_package_origins_input', $validated)) {
+                try {
+                    $origins = LinkPackagePayload::approvedOrigins($validated['link_package_origins_input']);
+                } catch (InvalidArgumentException $exception) {
+                    throw ValidationException::withMessages(['link_package_origins_input' => $exception->getMessage()]);
+                }
+            }
+            if ($origins === []) {
+                throw ValidationException::withMessages(['link_package_origins_input' => 'Isi minimal satu origin HTTPS resmi penerbit.']);
+            }
+        }
+        $product->delivery_format = $format;
+        $product->link_package_origins = $format === OrderDeliveryFormat::LinkPackage->value ? $origins : null;
+    }
+
     /** @var list<string> */
     private const MERCHANDISING_FIELDS = [
         'product_type',
@@ -316,6 +343,8 @@ abstract class AdminProductFormRequest extends FormRequest
             'unique_credential_email' => ['sometimes', 'boolean'],
             'manual_unlimited' => ['sometimes', 'boolean'],
             'manual_stock' => ['sometimes', 'boolean'],
+            'delivery_format' => ['sometimes', Rule::enum(OrderDeliveryFormat::class)],
+            'link_package_origins_input' => ['nullable', 'string', 'max:4096'],
             'manual_stock_quantity' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'usage_guide_title' => ['nullable', 'string', 'max:160', 'required_with:usage_guide_url'],
             'usage_guide_url' => [

@@ -13,6 +13,8 @@ const detailFields = [
   "delivery_note",
   "usage_guide_title",
   "usage_guide_url",
+  "delivery_format",
+  "link_package_origins_input",
   "unique_credential_email",
   "manual_unlimited",
 ];
@@ -65,6 +67,7 @@ export function basisPointsToPercent(value) {
 
 function formsFor(workspace) {
   const detail = pick(workspace.product, detailFields);
+  detail.delivery_format ||= "account";
   detail.unique_credential_email = Boolean(
     workspace.product?.unique_credential_email
   );

@@ -38,6 +38,9 @@ final class AdminProductWorkspaceData
     private function sectionVersion(Product $product, string $section, array $priceTiers): string
     {
         $values = $product->only(self::SECTIONS[$section]);
+        if ($section === 'detail') {
+            $values += $product->only(['delivery_format', 'link_package_origins']);
+        }
         if ($section === 'price') {
             $values['quantity_price_tiers'] = $priceTiers;
         }
@@ -50,6 +53,8 @@ final class AdminProductWorkspaceData
         $product = Product::query()->with('family:id,name')->withAvailability()->findOrFail($product->id);
         $fields = array_values(array_unique(array_merge(...array_values(self::SECTIONS))));
         $data = $product->only(['id', ...$fields]);
+        $data['delivery_format'] = $product->delivery_format;
+        $data['link_package_origins_input'] = implode("\n", $product->link_package_origins ?? []);
         $data['usdt_price_amount'] = $this->usdt($product->usdt_price_amount);
         $data['reseller_usdt_price_amount'] = $this->usdt($product->reseller_usdt_price_amount);
         $priceTiers = $this->tiers->snapshot($product);

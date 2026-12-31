@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\OrderDeliveryFormat;
 use Database\Factories\ProductFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
@@ -12,17 +13,19 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use InvalidArgumentException;
 
-#[Fillable(['category_id', 'product_family_id', 'family_sort_order', 'family_option_label', 'telegram_plan_button_label', 'family_id', 'family_order', 'option_label', 'name', 'icon', 'custom_emoji_id', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'manual_stock', 'featured_rank'])]
+#[Fillable(['category_id', 'product_family_id', 'family_sort_order', 'family_option_label', 'telegram_plan_button_label', 'family_id', 'family_order', 'option_label', 'name', 'icon', 'custom_emoji_id', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note', 'delivery_format', 'link_package_origins', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'manual_stock', 'featured_rank'])]
 class Product extends Model
 {
+    protected $attributes = ['delivery_format' => OrderDeliveryFormat::Account->value];
+
     /** @use HasFactory<ProductFactory> */
     use HasFactory, SoftDeletes;
 
-    protected $hidden = ['unique_credential_email', 'manual_stock', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
+    protected $hidden = ['delivery_format', 'link_package_origins', 'unique_credential_email', 'manual_stock', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
 
     protected function casts(): array
     {
-        return ['telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'manual_stock' => 'boolean', 'featured_rank' => 'integer'];
+        return ['link_package_origins' => 'array', 'telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'manual_stock' => 'boolean', 'featured_rank' => 'integer'];
     }
 
     /**
@@ -76,6 +79,7 @@ class Product extends Model
     public function scopePublicVisible(Builder $query): Builder
     {
         return $query
+            ->where($this->qualifyColumn('delivery_format'), OrderDeliveryFormat::Account->value)
             ->where('is_active', true)
             ->where(fn (Builder $query) => $query
                 ->whereNull('category_id')
@@ -231,6 +235,16 @@ class Product extends Model
     }
 
     public function isPublicVisible(): bool
+    {
+        return ! $this->isLinkPackage() && $this->hasActiveCatalogListing();
+    }
+
+    public function isLinkPackage(): bool
+    {
+        return $this->getAttribute('delivery_format') === OrderDeliveryFormat::LinkPackage->value;
+    }
+
+    public function hasActiveCatalogListing(): bool
     {
         return $this->is_active
             && ! $this->trashed()

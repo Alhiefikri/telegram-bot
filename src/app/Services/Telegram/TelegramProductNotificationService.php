@@ -31,7 +31,7 @@ class TelegramProductNotificationService
 
     public function notifyProductCreated(Product $product): array
     {
-        if (! $product->is_active) {
+        if (! $product->is_active || $product->isLinkPackage()) {
             return $this->skippedResult();
         }
 
@@ -66,7 +66,7 @@ class TelegramProductNotificationService
         ?int $availableAfter = null,
     ): array {
         $product = $product->fresh();
-        if (! $product || ! $product->is_active || $addedQuantity < 1) {
+        if (! $product || ! $product->is_active || $product->isLinkPackage() || $addedQuantity < 1) {
             return $this->skippedResult();
         }
 
@@ -150,7 +150,7 @@ class TelegramProductNotificationService
         $customerCursor = max(0, $customerCursor);
         $limit = max(1, $limit);
 
-        if (! $product || ! $product->is_active || $addedQuantity < 1) {
+        if (! $product || ! $product->is_active || $product->isLinkPackage() || $addedQuantity < 1) {
             return ['deliveries' => [], 'next_cursor' => $customerCursor, 'has_more' => false];
         }
         $availableStock = $availableAfter ?? $product->availableStock();
