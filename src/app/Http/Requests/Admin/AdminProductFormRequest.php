@@ -18,6 +18,12 @@ use InvalidArgumentException;
 
 abstract class AdminProductFormRequest extends FormRequest
 {
+    protected function canChangeLinkPackageApiSetting(): bool
+    {
+        return ! $this->exists('link_package_api_enabled')
+            || (bool) $this->user()?->role?->canManageCustomerApiAvailability();
+    }
+
     public function applyDeliverySettings(Product $product): void
     {
         $validated = $this->validated();
@@ -40,6 +46,8 @@ abstract class AdminProductFormRequest extends FormRequest
         }
         $product->delivery_format = $format;
         $product->link_package_origins = $format === OrderDeliveryFormat::LinkPackage->value ? $origins : null;
+        $product->link_package_api_enabled = $product->isLinkPackage()
+            && (bool) ($validated['link_package_api_enabled'] ?? $product->link_package_api_enabled);
     }
 
     /** @var list<string> */
@@ -345,6 +353,7 @@ abstract class AdminProductFormRequest extends FormRequest
             'manual_stock' => ['sometimes', 'boolean'],
             'delivery_format' => ['sometimes', Rule::enum(OrderDeliveryFormat::class)],
             'link_package_origins_input' => ['nullable', 'string', 'max:4096'],
+            'link_package_api_enabled' => ['sometimes', 'boolean'],
             'manual_stock_quantity' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'usage_guide_title' => ['nullable', 'string', 'max:160', 'required_with:usage_guide_url'],
             'usage_guide_url' => [

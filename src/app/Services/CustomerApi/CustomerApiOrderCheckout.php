@@ -91,7 +91,7 @@ final class CustomerApiOrderCheckout
             return $adopted->fresh(['orderItems', 'payments']);
         }
 
-        if (! Product::query()->publicVisible()->whereKey($request->productId)->exists()) {
+        if (! Product::query()->customerApiVisible($request->supportsLinkPackages)->whereKey($request->productId)->exists()) {
             throw new CustomerApiFailure(404, 'not_found', 'Resource not found.');
         }
 
@@ -113,6 +113,7 @@ final class CustomerApiOrderCheckout
                 $claim->preference_source,
             ),
             apiOrderClaimId: (string) $claim->getKey(),
+            supportsApiLinkPackages: $request->supportsLinkPackages,
         );
 
         // A concurrent identical attempt won the unique checkout key: our cart

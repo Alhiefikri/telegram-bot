@@ -159,6 +159,7 @@ class OrderCheckoutService
         ?BalanceCheckoutRequest $balanceRequest = null,
         ?string $apiOrderClaimId = null,
         ?StorefrontCheckoutAdmission $storefrontAdmission = null,
+        bool $supportsApiLinkPackages = false,
     ): Order {
         if ($balanceRequest !== null && $paymentIntent !== null) {
             throw new InvalidCheckout('A preference request cannot override an explicit payment rail.');
@@ -187,7 +188,7 @@ class OrderCheckoutService
         $preflight = $this->runPreflight($paymentIntent);
 
         return $this->retryCheckout(
-            fn () => $this->checkoutOnce($cart, $paymentIntent, $checkoutKey, $preflight, $termsVersion, $termsAcceptedAt, $resellerContext, $balanceRequest, $apiOrderClaimId, $storefrontAdmission),
+            fn () => $this->checkoutOnce($cart, $paymentIntent, $checkoutKey, $preflight, $termsVersion, $termsAcceptedAt, $resellerContext, $balanceRequest, $apiOrderClaimId, $storefrontAdmission, supportsApiLinkPackages: $supportsApiLinkPackages),
         );
     }
 
@@ -237,6 +238,7 @@ class OrderCheckoutService
         ?string $apiOrderClaimId = null,
         ?StorefrontCheckoutAdmission $storefrontAdmission = null,
         ?Customer $directCustomer = null,
+        bool $supportsApiLinkPackages = false,
     ): Order {
         if ($storefrontAdmission !== null) {
             if ($checkoutKey === null) {
@@ -353,7 +355,10 @@ class OrderCheckoutService
             throw new StorefrontCheckoutError('cart_quantity_update');
         }
 
-        $products = $this->inventory->lockedCheckoutProducts($items);
+        $products = $this->inventory->lockedCheckoutProducts(
+            $items,
+            $supportsApiLinkPackages && $lockedCart->origin === CartOrigin::Api && $apiOrderClaimId !== null && $balanceRequest !== null,
+        );
         if ($starsCustomer === null) {
             $this->supplierFulfillment->lockCheckoutResources($products);
         }

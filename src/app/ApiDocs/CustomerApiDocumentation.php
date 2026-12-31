@@ -261,6 +261,7 @@ final class CustomerApiDocumentation
                         'Optional Product Family filter as a positive id, combined with AND.', ['pattern' => '^[1-9][0-9]*$']),
                     self::query('available', 'string', 'Opsional. `true` atau `false` memfilter ketersediaan pembelian umum, bukan kecukupan stok untuk `quantity`; hilangkan untuk keduanya. Produk unlimited yang terlihat publik tetap masuk `available=true` walau stok lokal kosong.',
                         'Optional. `true` or `false` filters general purchase availability, not whether stock covers `quantity`; omit for both. Visible manual-unlimited Products are included with `available=true` even without local stock.', ['enum' => ['true', 'false']]),
+                    self::deliveryCapabilitiesHeader(),
                 ],
                 'request' => null,
                 'responses' => [
@@ -296,6 +297,7 @@ final class CustomerApiDocumentation
                         'Quantity to quote, 1 to 100. Default 1.', ['pattern' => '^(?:[1-9]|[1-9][0-9]|100)$', 'default' => '1']),
                     self::query('currency', 'string', 'Opsional. `IDR` atau `USD`. Menegaskan `USD` pada Produk tanpa harga dasar USD menghasilkan 422 `currency_unavailable`.',
                         'Optional. `IDR` or `USD`. Asserting `USD` on a Product without a base USD price returns 422 `currency_unavailable`.', ['enum' => ['IDR', 'USD']]),
+                    self::deliveryCapabilitiesHeader(),
                 ],
                 'request' => null,
                 'responses' => [
@@ -325,6 +327,7 @@ final class CustomerApiDocumentation
                     self::header('Idempotency-Key', 'Wajib. Kunci checkout yang stabil dan unik untuk satu niat pembelian, 1 sampai 128 karakter ASCII yang dapat dicetak. Jangan pernah memakai key baru untuk mengulang permintaan yang gagal atau kehilangan respons.',
                         'Required. A stable checkout key that is unique per purchase intent, 1 to 128 printable ASCII characters. Never use a new key to retry a failed or lost-response request.',
                         ['pattern' => '^[\\x20-\\x7E]{1,128}$']),
+                    self::deliveryCapabilitiesHeader(),
                 ],
                 'request' => [
                     'schema' => 'CreateOrderRequest',
@@ -549,6 +552,7 @@ final class CustomerApiDocumentation
                     'category', 'family', 'stock', 'quantity', 'quotes', 'input_requirements', 'metadata', 'informational'],
                 'description' => 'One publicly visible Product option. A Plan is this Product option, not a separate sellable entity.',
                 'properties' => [
+                    'delivery_format' => ['type' => 'string', 'const' => 'link_package', 'description' => 'Present only for an opted-in Link Package SKU.'],
                     'id' => self::stringId('Sellable Product id.'),
                     'name' => ['type' => 'string', 'description' => 'Store-owned Product name.'],
                     'plan_label' => ['type' => ['string', 'null'], 'description' => 'Plan label when the Product is an option inside a Product Family.'],
@@ -742,6 +746,13 @@ final class CustomerApiDocumentation
                 ],
             ],
             'DeliveryUnit' => [
+                'oneOf' => [
+                    ['$ref' => '#/components/schemas/AccountDeliveryUnit'],
+                    ['$ref' => '#/components/schemas/LinkPackageDeliveryUnit'],
+                ],
+                'description' => 'Render each released unit according to its format; a page can contain more than one format.',
+            ],
+            'AccountDeliveryUnit' => [
                 'type' => 'object',
                 'additionalProperties' => false,
                 'required' => ['id', 'product_id', 'number', 'format', 'text', 'email', 'password', 'access_method', 'access_value', 'reader_mail_link', 'tutorial'],
@@ -758,6 +769,31 @@ final class CustomerApiDocumentation
                     'access_value' => ['type' => ['string', 'null'], 'description' => 'Access value matching `access_method`.'],
                     'reader_mail_link' => ['type' => ['string', 'null'], 'description' => 'Supported mailbox reader link, when the unit provides one.'],
                     'tutorial' => ['type' => ['string', 'null'], 'description' => 'Item-specific tutorial, or the snapshotted delivery instruction.'],
+                ],
+            ],
+            'LinkPackageDeliveryUnit' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['id', 'product_id', 'order_item_id', 'product_name', 'number', 'format', 'links'],
+                'properties' => [
+                    'id' => self::stringId('Stable allocated unit id.'),
+                    'product_id' => self::stringId('Product id of the owning Order item.'),
+                    'order_item_id' => self::stringId('Order item id grouping related packages.'),
+                    'product_name' => ['type' => 'string', 'description' => 'Product name from the Order snapshot.'],
+                    'number' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Package number within this Order item.'],
+                    'format' => ['type' => 'string', 'const' => 'link_package', 'description' => 'A manually fulfilled activation link package.'],
+                    'links' => ['type' => 'array', 'minItems' => 1, 'maxItems' => 3, 'description' => 'Only available devices for this unit, in mobile, desktop, TV order.', 'items' => ['$ref' => '#/components/schemas/LinkPackageLink']],
+                    'note' => ['type' => 'string', 'maxLength' => 500, 'description' => 'Optional plain-text instructions for this unit.'],
+                ],
+            ],
+            'LinkPackageLink' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['device', 'label', 'url'],
+                'properties' => [
+                    'device' => ['type' => 'string', 'enum' => ['mobile', 'desktop', 'tv'], 'description' => 'Device that can open the link.'],
+                    'label' => ['type' => 'string', 'description' => 'Text to show on a button or hyperlink.'],
+                    'url' => ['type' => 'string', 'format' => 'uri', 'maxLength' => 2048, 'description' => 'Private HTTPS activation URL.'],
                 ],
             ],
             'DeliveryResult' => [
@@ -860,10 +896,20 @@ final class CustomerApiDocumentation
      * @param  array<string, mixed>  $schema
      * @return array<string, mixed>
      */
-    private static function header(string $name, string $id, string $en, array $schema = []): array
+    private static function header(string $name, string $id, string $en, array $schema = [], bool $required = true): array
     {
-        return ['name' => $name, 'in' => 'header', 'required' => true, 'type' => 'string',
+        return ['name' => $name, 'in' => 'header', 'required' => $required, 'type' => 'string',
             'schema' => $schema === [] ? ['type' => 'string'] : array_merge(['type' => 'string'], $schema),
             'description' => ['id' => $id, 'en' => $en]];
+    }
+
+    private static function deliveryCapabilitiesHeader(): array
+    {
+        return self::header(
+            'X-Delivery-Capabilities',
+            'Opsional. Kirim `link_package` untuk melihat dan membeli SKU Paket Link yang diaktifkan Owner. Tanpa kedua syarat, detail dan pembelian baru mengembalikan `404 not_found`.',
+            'Optional. Send `link_package` to see and buy Owner-enabled Link Package SKUs. Without both conditions, detail and new purchases return `404 not_found`.',
+            required: false,
+        );
     }
 }

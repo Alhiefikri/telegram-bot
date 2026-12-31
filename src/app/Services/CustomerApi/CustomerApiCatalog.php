@@ -20,14 +20,14 @@ final class CustomerApiCatalog
         'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation',
         'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note',
         'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount',
-        'reseller_usdt_price_amount', 'stock', 'reserved_stock',
+        'reseller_usdt_price_amount', 'stock', 'reserved_stock', 'delivery_format',
     ];
 
     public function __construct(private ProductQuantityPricing $pricing, private CatalogFamilyIconResolver $icons) {}
 
-    public function page(CustomerApiPrincipal $principal, array $filters): array
+    public function page(CustomerApiPrincipal $principal, array $filters, bool $supportsLinkPackages = false): array
     {
-        $query = $this->query()->where('products.id', '>', $filters['after']);
+        $query = $this->query($supportsLinkPackages)->where('products.id', '>', $filters['after']);
         foreach (['category_id', 'product_family_id'] as $field) {
             if (isset($filters[$field])) {
                 $query->where($field, $filters[$field]);
@@ -47,9 +47,9 @@ final class CustomerApiCatalog
             'pagination' => ['next_cursor' => $hasMore ? (string) $products->last()->id : null, 'has_more' => $hasMore]];
     }
 
-    public function detail(CustomerApiPrincipal $principal, int $id, int $quantity, ?string $currency): array
+    public function detail(CustomerApiPrincipal $principal, int $id, int $quantity, ?string $currency, bool $supportsLinkPackages = false): array
     {
-        $product = $this->query()->whereKey($id)->first();
+        $product = $this->query($supportsLinkPackages)->whereKey($id)->first();
         if ($product === null) {
             throw new CustomerApiFailure(404, 'not_found', 'Resource not found.');
         }
@@ -60,9 +60,9 @@ final class CustomerApiCatalog
         return ['data' => $this->serialize(collect([$product]), $quantity, $principal, failOnUnavailable: true)[0]];
     }
 
-    private function query(): Builder
+    private function query(bool $supportsLinkPackages): Builder
     {
-        return Product::query()->select(self::COLUMNS)->publicVisible()->withAvailability()->with([
+        return Product::query()->select(self::COLUMNS)->customerApiVisible($supportsLinkPackages)->withAvailability()->with([
             'category:id,name,slug,description',
             'family:id,name,slug,description,icon,custom_emoji_id',
             'quantityPriceTiers:id,product_id,minimum_quantity,price_amount,usdt_price_amount',
@@ -93,6 +93,7 @@ final class CustomerApiCatalog
 
             return [
                 'id' => (string) $product->id, 'name' => $product->name, 'plan_label' => $product->family_option_label,
+                ...($product->isLinkPackage() ? ['delivery_format' => $product->delivery_format] : []),
                 'description' => $product->description, 'description_ms' => $product->description_ms, 'description_en' => $product->description_en,
                 'icon' => $icons[$product->id]->icon, 'custom_emoji_id' => $icons[$product->id]->customEmojiId,
                 'category' => $product->category === null ? null : ['id' => (string) $product->category->id,

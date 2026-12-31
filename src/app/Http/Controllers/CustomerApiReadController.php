@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Customer;
 use App\Services\CustomerApi\CustomerApiCatalog;
+use App\Services\CustomerApi\CustomerApiDeliveryCapabilities;
 use App\Services\CustomerApi\CustomerApiFailure;
 use App\Services\CustomerApi\CustomerApiPrincipal;
 use App\Services\StoreBalance\StoreBalanceLedger;
@@ -51,7 +52,7 @@ final class CustomerApiReadController extends Controller
             $filters['available'] = $request->query('available');
         }
 
-        return response()->json($catalog->page($this->principal($request), $filters));
+        return response()->json($catalog->page($this->principal($request), $filters, CustomerApiDeliveryCapabilities::supportsLinkPackages($request)));
     }
 
     public function product(Request $request, string $id, CustomerApiCatalog $catalog): JsonResponse
@@ -64,7 +65,7 @@ final class CustomerApiReadController extends Controller
             throw $this->invalid();
         }
 
-        return response()->json($catalog->detail($this->principal($request), $id, $quantity, $currency));
+        return response()->json($catalog->detail($this->principal($request), $id, $quantity, $currency, CustomerApiDeliveryCapabilities::supportsLinkPackages($request)));
     }
 
     private function principal(Request $request): CustomerApiPrincipal

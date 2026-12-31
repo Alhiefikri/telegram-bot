@@ -12,7 +12,7 @@ interface InventoryLedger
 
     public function assertCartProductAvailable(Product $product, int $quantity, int $cartId): void;
 
-    public function lockedCheckoutProducts(Collection $items): Collection;
+    public function lockedCheckoutProducts(Collection $items, bool $supportsApiLinkPackages = false): Collection;
 
     public function orderInventoryState(Order $order): array;
 

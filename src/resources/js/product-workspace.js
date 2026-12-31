@@ -15,6 +15,7 @@ const detailFields = [
   "usage_guide_url",
   "delivery_format",
   "link_package_origins_input",
+  "link_package_api_enabled",
   "unique_credential_email",
   "manual_unlimited",
 ];
@@ -68,6 +69,9 @@ export function basisPointsToPercent(value) {
 function formsFor(workspace) {
   const detail = pick(workspace.product, detailFields);
   detail.delivery_format ||= "account";
+  detail.link_package_api_enabled = Boolean(
+    workspace.product?.link_package_api_enabled
+  );
   detail.unique_credential_email = Boolean(
     workspace.product?.unique_credential_email
   );
@@ -397,6 +401,12 @@ export default function productWorkspace(
         body.workspace_version = this.workspace.versions[form];
         body._method = "PATCH";
         if (form === "detail") {
+          if (
+            body.link_package_api_enabled ===
+            this.saved.detail.link_package_api_enabled
+          ) {
+            delete body.link_package_api_enabled;
+          }
           if (!body.manual_stock || body.manual_stock_quantity === "") {
             delete body.manual_stock_quantity;
             delete body.manual_stock_expected;

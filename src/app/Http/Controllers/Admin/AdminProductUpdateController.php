@@ -59,7 +59,7 @@ class AdminProductUpdateController extends Controller
                 $auditFields = ['category_id', 'name', 'icon', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'featured_rank', 'stock', 'reserved_stock'];
                 $auditFields[] = 'telegram_plan_button_label';
                 $auditFields[] = 'manual_stock';
-                $auditFields = [...$auditFields, 'delivery_format', 'link_package_origins'];
+                $auditFields = [...$auditFields, 'delivery_format', 'link_package_origins', 'link_package_api_enabled'];
                 $oldValues = $locked->only($auditFields);
                 $wasManualUnlimited = $locked->manual_unlimited;
                 $wasAvailable = $locked->isPublicVisible() && $locked->availableStock() > 0;

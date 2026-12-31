@@ -39,7 +39,7 @@ final class AdminProductWorkspaceData
     {
         $values = $product->only(self::SECTIONS[$section]);
         if ($section === 'detail') {
-            $values += $product->only(['delivery_format', 'link_package_origins']);
+            $values += $product->only(['delivery_format', 'link_package_origins', 'link_package_api_enabled']);
         }
         if ($section === 'price') {
             $values['quantity_price_tiers'] = $priceTiers;
@@ -55,6 +55,7 @@ final class AdminProductWorkspaceData
         $data = $product->only(['id', ...$fields]);
         $data['delivery_format'] = $product->delivery_format;
         $data['link_package_origins_input'] = implode("\n", $product->link_package_origins ?? []);
+        $data['link_package_api_enabled'] = $product->link_package_api_enabled;
         $data['usdt_price_amount'] = $this->usdt($product->usdt_price_amount);
         $data['reseller_usdt_price_amount'] = $this->usdt($product->reseller_usdt_price_amount);
         $priceTiers = $this->tiers->snapshot($product);

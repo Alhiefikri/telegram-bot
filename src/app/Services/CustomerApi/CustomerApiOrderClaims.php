@@ -151,7 +151,7 @@ final class CustomerApiOrderClaims
                 if ($this->find($principal->customerId, $request->idempotencyKey) !== null) {
                     return null;
                 }
-                if (! Product::query()->publicVisible()->whereKey($request->productId)->exists()) {
+                if (! Product::query()->customerApiVisible($request->supportsLinkPackages)->whereKey($request->productId)->exists()) {
                     throw new CustomerApiFailure(404, 'not_found', 'Resource not found.');
                 }
 

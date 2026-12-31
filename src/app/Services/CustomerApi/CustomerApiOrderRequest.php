@@ -28,6 +28,7 @@ final readonly class CustomerApiOrderRequest
         public ?BalancePaymentPreference $preferenceOverride,
         public ?int $expectedIdrTotal,
         public ?int $expectedUsdTotalMicro,
+        public bool $supportsLinkPackages,
     ) {}
 
     public static function fromRequest(Request $request): self
@@ -70,11 +71,13 @@ final readonly class CustomerApiOrderRequest
             $preference === null ? null : BalancePaymentPreference::from($preference),
             $idrTotal,
             $usdTotalMicro,
+            CustomerApiDeliveryCapabilities::supportsLinkPackages($request),
         );
     }
 
     public function fingerprint(): string
     {
+        // Delivery capability gates new purchases, not recovery of accepted claims.
         return hash('sha256', json_encode([
             'v' => 1,
             'operation' => CustomerApiOrderClaim::OPERATION_CREATE_ORDER,

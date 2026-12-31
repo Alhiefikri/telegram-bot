@@ -79,9 +79,16 @@
                             </label>
                             <label x-show="draft.detail.delivery_format === 'link_package'">Origin HTTPS penerbit (satu per baris)
                                 <textarea name="link_package_origins_input" x-model="draft.detail.link_package_origins_input" maxlength="4096" rows="3" spellcheck="false"></textarea>
-                                <small>Gunakan Input Manual (stok terbatas). Penjualan Paket Link belum dibuka di kanal mana pun.</small>
+                                <small>Gunakan Input Manual (stok terbatas).</small>
                                 <span class="workspace-field-error" x-text="error('detail', 'link_package_origins_input')"></span>
                             </label>
+                            @if (auth()->user()?->role?->canManageCustomerApiAvailability())
+                                <label x-show="draft.detail.delivery_format === 'link_package'">
+                                    <input type="checkbox" x-model="draft.detail.link_package_api_enabled">
+                                    Jual lewat API reseller (aktifkan setelah rilis Store Bot)
+                                    <span class="workspace-field-error" x-text="error('detail', 'link_package_api_enabled')"></span>
+                                </label>
+                            @endif
                             <label x-show="draft.detail.manual_stock">
                                 Jumlah stok (termasuk unit yang sedang ditahan)
                                 <input type="number" name="manual_stock_quantity" min="0" step="1" max="2147483647" x-model="draft.detail.manual_stock_quantity" x-bind:placeholder="'Saat ini: ' + workspace.stock.stock" x-bind:aria-invalid="Boolean(error('detail', 'manual_stock_quantity'))">

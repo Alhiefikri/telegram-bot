@@ -87,13 +87,19 @@ class StorefrontApiDocsTest extends TestCase
             ->assertSee('Commit the claim before sending; only the worker that acquired it can send.', false)
             ->assertSee('do not automatically take over the claim or resend', false)
             ->assertSee('unit_count: (.units | length)', false)
+            ->assertSee('X-Delivery-Capabilities: link_package', false)
+            ->assertSee('"state": "not_ready"', false)
+            ->assertSee('https://activation.example.test/mobile/package-1', false)
             ->assertDontSee('console.log(unit.number, unit.format, unit.text)', false);
         $schema = $this->get('/api-docs/openapi.json')->assertOk();
         $schema->assertJsonPath('components.schemas.ProductStock.properties.available.type', ['integer', 'null'])
-            ->assertJsonPath('components.schemas.ProductStock.required', ['available', 'is_available', 'quantity_available']);
+            ->assertJsonPath('components.schemas.ProductStock.required', ['available', 'is_available', 'quantity_available'])
+            ->assertJsonPath('components.schemas.LinkPackageDeliveryUnit.properties.format.const', 'link_package');
         $openapi = $schema->json();
         $parameter = collect($openapi['paths']['/api/v1/products']['get']['parameters'])->firstWhere('name', 'available');
         $this->assertStringContainsString('even without local stock', $parameter['description']);
+        $capability = collect($openapi['paths']['/api/v1/orders']['post']['parameters'])->firstWhere('name', 'X-Delivery-Capabilities');
+        $this->assertFalse($capability['required']);
         $this->assertStringContainsString('no delivery webhook', $openapi['paths']['/api/v1/orders/{id}/delivery']['get']['responses'][200]['description']);
     }
 

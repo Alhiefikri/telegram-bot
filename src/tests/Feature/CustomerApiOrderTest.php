@@ -6,7 +6,9 @@ use App\Enums\BalancePaymentPreference;
 use App\Enums\CartOrigin;
 use App\Enums\CartStatus;
 use App\Enums\InventoryMovementType;
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\PaymentStatus;
+use App\Enums\UserRole;
 use App\Exceptions\InvalidCartState;
 use App\Http\Controllers\CustomerApiOrderController;
 use App\Models\Cart;
@@ -16,11 +18,14 @@ use App\Models\InventoryMovement;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductStockItem;
+use App\Models\User;
+use App\Services\Admin\AdminProductWorkspaceData;
 use App\Services\CartService;
 use App\Services\CustomerApi\CustomerApiCredentials;
 use App\Services\CustomerApi\CustomerApiFailure;
 use App\Services\CustomerApi\CustomerApiOrders;
 use App\Services\CustomerApi\CustomerApiPrincipal;
+use App\Services\OrderLifecycle;
 use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Telegram\StockNotificationDeliveryPipeline;
 use App\Services\Telegram\TelegramProductNotificationService;
@@ -28,14 +33,19 @@ use App\Services\UsdtBalance\CustomerUsdtBalanceLedger;
 use App\Services\UsdtBalance\UsdtMicroAmount;
 use App\Services\UsdtBalance\VerifiedUsdtFunding;
 use App\Storefront\StorefrontGuestCart;
+use Illuminate\Cache\RedisStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use LogicException;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\LinkPackageInvoice;
 use Tests\TestCase;
 
 final class CustomerApiOrderTest extends TestCase
@@ -58,6 +68,141 @@ final class CustomerApiOrderTest extends TestCase
         $this->customer->forceFill(['balance_payment_preference' => BalancePaymentPreference::UsdFirst])->save();
         $credentials = app(CustomerApiCredentials::class);
         $this->principal = $credentials->authenticate('Bearer '.$credentials->generate($this->customer)->takeSecret());
+    }
+
+    public static function packageOrders(): array
+    {
+        return ['two packages and refund' => [false], 'mixed with legacy and retirement' => [true]];
+    }
+
+    #[DataProvider('packageOrders')]
+    public function test_link_package_opt_in_checkout_and_owned_delivery(bool $mixed): void
+    {
+        $this->enableCustomerApi();
+        $connection = Mockery::mock();
+        $connection->shouldReceive('eval')->andReturn([1, 120, 119, 2000000000, 0]);
+        $store = Mockery::mock(RedisStore::class)->makePartial();
+        $store->shouldReceive('connection')->andReturn($connection);
+        $store->shouldReceive('getPrefix')->andReturn('package:');
+        Cache::extend('package', fn () => new Repository($store));
+        config(['cache.stores.package' => ['driver' => 'package'], 'cache.limiter' => 'package']);
+        $keys = app(CustomerApiCredentials::class);
+        $customer = Customer::factory()->create();
+        app(CustomerUsdtBalanceLedger::class)->creditVerifiedTopUp($customer,
+            new VerifiedUsdtFunding($customer->id, UsdtMicroAmount::fromUnits(10_000_000), 'package-funding', 'package-receipt', 'v1'), 'package-funding');
+        $auth = ['Authorization' => 'Bearer '.$keys->generate($customer)->takeSecret()];
+        $optIn = $auth + ['X-Delivery-Capabilities' => 'future_format, link_package'];
+        $legacy = Product::factory()->create(['stock' => 1, 'manual_stock' => true]);
+        $product = Product::factory()->create([
+            'delivery_format' => OrderDeliveryFormat::LinkPackage->value,
+            'link_package_origins' => [LinkPackageInvoice::ORIGIN],
+            'stock' => 2, 'manual_stock' => true, 'usdt_price_amount' => 2_000_000,
+        ]);
+        $sku = "/api/v1/products/{$product->id}";
+        $checkout = ['product_id' => (string) $product->id, 'quantity' => 2, 'preference' => 'usd_only', 'expected_totals' => ['USD' => '4']];
+        $key = ['Idempotency-Key' => 'fixture-package'];
+        $this->get($sku, $optIn)->assertJsonPath('error.code', 'not_found')->assertNotFound();
+        $this->postJson('/api/v1/orders', $checkout, $optIn + $key)->assertJsonPath('error.code', 'not_found')->assertNotFound();
+
+        $update = route('admin.products.update', $product);
+        $settings = [
+            'workspace_section' => 'detail',
+            'workspace_version' => app(AdminProductWorkspaceData::class)->version($product->fresh(), 'detail'),
+            'link_package_api_enabled' => true,
+        ];
+        $this->actingAs(User::factory()->create(['role' => UserRole::Admin]))->patchJson($update, $settings)->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]))->patchJson($update, $settings)
+            ->assertOk()->assertJsonPath('workspace.product.link_package_api_enabled', true);
+        $this->get('/api/v1/products', $auth)->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', (string) $legacy->id)->assertJsonMissingPath('data.0.delivery_format');
+        $this->get('/api/v1/products', $optIn)->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.1.delivery_format', 'link_package');
+        $this->get($sku, $auth + ['X-Delivery-Capabilities' => 'not_link_package'])->assertNotFound();
+        $this->get($sku, $optIn)->assertOk()->assertJsonPath('data.delivery_format', 'link_package');
+        $this->get(route('storefront.products.show', $product))->assertNotFound();
+        $this->postJson('/api/v1/orders', $checkout, $auth + $key)->assertNotFound();
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
+        $this->assertSame(2, $product->fresh()->stock);
+
+        $id = $this->postJson('/api/v1/orders', $checkout, $optIn + $key)->assertCreated()
+            ->assertJsonPath('data.payment_status', 'paid')->assertJsonPath('data.status', 'processing')->json('data.id');
+        $order = Order::findOrFail($id);
+        $item = $order->orderItems()->sole();
+        $this->assertTrue($item->isLinkPackage());
+        $this->assertSame(0, $product->fresh()->stock);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 2);
+
+        // The public create contract remains single-SKU; seed an already allocated
+        // legacy item to exercise recovery of an owned mixed-format Order.
+        if ($mixed) {
+            $account = $order->orderItems()->create([
+                'product_id' => $legacy->id, 'product_name' => $legacy->name, 'quantity' => 1, 'local_quantity' => 1,
+                'unit_price' => $legacy->price_amount, 'subtotal' => $legacy->price_amount,
+            ]);
+            $account->stockItems()->create(['product_id' => $legacy->id, 'secret' => 'buyer@example.test | fixture-password', 'is_order_only' => true]);
+        }
+        $delivery = "/api/v1/orders/$id/delivery";
+        $this->get($delivery, $auth)->assertOk()->assertJsonPath('data.state', 'not_ready')
+            ->assertJsonPath('data.progress.state', 'review')->assertJsonPath('data.units', []);
+
+        $reviewRoute = route('admin.manual-fulfillment-reviews.link-packages', $order->manualFulfillmentReviews()->sole());
+        $inputs = LinkPackageInvoice::inputs($order);
+        if ($mixed) {
+            unset($inputs[$account->id]);
+        }
+        unset($inputs[$item->id]['units'][2]['note']);
+        $preview = $this->postJson($reviewRoute, ['operation' => 'preview', 'items' => $inputs])->assertOk();
+        $this->postJson($reviewRoute, ['operation' => 'confirm', 'items' => $inputs, 'confirmation' => $preview->json('confirmation')])
+            ->assertOk()->assertDontSee('fixture-link');
+
+        $this->patchJson($update, array_replace($settings, [
+            'workspace_version' => app(AdminProductWorkspaceData::class)->version($product->fresh(), 'detail'),
+            'link_package_api_enabled' => false,
+        ]))->assertOk()->assertJsonPath('workspace.product.link_package_api_enabled', false);
+        $this->get($sku, $optIn)->assertNotFound();
+        $this->postJson('/api/v1/orders', $checkout, $auth + $key)->assertOk()
+            ->assertJsonPath('idempotent_replay', true)->assertJsonPath('data.id', $id);
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 2);
+
+        $counts = fn () => array_map(fn (string $table) => DB::table($table)->count(),
+            ['orders', 'payments', 'customer_usdt_balance_entries', 'inventory_movements', 'product_stock_items', 'supplier_purchases']);
+        $before = $counts();
+        $all = $this->get($delivery, $auth)->assertOk()->assertJsonPath('data.state', 'ready')->json('data.units');
+        $packages = array_slice($all, (int) $mixed);
+        $this->assertCount(2, $packages);
+        $this->assertSame([1, 2], array_column($packages, 'number'));
+        $this->assertSame([
+            ['device' => 'mobile', 'label' => 'HP', 'url' => LinkPackageInvoice::ORIGIN.'/hp/fixture-link-1'],
+            ['device' => 'tv', 'label' => 'TV', 'url' => LinkPackageInvoice::ORIGIN.'/tv/fixture-link-1'],
+        ], $packages[0]['links']);
+        $this->assertSame('Buka di aplikasi.', $packages[0]['note']);
+        $this->assertArrayNotHasKey('note', $packages[1]);
+        $this->assertNotSame($packages[0]['links'], $packages[1]['links']);
+        foreach ($packages as $unit) {
+            $this->assertSame('link_package', $unit['format']);
+            $this->assertSame([], array_intersect(['text', 'email', 'password', 'access_method', 'access_value'], array_keys($unit)));
+        }
+        if ($mixed) {
+            $this->assertSame('legacy', $all[0]['format']);
+            $this->assertArrayHasKey('text', $all[0]);
+        }
+        $first = $this->get($delivery.'?limit=1', $auth)->assertOk()->assertJsonPath('data.state', 'ready');
+        $cursor = $first->json('data.pagination.next_cursor');
+        $next = $delivery.'?limit=2&cursor='.$cursor;
+        $this->get($next, $auth)->assertOk()->assertJsonPath('data.units', array_slice($all, 1))
+            ->assertJsonPath('data.pagination.has_more', false);
+        $other = Customer::factory()->create();
+        $this->get($delivery, ['Authorization' => 'Bearer '.$keys->generate($other)->takeSecret()])->assertNotFound();
+        $this->assertSame($before, $counts());
+
+        if ($mixed) {
+            ProductStockItem::findOrFail($packages[0]['id'])->update(['retired_at' => now()]);
+        } else {
+            app(OrderLifecycle::class)->applyPaymentRefunded($order->payments()->sole());
+        }
+        $this->get($next, $auth)->assertOk()->assertJsonPath('data.state', 'not_ready')->assertJsonPath('data.units', []);
     }
 
     public function test_manual_unlimited_checkout_and_recovery_offer_support_without_credentials(): void

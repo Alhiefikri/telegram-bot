@@ -40,21 +40,24 @@ final class CredentialDeliveryPresentation
         return $this->project($order, $accountOffset);
     }
 
-    /**
-     * Project an eligible Order sequentially until the caller declines an account.
-     * The declined account is the last one decrypted; later accounts are untouched.
-     *
-     * @param  callable(CredentialDeliveryAccount, ProductStockItem, array): bool  $include
-     */
-    public function forOrderUntil(Order $order, callable $include, int $accountOffset = 0): CredentialDelivery
+    /** Project one allocation after the caller has checked release under the Order lock. */
+    public function forReleasedAllocation(OrderItem $item, ProductStockItem $stock, int $number): CredentialDeliveryAccount|LinkPackageDeliveryUnit
     {
-        $order->loadMissing(['customer', 'payments', 'orderItems.stockItems.supplierAccountUnit', 'orderItems.product']);
+        if ($item->isLinkPackage()) {
+            if (! $stock->is_order_only || $this->format($stock) !== CredentialFormat::LinkPackage) {
+                throw new \InvalidArgumentException('Link package allocation is invalid.');
+            }
 
-        if ($this->eligibility->rejectionReason($order) !== null) {
-            return CredentialDelivery::empty();
+            return new LinkPackageDeliveryUnit(
+                (string) $stock->id, (string) $item->id, $item->product_name, $number,
+                LinkPackagePayload::fromArray($stock->credential_payload),
+            );
+        }
+        if ($this->format($stock) === CredentialFormat::LinkPackage) {
+            throw new \InvalidArgumentException('Account allocation is invalid.');
         }
 
-        return $this->project($order, $accountOffset, $include);
+        return $this->account($stock, $stock->supplierAccountUnit?->unit_number ?? $number, $this->defaultTutorial($item));
     }
 
     public function present(Order $order, ?Payment $payment = null): CredentialDelivery
@@ -97,13 +100,7 @@ final class CredentialDeliveryPresentation
                         continue;
                     }
                     foreach ($stock as $index => $allocation) {
-                        if (! $allocation->is_order_only || $allocation->safeCredentialFormat() !== CredentialFormat::LinkPackage) {
-                            return [];
-                        }
-                        $units[] = new LinkPackageDeliveryUnit(
-                            (string) $allocation->id, (string) $item->id, $item->product_name, $index + 1,
-                            LinkPackagePayload::fromArray($allocation->credential_payload),
-                        );
+                        $units[] = $this->forReleasedAllocation($item, $allocation, $index + 1);
                     }
                 }
 
@@ -138,12 +135,11 @@ final class CredentialDeliveryPresentation
         }
     }
 
-    private function project(Order $order, int $accountOffset = 0, ?callable $include = null): CredentialDelivery
+    private function project(Order $order, int $accountOffset = 0): CredentialDelivery
     {
         try {
             $groups = [];
             $usageGuides = $this->usageGuides->forOrder($order);
-            $stopped = false;
             foreach ($order->orderItems->sortBy('id')->values() as $item) {
                 $accounts = [];
                 foreach ($item->stockItems->sortBy('id')->values() as $index => $stockItem) {
@@ -151,18 +147,10 @@ final class CredentialDeliveryPresentation
                         continue;
                     }
                     $account = $this->account($stockItem, $stockItem->supplierAccountUnit?->unit_number ?? $accountOffset + $index + 1, $this->defaultTutorial($item));
-                    if ($include !== null && ! $include($account, $stockItem, $usageGuides)) {
-                        $stopped = true;
-                        break;
-                    }
                     $accounts[] = $account;
                 }
 
                 if ($accounts === []) {
-                    if ($stopped) {
-                        break;
-                    }
-
                     continue;
                 }
 
@@ -174,9 +162,6 @@ final class CredentialDeliveryPresentation
                     productIcon: $item->product_icon,
                     productCustomEmojiId: $item->product_custom_emoji_id,
                 );
-                if ($stopped) {
-                    break;
-                }
             }
 
             return new CredentialDelivery(

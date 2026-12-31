@@ -42,6 +42,50 @@ const unitPrice = usd?.eligible === true ? usd.effective_unit : null;
 ```
 MD;
 
+        $linkPackageExamples = <<<'MD'
+**Review · HTTP 200**
+
+```json
+{
+  "data": {
+    "id": "9a1f0c52-9d3f-4de0-9b7a-3ccf0f2c9d10",
+    "state": "not_ready",
+    "progress": {"state": "review", "ordered_units": 2, "allocated_units": 0, "released_units": 0, "processing": false, "review_required": true},
+    "units": [],
+    "usage_guides": [],
+    "pagination": {"next_cursor": null, "has_more": false}
+  }
+}
+```
+
+**Ready · HTTP 200**
+
+```json
+{
+  "data": {
+    "id": "9a1f0c52-9d3f-4de0-9b7a-3ccf0f2c9d10",
+    "state": "ready",
+    "progress": {"state": "complete", "ordered_units": 2, "allocated_units": 2, "released_units": 2, "processing": false, "review_required": false},
+    "units": [
+      {
+        "id": "101", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 1,
+        "format": "link_package",
+        "links": [{"device": "mobile", "label": "HP", "url": "https://activation.example.test/mobile/package-1"}],
+        "note": "Open the link on your phone."
+      },
+      {
+        "id": "102", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 2,
+        "format": "link_package",
+        "links": [{"device": "tv", "label": "TV", "url": "https://activation.example.test/tv/package-2"}]
+      }
+    ],
+    "usage_guides": [],
+    "pagination": {"next_cursor": null, "has_more": false}
+  }
+}
+```
+MD;
+
         return [
             $this->section('quickstart', 'Mulai cepat', 'Quickstart', <<<'MD'
 **Tampilkan katalog dan harga USD.** Jalankan GET dengan `CUSTOMER_API_KEY` dari backend. GET ini tidak membuat pesanan atau mendebit saldo.
@@ -118,6 +162,22 @@ MD, <<<'MD'
 
 Before forwarding to the buyer, atomically claim each unit by `(API order ID, units[].id)`. Commit the claim before sending; only the worker that acquired it can send. If delivery is uncertain, do not automatically take over the claim or resend; reconcile first. Use `refund.state` to track refunds; `refunded` means fully refunded. The API does not return a Recovery Key.
 MD),
+
+            $this->section('link-package', 'Paket Link', 'Link Packages', <<<'MD'
+Setelah Owner mengaktifkan SKU, kirim `X-Delivery-Capabilities: link_package` pada daftar/detail produk dan checkout. Gunakan header yang sama saat melanjutkan katalog. SKU ini memiliki `delivery_format: "link_package"`. Tanpa opt-in atau aktivasi Owner, SKU disembunyikan dan detail/pembelian langsung mengembalikan `404`. Produk akun lama tidak memerlukan header. Pesanan yang sudah diterima tetap dapat dipulihkan dengan key dan body yang sama; baca status/pengiriman tanpa header ini.
+
+Saat `GET /api/v1/orders/{id}/delivery` mengembalikan `not_ready` dan `progress.review_required: true`, beri tahu pembeli bahwa akses sedang disiapkan. Cek pesanan yang sama dengan jeda yang makin panjang dan ikuti `Retry-After`; jangan beli ulang. Hubungi support dengan invoice yang sama bila perlu. Setelah siap, ambil `pagination.next_cursor` selama `has_more: true`. Status berlaku untuk seluruh pesanan; pencabutan akses menghentikan pelepasan pada halaman berikutnya.
+
+Pilih cara render berdasarkan `units[].format`. Untuk `link_package`, kelompokkan per `units[].id`: buat tombol atau tautan teks dengan `label` sebagai teks dan `url` sebagai tujuan. Tampilkan `note` sebagai teks biasa jika ada. Unit `legacy` dan `structured_account` pada halaman yang sama tetap memakai format lama. Kirim link hanya kepada pembeli yang sesuai dan jangan catat URL ke log.
+MD
+                ."\n\n".$linkPackageExamples, <<<'MD'
+Once the Owner enables a SKU, send `X-Delivery-Capabilities: link_package` on product list/detail and checkout. Keep the header on subsequent catalog pages. These SKUs carry `delivery_format: "link_package"`. Without opt-in or Owner enablement, the SKU is hidden and direct lookups or new purchases return `404`. Legacy account SKUs do not require the header. Accepted orders can still be recovered with the same key and body; status and delivery reads do not require this header.
+
+When `GET /api/v1/orders/{id}/delivery` returns `not_ready` with `progress.review_required: true`, tell the buyer their access is being prepared. Check the same order with increasing delays and honor `Retry-After`; do not buy again. Contact support with the same invoice if needed. Once ready, pass `pagination.next_cursor` while `has_more: true`. State describes the whole order; revocation stops further release.
+
+Render each unit according to `units[].format`. For `link_package`, group by `units[].id`: use `label` as button or hyperlink text and `url` as the destination. Display `note` as plain text if present. Render `legacy` and `structured_account` units on the same page as before. Send links only to the intended buyer and keep URLs out of logs.
+MD
+                ."\n\n".$linkPackageExamples),
 
             $this->section('errors', 'Penanganan error', 'Handling errors', <<<'MD'
 Baca `error.code` untuk menentukan tindakan, bukan teks `error.message`. Saat menghubungi dukungan, sertakan `X-Request-ID`. Jangan sertakan API key atau kredensial hasil pembelian.
