@@ -68,7 +68,7 @@ final class TelegramOutboundEffectReviewProjection
 
     private function receipt(TelegramOutboundEffect $effect, CarbonInterface $at): void
     {
-        if (! in_array($effect->effect_group_key, [
+        if (($effect->outcome_metadata['link_package_pending'] ?? false) || ! in_array($effect->effect_group_key, [
             TelegramOutboundEffectService::receiptEffectGroupKey((string) $effect->source_id),
             TelegramOutboundEffectService::receiptTextFallbackEffectGroupKey((string) $effect->source_id),
             TelegramOutboundEffectService::legacyReceiptEffectGroupKey((string) $effect->source_id),

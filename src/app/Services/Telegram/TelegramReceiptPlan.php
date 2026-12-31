@@ -69,6 +69,11 @@ final readonly class TelegramReceiptPlan
         return $this->documents[$sequence - $this->firstDocumentSequence] ?? throw new LogicException('Telegram receipt document is unavailable.');
     }
 
+    public function hasDocumentAt(int $sequence): bool
+    {
+        return isset($this->documents[$sequence - $this->firstDocumentSequence]);
+    }
+
     public function usesCopyableCredentials(): bool
     {
         return $this->copyableCredentials;

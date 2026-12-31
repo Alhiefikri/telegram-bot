@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use Database\Factories\OrderFactory;
@@ -77,6 +78,13 @@ class Order extends Model
     public function orderItems()
     {
         return $this->hasMany(OrderItem::class);
+    }
+
+    public function hasLinkPackages(): bool
+    {
+        return $this->relationLoaded('orderItems')
+            ? $this->orderItems->contains(fn (OrderItem $item): bool => $item->isLinkPackage())
+            : $this->orderItems()->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)->exists();
     }
 
     public function payments()

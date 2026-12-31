@@ -359,6 +359,7 @@ final class AdminDashboardProductsData
                         'deliveryFormat' => $product->delivery_format,
                         'linkPackageOrigins' => implode("\n", $product->link_package_origins ?? []),
                         'linkPackageApiEnabled' => $product->link_package_api_enabled,
+                        'linkPackageStoreBotEnabled' => $product->link_package_store_bot_enabled,
                         'telegramImageUrl' => $telegramImageUrl,
                         'telegramChannelImageUrl' => $telegramChannelImageUrl,
                         'imageUrl' => $imageUrl,

@@ -2598,7 +2598,7 @@ class TelegramOutboundEffectService
         $first = null;
         for ($sequence = 1; $sequence <= $unitCount; $sequence++) {
             $unit = $plan->textUnit($sequence);
-            $document = $plan->usesDocument() && ($template === self::TEMPLATE_RECEIPT_TEXT || $sequence > 1);
+            $document = $plan->hasDocumentAt($sequence);
             $metadata = [
                 ...$planMetadata,
                 'contains_credentials' => $unit->containsCredentials(),
@@ -2606,7 +2606,11 @@ class TelegramOutboundEffectService
                 'unit_role' => 'receipt_chunk',
                 'receipt_chunk_index' => $sequence - 1,
             ];
-            $metadata['receipt_actions_version'] = self::RECEIPT_ACTIONS_OPT_IN_VERSION;
+            if ($order->hasLinkPackages()) {
+                $metadata['link_package_pending'] = $order->order_status === OrderStatus::Processing;
+            } else {
+                $metadata['receipt_actions_version'] = self::RECEIPT_ACTIONS_OPT_IN_VERSION;
+            }
             if ($document) {
                 $metadata['attachment_type'] = 'document';
                 $metadata['attachment_present'] = true;
@@ -2922,6 +2926,8 @@ class TelegramOutboundEffectService
         return $order->payment_status === PaymentStatus::Paid
             && in_array($order->order_status, [OrderStatus::PendingPayment, OrderStatus::Processing, OrderStatus::Completed], true)
             && $customer?->telegram_id !== null
+            && (! $order->hasLinkPackages() || ($order->api_order_claim_id === null
+                && preg_match('/\A[1-9][0-9]*\z/D', (string) $customer->telegram_id) === 1))
             && ! app(SupplierFulfillmentService::class)->hasExternalHandoff($order)
             && ! app(SupplierFulfillmentService::class)->hasPending($order)
             && $this->manualReceiptReady($order);
@@ -2929,6 +2935,10 @@ class TelegramOutboundEffectService
 
     public function manualReceiptReady(Order $order): bool
     {
+        if ($order->hasLinkPackages() && $order->order_status !== OrderStatus::Completed) {
+            return TelegramLinkPackageDelivery::awaitingAccess($order);
+        }
+
         if (ManualFulfillmentReview::query()->where('order_id', $order->getKey())
             ->where(fn ($review) => $review->whereIn('reason', ManualFulfillmentReview::DEFERRED_CREDENTIAL_REASONS)
                 ->orWhere('state', ManualFulfillmentReview::STATE_REFUND_UNCERTAIN))
@@ -2944,19 +2954,22 @@ class TelegramOutboundEffectService
 
     private function manualReceiptSnapshot(Order $order): ?array
     {
-        if (! $order->orderItems()->where('manual_unlimited', true)->exists()) {
+        if (! $order->hasLinkPackages() && ! $order->orderItems()->where('manual_unlimited', true)->exists()) {
             return null;
         }
 
-        return $order->orderItems()->with(['stockItems' => fn ($query) => $query->orderBy('id')])
+        $items = $order->orderItems()->with(['stockItems' => fn ($query) => $query->orderBy('id')])
             ->orderBy('id')->get()
             ->map(fn ($item): array => [(string) $item->getKey(), $item->stockItems->modelKeys()])
             ->all();
+
+        return [$order->order_status, $items];
     }
 
     private function manualReceiptPlanMatches(Order $order, ?TelegramReceiptPlan $plan): bool
     {
-        if ($plan === null || ! $order->orderItems()->where('manual_unlimited', true)->exists()) {
+        if ($plan === null || TelegramLinkPackageDelivery::awaitingAccess($order)
+            || ! $order->orderItems()->where('manual_unlimited', true)->exists()) {
             return true;
         }
 
@@ -3012,6 +3025,7 @@ class TelegramOutboundEffectService
     private function receiptTxtDownloadEligible(Order $order, ?Customer $customer): bool
     {
         return trim((string) $customer?->telegram_id) !== ''
+            && ($order->api_order_claim_id === null || ! $order->hasLinkPackages())
             && $this->credentialEligibility->allows($order, $customer);
     }
 

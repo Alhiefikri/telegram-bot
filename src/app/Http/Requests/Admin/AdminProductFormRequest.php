@@ -18,9 +18,9 @@ use InvalidArgumentException;
 
 abstract class AdminProductFormRequest extends FormRequest
 {
-    protected function canChangeLinkPackageApiSetting(): bool
+    protected function canChangeLinkPackageChannelSettings(): bool
     {
-        return ! $this->exists('link_package_api_enabled')
+        return (! $this->exists('link_package_api_enabled') && ! $this->exists('link_package_store_bot_enabled'))
             || (bool) $this->user()?->role?->canManageCustomerApiAvailability();
     }
 
@@ -48,6 +48,8 @@ abstract class AdminProductFormRequest extends FormRequest
         $product->link_package_origins = $format === OrderDeliveryFormat::LinkPackage->value ? $origins : null;
         $product->link_package_api_enabled = $product->isLinkPackage()
             && (bool) ($validated['link_package_api_enabled'] ?? $product->link_package_api_enabled);
+        $product->link_package_store_bot_enabled = $product->isLinkPackage()
+            && (bool) ($validated['link_package_store_bot_enabled'] ?? $product->link_package_store_bot_enabled);
     }
 
     /** @var list<string> */
@@ -354,6 +356,7 @@ abstract class AdminProductFormRequest extends FormRequest
             'delivery_format' => ['sometimes', Rule::enum(OrderDeliveryFormat::class)],
             'link_package_origins_input' => ['nullable', 'string', 'max:4096'],
             'link_package_api_enabled' => ['sometimes', 'boolean'],
+            'link_package_store_bot_enabled' => ['sometimes', 'boolean'],
             'manual_stock_quantity' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'usage_guide_title' => ['nullable', 'string', 'max:160', 'required_with:usage_guide_url'],
             'usage_guide_url' => [

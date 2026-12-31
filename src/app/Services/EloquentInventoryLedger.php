@@ -43,7 +43,7 @@ class EloquentInventoryLedger implements InventoryLedger
         }
     }
 
-    public function lockedCheckoutProducts(Collection $items, bool $supportsApiLinkPackages = false): Collection
+    public function lockedCheckoutProducts(Collection $items, bool $supportsApiLinkPackages = false, bool $supportsStoreBotLinkPackages = false): Collection
     {
         $products = Product::withTrashed()
             ->with([
@@ -62,7 +62,9 @@ class EloquentInventoryLedger implements InventoryLedger
         foreach ($items as $item) {
             $product = $products[$item->product_id] ?? null;
             $visible = $product?->isLinkPackage()
-                ? $supportsApiLinkPackages && $product->link_package_api_enabled && $product->hasActiveCatalogListing()
+                ? $product->hasActiveCatalogListing()
+                    && (($supportsApiLinkPackages && $product->link_package_api_enabled)
+                        || ($supportsStoreBotLinkPackages && $product->link_package_store_bot_enabled))
                 : $product?->isPublicVisible();
             if (! $visible) {
                 throw new InvalidCheckout('Cart contains unavailable product.');

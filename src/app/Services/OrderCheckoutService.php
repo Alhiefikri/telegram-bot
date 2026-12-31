@@ -358,6 +358,7 @@ class OrderCheckoutService
         $products = $this->inventory->lockedCheckoutProducts(
             $items,
             $supportsApiLinkPackages && $lockedCart->origin === CartOrigin::Api && $apiOrderClaimId !== null && $balanceRequest !== null,
+            supportsStoreBotLinkPackages: $lockedCart->origin === CartOrigin::TelegramDirect && $directCustomer !== null && $starsCustomer === null,
         );
         if ($starsCustomer === null) {
             $this->supplierFulfillment->lockCheckoutResources($products);

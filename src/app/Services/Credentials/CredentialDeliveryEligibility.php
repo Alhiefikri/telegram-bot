@@ -2,6 +2,7 @@
 
 namespace App\Services\Credentials;
 
+use App\Enums\CredentialFormat;
 use App\Enums\OrderDeliveryFormat;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
@@ -9,6 +10,7 @@ use App\Models\Customer;
 use App\Models\ManualFulfillmentReview;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderRefund;
 use App\Models\Payment;
 use App\Models\ProductStockItem;
 use App\Services\OrderLifecycleProjection;
@@ -58,6 +60,25 @@ final class CredentialDeliveryEligibility
                     ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)))
             ->pluck('order_id')->flip();
 
+        $packageOrders = OrderItem::query()->whereIn('order_id', $ids)
+            ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)->distinct()->pluck('order_id');
+        $packageHolds = collect();
+        if ($packageOrders->isNotEmpty()) {
+            $packageHolds = OrderRefund::query()->whereIn('order_id', $packageOrders)->pluck('order_id')
+                ->merge(ManualFulfillmentReview::query()->whereIn('order_id', $packageOrders)->open()->pluck('order_id'))
+                ->merge(OrderItem::query()->whereIn('order_id', $packageOrders)
+                    ->whereRaw('quantity <> (SELECT COUNT(*) FROM product_stock_items WHERE product_stock_items.order_item_id = order_items.id AND retired_at IS NULL)')
+                    ->pluck('order_id'))
+                ->merge(OrderItem::query()->whereIn('order_id', $packageOrders)
+                    ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)
+                    ->whereHas('stockItems', fn ($stock) => $stock->whereNull('retired_at')
+                        ->where(fn ($invalid) => $invalid->whereNull('credential_format')
+                            ->orWhere('credential_format', '!=', CredentialFormat::LinkPackage->value)
+                            ->orWhere('is_order_only', false)))
+                    ->pluck('order_id'))
+                ->flip();
+        }
+
         $reasons = [];
         foreach ($orders as $order) {
             $payment = $payments[$order->id] ?? $this->latestPayment($order);
@@ -72,6 +93,7 @@ final class CredentialDeliveryEligibility
                 $uniqueReview->has($order->id) => 'fulfillment_processing',
                 $missingDeferredLocal->has($order->id) => 'fulfillment_processing',
                 $review->has($order->id) => 'late_payment_review',
+                $packageHolds->has($order->id) => 'fulfillment_processing',
                 ! OrderLifecycleProjection::from($order, $payment)->isPaid => 'lifecycle_ineligible',
                 default => null,
             };

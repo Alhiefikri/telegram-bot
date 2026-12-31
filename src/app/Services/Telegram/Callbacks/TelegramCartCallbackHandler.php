@@ -94,7 +94,7 @@ class TelegramCartCallbackHandler implements TelegramCallbackHandler
                 return;
             }
 
-            $product = Product::query()->with('quantityPriceTiers')->withAvailability()->publicVisible()->whereKey($productId)->first();
+            $product = Product::query()->with('quantityPriceTiers')->withAvailability()->storeBotVisible()->whereKey($productId)->first();
             $availableStock = $product ? max(0, $product->availableStock()) : 0;
             $selectedQuantity = (int) $selection['quantity'];
             if (! $product || $availableStock < 1) {

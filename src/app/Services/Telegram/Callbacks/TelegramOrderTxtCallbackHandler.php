@@ -325,6 +325,9 @@ class TelegramOrderTxtCallbackHandler implements TelegramCallbackHandler
         if ($order === null) {
             return [null, 'order_unavailable'];
         }
+        if ($order->api_order_claim_id !== null && $order->hasLinkPackages()) {
+            return [null, 'order_unavailable'];
+        }
 
         $rejectionReason = $this->eligibility->rejectionReason($order, $context->customer);
         if ($rejectionReason !== null) {

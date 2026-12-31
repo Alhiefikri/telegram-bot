@@ -13,12 +13,12 @@ final readonly class LinkPackagePayload
     private const DEVICES = [
         'mobile' => ['Mobile', 'HP', 'Tablet'],
         'desktop' => ['Desktop', 'PC', 'Laptop'],
-        'tv' => ['Smart TV', 'TV'],
+        'tv' => ['Smart TV', 'TV', 'Pairing TV'],
     ];
 
     private const REDIRECT_HOSTS = ['bit.ly', 't.co', 'tinyurl.com', 'goo.gl', 'cutt.ly', 'is.gd', 'rebrand.ly', 'lnkd.in', 'buff.ly', 'ow.ly', 'shorturl.at', 't.ly'];
 
-    private function __construct(public array $links, public ?string $note) {}
+    private function __construct(public array $links, public ?string $note, public bool $tvPairing) {}
 
     /** @return list<string> */
     public static function approvedOrigins(?string $input): array
@@ -49,6 +49,7 @@ final readonly class LinkPackagePayload
             throw new InvalidArgumentException('Blok Paket Link tidak valid atau melebihi 16 KiB.');
         }
         $urls = [];
+        $tvPairing = false;
         foreach (preg_split('/\r\n|\r|\n/', $paste) as $index => $line) {
             $location = 'Baris '.($index + 1).': ';
             $line = trim($line, " \t");
@@ -79,9 +80,10 @@ final readonly class LinkPackagePayload
                 throw new InvalidArgumentException($location.'Tautan sesi login atau pengalihan tidak didukung.');
             }
             $urls[$device] = $url;
+            $tvPairing = $tvPairing || ($device === 'tv' && strtolower(preg_replace('/[ \t]+/', ' ', trim($label))) === 'pairing tv');
         }
 
-        return self::fromArray(['links' => $urls, 'note' => $note]);
+        return self::fromArray(['links' => $urls, 'note' => $note, 'tv_pairing' => $tvPairing]);
     }
 
     public static function fromArray(array $payload): self
@@ -104,12 +106,12 @@ final readonly class LinkPackagePayload
         }
         $note = $note === null ? null : trim($note);
 
-        return new self(array_replace(array_intersect_key(self::DEVICES, $urls), $urls), $note === '' ? null : $note);
+        return new self(array_replace(array_intersect_key(self::DEVICES, $urls), $urls), $note === '' ? null : $note, isset($urls['tv']) && ($payload['tv_pairing'] ?? false) === true);
     }
 
     public function toArray(): array
     {
-        return ['links' => $this->links, 'note' => $this->note];
+        return ['links' => $this->links, 'note' => $this->note, ...($this->tvPairing ? ['tv_pairing' => true] : [])];
     }
 
     public function devices(): array

@@ -19,6 +19,7 @@ readonly class TelegramMessageUnit
         private array $entities = [],
         private array $replyMarkup = [],
         private bool $containsCredentials = false,
+        private bool $containsPackageLinks = false,
     ) {}
 
     public function text(): string
@@ -41,6 +42,11 @@ readonly class TelegramMessageUnit
     public function containsCredentials(): bool
     {
         return $this->containsCredentials;
+    }
+
+    public function containsPackageLinks(): bool
+    {
+        return $this->containsPackageLinks;
     }
 
     public function characterLength(): int

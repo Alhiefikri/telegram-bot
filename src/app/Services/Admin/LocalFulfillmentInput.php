@@ -100,7 +100,10 @@ final class LocalFulfillmentInput
                         $seenUrls[$url] = true;
                     }
                     $normalized[$item->id][] = $package;
-                    $preview[$field] = array_map(LinkPackagePayload::label(...), $package->devices());
+                    $preview[$field] = array_map(
+                        fn (string $device): string => $device === 'tv' && $package->tvPairing ? 'Pairing TV' : LinkPackagePayload::label($device),
+                        $package->devices(),
+                    );
                 } catch (InvalidArgumentException $exception) {
                     $errors[$field] = [$exception->getMessage()];
                 }

@@ -38,6 +38,7 @@ use App\Services\Telegram\ReceiptActionPanelDeliveryPipeline;
 use App\Services\Telegram\ReceiptDeliveryPipeline;
 use App\Services\Telegram\TelegramBotClient;
 use App\Services\Telegram\TelegramCredentialDeliveryRenderer;
+use App\Services\Telegram\TelegramLinkPackageDelivery;
 use App\Services\Telegram\TelegramLocale;
 use App\Services\Telegram\TelegramMessageChunker;
 use App\Services\Telegram\TelegramMessageUnit;
@@ -1606,6 +1607,7 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
             app(TelegramOutboundEffectLedgerProtocol::class),
             app(TelegramUiIcons::class),
             app(TelegramProductNameRenderer::class),
+            app(TelegramLinkPackageDelivery::class),
         ])->makePartial();
         $notifier->shouldReceive('renderInvoiceUnit')->never();
         app()->instance(TelegramReceiptNotifier::class, $notifier);
@@ -1655,6 +1657,7 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
             app(TelegramOutboundEffectLedgerProtocol::class),
             app(TelegramUiIcons::class),
             app(TelegramProductNameRenderer::class),
+            app(TelegramLinkPackageDelivery::class),
         ])->makePartial();
         $notifier->shouldReceive('renderInvoiceUnit')
             ->andThrow(new TelegramOutboundPreSendException('Telegram paid invoice rendering failed before send.'));
@@ -2085,6 +2088,7 @@ class TelegramReceiptOutboundEffectTest extends TelegramBotTestSupport
             app(TelegramOutboundEffectLedgerProtocol::class),
             app(TelegramUiIcons::class),
             app(TelegramProductNameRenderer::class),
+            app(TelegramLinkPackageDelivery::class),
         ])->makePartial();
         $notifier->shouldReceive('receiptPlan')
             ->once()

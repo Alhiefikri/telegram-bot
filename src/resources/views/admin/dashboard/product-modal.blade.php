@@ -226,6 +226,11 @@
                                     </x-admin-dashboard.field-label>
                                      <p class="text-xs text-admin-muted">Gunakan Input Manual (stok terbatas).</p>
                                      @if (auth()->user()?->role?->canManageCustomerApiAvailability())
+                                         <input type="hidden" name="link_package_store_bot_enabled" :value="productLinkPackageStoreBotEnabled ? '1' : '0'" :disabled="productDeliveryFormat !== 'link_package'">
+                                         <label class="mt-2 flex items-center gap-2">
+                                             <input type="checkbox" x-model="productLinkPackageStoreBotEnabled">
+                                             Jual Paket Link ini di Store Bot
+                                         </label>
                                          <input type="hidden" name="link_package_api_enabled" :value="productLinkPackageApiEnabled ? '1' : '0'" :disabled="productDeliveryFormat !== 'link_package'">
                                          <label class="mt-2 block text-sm">
                                              <input type="checkbox" x-model="productLinkPackageApiEnabled">
@@ -233,7 +238,7 @@
                                          </label>
                                      @endif
                                 </div>
-                                 @foreach (['delivery_format', 'link_package_origins_input', 'link_package_api_enabled'] as $field)
+                                 @foreach (['delivery_format', 'link_package_origins_input', 'link_package_api_enabled', 'link_package_store_bot_enabled'] as $field)
                                     @error($field, 'productCreate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
                                     @error($field, 'productUpdate') <x-admin-dashboard.field-error>{{ $message }}</x-admin-dashboard.field-error> @enderror
                                 @endforeach

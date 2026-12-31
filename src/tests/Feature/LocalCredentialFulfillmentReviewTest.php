@@ -148,7 +148,9 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertStringContainsString('Quantity:', $proof);
         $this->assertStringNotContainsString('fixture-link', $proof);
         $effects = TelegramOutboundEffect::query()->where('source_id', $order->id)->get();
-        $this->assertCount(1, $effects->where('effect_group_key', TelegramOutboundEffectService::manualReceiptGroupKey($order->id)));
+        $receipt = $effects->where('effect_group_key', TelegramOutboundEffectService::manualReceiptGroupKey($order->id));
+        $this->assertCount($quantity + (int) $mixed, $receipt);
+        $this->assertSame([$quantity + (int) $mixed], $receipt->pluck('outcome_metadata.receipt_chunk_count')->unique()->values()->all());
         foreach ([$effects, AuditLog::all(), session()->all()] as $output) {
             $this->assertStringNotContainsString('fixture-link', json_encode($output));
         }

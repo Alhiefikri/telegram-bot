@@ -34,6 +34,9 @@ class MenuIconCaptureTest extends TelegramBotTestSupport
         $this->assertContains('menuicon:pick:'.$this->menuIcon('menu.stock_updates')->id, $callbacks);
         $this->assertContains('menuicon:pick:'.$this->menuIcon('menu.support')->id, $callbacks);
         $this->assertContains('menuicon:pick:'.$this->menuIcon('menu.manual_qr')->id, $callbacks);
+        foreach (['menu.link_mobile', 'menu.link_desktop', 'menu.link_tv', 'menu.link_details', 'menu.link_txt'] as $key) {
+            $this->assertContains('menuicon:pick:'.$this->menuIcon($key)->id, $callbacks);
+        }
         $this->assertContains('producticon:list', $callbacks);
         $this->assertContains('messageicon:list', $callbacks);
     }

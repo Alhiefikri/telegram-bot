@@ -248,7 +248,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             return;
         }
         $selection = $this->session->get($context->customer);
-        $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
+        $product = Product::query()->withAvailability()->storeBotVisible()->whereKey($productId)->first();
         $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
         if ($selection === null || $selection['mode'] !== 'browsing'
             || (int) $selection['productId'] !== $productId
@@ -314,7 +314,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             Cache::forget($this->balanceSelectorKey($context->customer));
             $this->bot->answerCallbackQuery($context->callbackQueryId);
             $selection = $this->session->get($context->customer);
-            $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
+            $product = Product::query()->withAvailability()->storeBotVisible()->find($state['productId']);
             if ($selection !== null && $product !== null && $selection['interactionToken'] === $state['token']) {
                 $this->catalog->renderProductDetail($context->customer, $context->chatId, $product, $selection);
             }
@@ -339,7 +339,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             expectedUsdTotalMicro: $currency === 'usd' ? $expectedTotal : null,
         );
         $selection = $this->session->get($context->customer);
-        $product = Product::query()->withAvailability()->publicVisible()->find($state['productId']);
+            $product = Product::query()->withAvailability()->storeBotVisible()->find($state['productId']);
         $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
         if ($quote === null || ($selection['quantity'] ?? null) !== $state['quantity']
             || ($currency === 'usd' ? $quote->usdtSubtotal !== $state['usdTotal'] : $quote->idrSubtotal !== $state['idrTotal'])) {
@@ -365,7 +365,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         }
 
         $selection = $this->session->get($context->customer);
-        $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
+        $product = Product::query()->withAvailability()->storeBotVisible()->whereKey($productId)->first();
         $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
         if ($selection === null
             || $selection['mode'] !== 'browsing'
@@ -470,7 +470,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
         $this->railSession->forget($context->customer);
         $this->bot->answerCallbackQuery($context->callbackQueryId);
         $selection = $this->session->get($context->customer);
-        $product = Product::query()->withAvailability()->publicVisible()->whereKey((int) ($state['productId'] ?? 0))->first();
+        $product = Product::query()->withAvailability()->storeBotVisible()->whereKey((int) ($state['productId'] ?? 0))->first();
         if ($selection !== null && $product !== null && $selection['interactionToken'] === $state['interactionToken']) {
             $this->catalog->renderProductDetail($context->customer, $context->chatId, $product, $selection);
 
@@ -549,7 +549,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
                 return;
             }
 
-            $product = Product::query()->withAvailability()->publicVisible()->whereKey($productId)->first();
+            $product = Product::query()->withAvailability()->storeBotVisible()->whereKey($productId)->first();
             $quantity = (int) $selection['quantity'];
             $quote = $product === null ? null : $this->safeQuote($product, $quantity);
             if ($product === null || $product->availableStock() < $quantity || $quote === null) {
@@ -722,7 +722,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             $context->callbackQueryId, $state['data'], $context->chatType, $state['messageId']);
         $selection = $this->session->get($context->customer);
         $detailMatches = preg_match('/^detail:pay:qris:([1-9][0-9]*):([A-Za-z0-9_-]+)$/', $state['data'], $matches) === 1;
-        $product = $detailMatches ? Product::query()->withAvailability()->publicVisible()->find((int) $matches[1]) : null;
+        $product = $detailMatches ? Product::query()->withAvailability()->storeBotVisible()->find((int) $matches[1]) : null;
         $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
         if ($quote === null || $product->availableStock() < $quote->quantity
             || $selection === null || $selection['mode'] !== 'browsing'

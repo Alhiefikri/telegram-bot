@@ -46,6 +46,7 @@ final class CatalogBrowse
         'family_sort_order',
         'family_option_label',
         'telegram_plan_button_label',
+        'delivery_format',
         'name',
         'icon',
         'custom_emoji_id',
@@ -82,9 +83,9 @@ final class CatalogBrowse
     }
 
     /** @return list<CatalogBrowseEntry> */
-    public function allPublicEntries(): array
+    public function allPublicEntries(bool $storeBot = false): array
     {
-        return $this->browse(new CatalogBrowseQuery, public: true, unpaginated: true)->entries;
+        return $this->browse(new CatalogBrowseQuery, public: true, unpaginated: true, storeBot: $storeBot)->entries;
     }
 
     /** @return list<CatalogProductReadModel> */
@@ -121,16 +122,16 @@ final class CatalogBrowse
         return $this->browse($query, public: false);
     }
 
-    public function publicCategoryOptions(bool $withProductsOnly = false): CatalogCategoryOptions
+    public function publicCategoryOptions(bool $withProductsOnly = false, bool $storeBot = false): CatalogCategoryOptions
     {
-        $categories = $this->publicCategoryQuery($withProductsOnly)
+        $categories = $this->publicCategoryQuery($withProductsOnly, $storeBot)
             ->storefrontOrder()
             ->get()
             ->map(fn (Category $category): CatalogCategoryReadModel => $this->categoryReadModel($category))
             ->values()
             ->all();
-        $hasUncategorized = Product::query()
-            ->publicVisible()
+        $products = Product::query();
+        $hasUncategorized = ($storeBot ? $products->storeBotVisible() : $products->publicVisible())
             ->whereNull('category_id')
             ->exists();
 
@@ -162,7 +163,12 @@ final class CatalogBrowse
         return $product instanceof Product ? $this->productReadModel($product) : null;
     }
 
-    public function showPublicFamily(ProductFamily|int|string $identity): CatalogFamilyReadModel
+    public function browseStoreBot(CatalogBrowseQuery $query): CatalogBrowseResult
+    {
+        return $this->browse($query, public: true, storeBot: true);
+    }
+
+    public function showPublicFamily(ProductFamily|int|string $identity, bool $storeBot = false): CatalogFamilyReadModel
     {
         $familyQuery = ProductFamily::query()->select(self::FAMILY_COLUMNS);
         $family = $identity instanceof ProductFamily
@@ -175,7 +181,7 @@ final class CatalogBrowse
             throw (new ModelNotFoundException)->setModel(ProductFamily::class, [(string) $identity]);
         }
 
-        $products = $this->productQuery(public: true)
+        $products = $this->productQuery(public: true, storeBot: $storeBot)
             ->where('product_family_id', $family->getKey())
             ->get();
         $members = $products
@@ -247,7 +253,7 @@ final class CatalogBrowse
         })->all();
     }
 
-    private function browse(CatalogBrowseQuery $query, bool $public, bool $familiesOnly = false, bool $unpaginated = false): CatalogBrowseResult
+    private function browse(CatalogBrowseQuery $query, bool $public, bool $familiesOnly = false, bool $unpaginated = false, bool $storeBot = false): CatalogBrowseResult
     {
         $query = CatalogBrowseQuery::fromValues(
             search: $query->search,
@@ -257,7 +263,7 @@ final class CatalogBrowse
             perPage: $query->perPage,
             admin: ! $public,
         );
-        $productQuery = $this->productQuery($public, $query->category);
+        $productQuery = $this->productQuery($public, $query->category, $storeBot);
         if ($familiesOnly) {
             $productQuery->whereNotNull('product_family_id');
         }
@@ -361,7 +367,7 @@ final class CatalogBrowse
     /**
      * @return Builder<Category>
      */
-    private function publicCategoryQuery(bool $withProductsOnly = false): Builder
+    private function publicCategoryQuery(bool $withProductsOnly = false, bool $storeBot = false): Builder
     {
         return Category::query()
             ->select(self::CATEGORY_COLUMNS)
@@ -370,7 +376,7 @@ final class CatalogBrowse
                 $withProductsOnly,
                 fn (Builder $query): Builder => $query->whereHas(
                     'products',
-                    fn (Builder $productQuery): Builder => $productQuery->publicVisible(),
+                    fn (Builder $productQuery): Builder => $storeBot ? $productQuery->storeBotVisible() : $productQuery->publicVisible(),
                 ),
             );
     }
@@ -389,7 +395,7 @@ final class CatalogBrowse
     /**
      * @return Builder<Product>
      */
-    private function productQuery(bool $public, ?string $category = null): Builder
+    private function productQuery(bool $public, ?string $category = null, bool $storeBot = false): Builder
     {
         return Product::query()
             ->select(self::PRODUCT_COLUMNS)
@@ -402,7 +408,7 @@ final class CatalogBrowse
                 ->whereHas('order', fn ($order) => $order
                     ->whereIn('order_status', [OrderStatus::Processing, OrderStatus::Completed])
                     ->where('payment_status', PaymentStatus::Paid))], 'quantity')
-            ->when($public, fn (Builder $query) => $query->publicVisible())
+            ->when($public, fn (Builder $query) => $storeBot ? $query->storeBotVisible() : $query->publicVisible())
             ->when($category !== null, function (Builder $query) use ($category, $public): void {
                 if ($category === 'uncategorized') {
                     $query->whereNull('category_id');

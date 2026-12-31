@@ -93,7 +93,7 @@ class TelegramCatalogIntents
             page: $requestedPage,
             perPage: self::FAMILY_LIST_PER_PAGE,
         );
-        $result = $refresh ? $this->browse->browsePublic($query) : $this->cachedPublicBrowse($query);
+        $result = $refresh ? $this->browse->browseStoreBot($query) : $this->cachedPublicBrowse($query);
         if ($result->pagination->total > 0 && $result->pagination->currentPage !== $requestedPage) {
             $this->sendStaleCatalog($customer, $chatId, $messageId, $establishFreshRoot, $removeLegacyReplyKeyboard);
 
@@ -153,7 +153,7 @@ class TelegramCatalogIntents
     public function sendFamilyOptions(Customer $customer, string $chatId, int $familyId, int $page = 1, int $returnPage = 1, ?string $originToken = null, ?int $messageId = null): void
     {
         try {
-            $family = $this->browse->showPublicFamily($familyId);
+            $family = $this->browse->showPublicFamily($familyId, storeBot: true);
         } catch (ModelNotFoundException) {
             $this->sendCatalogMessage($customer, $chatId, $this->locale->translate($customer, 'catalog.family.unavailable'), [
                 'inline_keyboard' => [[[
@@ -288,7 +288,7 @@ class TelegramCatalogIntents
         ?int $messageId = null,
     ): bool {
         try {
-            $family = $this->browse->showPublicFamily($familyId);
+            $family = $this->browse->showPublicFamily($familyId, storeBot: true);
         } catch (ModelNotFoundException) {
             return false;
         }
@@ -349,7 +349,7 @@ class TelegramCatalogIntents
             : null;
 
         try {
-            $family = $this->browse->showPublicFamily($familyId);
+            $family = $this->browse->showPublicFamily($familyId, storeBot: true);
         } catch (ModelNotFoundException) {
             return false;
         }
@@ -365,7 +365,7 @@ class TelegramCatalogIntents
             return false;
         }
 
-        $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->publicVisible()->whereKey($productId)->first();
+        $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->storeBotVisible()->whereKey($productId)->first();
         if (! $product || (int) $product->product_family_id !== $familyId) {
             return false;
         }
@@ -429,7 +429,7 @@ class TelegramCatalogIntents
             return $this->openFamilyOptions($customer, $chatId, $intent['id'], 1);
         }
 
-        $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->publicVisible()->whereKey($intent['id'])->first();
+        $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->storeBotVisible()->whereKey($intent['id'])->first();
         if (! $product) {
             return false;
         }
@@ -848,7 +848,7 @@ class TelegramCatalogIntents
                 return;
             }
 
-            $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->publicVisible()->whereKey($selection['productId'])->first();
+            $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->storeBotVisible()->whereKey($selection['productId'])->first();
             $availableStock = $product ? max(0, $product->availableStock()) : 0;
             if (! $product || $availableStock < 1) {
                 $this->session->forget($customer);
@@ -1002,7 +1002,7 @@ class TelegramCatalogIntents
     private function cachedPublicBrowse(CatalogBrowseQuery $query): CatalogBrowseResult
     {
         if ($query->search !== '') {
-            return $this->browse->browsePublic($query);
+            return $this->browse->browseStoreBot($query);
         }
 
         return CatalogProjectionPayload::unpack(CatalogBrowseResult::class, $this->projectionCache->remember(
@@ -1014,7 +1014,7 @@ class TelegramCatalogIntents
                 'page' => $query->page,
                 'per_page' => $query->perPage,
             ],
-            fn (): array => CatalogProjectionPayload::pack($this->browse->browsePublic($query)),
+            fn (): array => CatalogProjectionPayload::pack($this->browse->browseStoreBot($query)),
         ));
     }
 
@@ -1023,7 +1023,7 @@ class TelegramCatalogIntents
         return CatalogProjectionPayload::unpack(CatalogCategoryOptions::class, $this->projectionCache->remember(
             'category-options',
             ['with_products_only' => true],
-            fn (): array => CatalogProjectionPayload::pack($this->browse->publicCategoryOptions(withProductsOnly: true)),
+            fn (): array => CatalogProjectionPayload::pack($this->browse->publicCategoryOptions(withProductsOnly: true, storeBot: true)),
         ));
     }
 
@@ -1445,7 +1445,7 @@ class TelegramCatalogIntents
         }
 
         try {
-            $family = $this->browse->showPublicFamily($familyId);
+            $family = $this->browse->showPublicFamily($familyId, storeBot: true);
         } catch (ModelNotFoundException) {
             return [];
         }

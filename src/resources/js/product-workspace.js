@@ -16,6 +16,7 @@ const detailFields = [
   "delivery_format",
   "link_package_origins_input",
   "link_package_api_enabled",
+  "link_package_store_bot_enabled",
   "unique_credential_email",
   "manual_unlimited",
 ];
@@ -71,6 +72,9 @@ function formsFor(workspace) {
   detail.delivery_format ||= "account";
   detail.link_package_api_enabled = Boolean(
     workspace.product?.link_package_api_enabled
+  );
+  detail.link_package_store_bot_enabled = Boolean(
+    workspace.product?.link_package_store_bot_enabled
   );
   detail.unique_credential_email = Boolean(
     workspace.product?.unique_credential_email
@@ -406,6 +410,12 @@ export default function productWorkspace(
             this.saved.detail.link_package_api_enabled
           ) {
             delete body.link_package_api_enabled;
+          }
+          if (
+            body.link_package_store_bot_enabled ===
+            this.saved.detail.link_package_store_bot_enabled
+          ) {
+            delete body.link_package_store_bot_enabled;
           }
           if (!body.manual_stock || body.manual_stock_quantity === "") {
             delete body.manual_stock_quantity;

@@ -61,6 +61,7 @@ const emptyProductForm = () => ({
   productDeliveryFormat: "account",
   productLinkPackageOrigins: "",
   productLinkPackageApiEnabled: false,
+  productLinkPackageStoreBotEnabled: false,
   productManualStockQuantity: "",
   productManualStockExpected: "",
   productImageFileName: EMPTY_IMAGE_FILE_NAME,
@@ -1105,6 +1106,9 @@ export default function adminDashboard(initialState = {}) {
         productDeliveryFormat: product.deliveryFormat ?? "account",
         productLinkPackageOrigins: product.linkPackageOrigins ?? "",
         productLinkPackageApiEnabled: Boolean(product.linkPackageApiEnabled),
+        productLinkPackageStoreBotEnabled: Boolean(
+          product.linkPackageStoreBotEnabled
+        ),
         productManualStockQuantity: "",
         productManualStockExpected: product.stock,
         productImageUrl: product.imageUrl ?? "",

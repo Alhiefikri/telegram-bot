@@ -217,7 +217,7 @@ class TelegramCatalogCallbackHandler implements TelegramCallbackHandler
 
                 return true;
             }
-            $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->publicVisible()->whereKey((int) $matches[1])->first();
+            $product = Product::query()->with(['quantityPriceTiers'])->withAvailability()->storeBotVisible()->whereKey((int) $matches[1])->first();
             if (! $product) {
                 $this->session->forgetWithLock($context->customer);
                 $this->bot->answerCallbackQuery($context->callbackQueryId, $this->locale->translate($context->customer, 'catalog.product_unavailable'));

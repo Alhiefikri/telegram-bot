@@ -84,6 +84,11 @@
                             </label>
                             @if (auth()->user()?->role?->canManageCustomerApiAvailability())
                                 <label x-show="draft.detail.delivery_format === 'link_package'">
+                                    <input type="checkbox" x-model="draft.detail.link_package_store_bot_enabled">
+                                    Jual Paket Link ini di Store Bot
+                                    <span class="workspace-field-error" x-text="error('detail', 'link_package_store_bot_enabled')"></span>
+                                </label>
+                                <label x-show="draft.detail.delivery_format === 'link_package'">
                                     <input type="checkbox" x-model="draft.detail.link_package_api_enabled">
                                     Jual lewat API reseller (aktifkan setelah rilis Store Bot)
                                     <span class="workspace-field-error" x-text="error('detail', 'link_package_api_enabled')"></span>

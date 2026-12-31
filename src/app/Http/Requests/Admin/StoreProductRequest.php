@@ -15,7 +15,7 @@ class StoreProductRequest extends AdminProductFormRequest
 
     public function authorize(): bool
     {
-        return Gate::allows('create', Product::class) && $this->canChangeLinkPackageApiSetting();
+        return Gate::allows('create', Product::class) && $this->canChangeLinkPackageChannelSettings();
     }
 
     /**

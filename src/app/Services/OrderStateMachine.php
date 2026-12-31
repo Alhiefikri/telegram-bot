@@ -28,6 +28,7 @@ use App\Services\Bsc\BscConfirmationGrace;
 use App\Services\StoreBalance\StoreBalanceLedger;
 use App\Services\Suppliers\SupplierFulfillmentService;
 use App\Services\Telegram\SalesProofEligibility;
+use App\Services\Telegram\TelegramLinkPackageDelivery;
 use App\Services\Telegram\TelegramOutboundEffectDispatcher;
 use App\Services\Telegram\TelegramOutboundEffectService;
 use App\Services\TelegramStars\TelegramStarsPreCheckout;
@@ -518,7 +519,9 @@ class OrderStateMachine implements OrderLifecycle
         $this->recordAndDispatchAdminOrderPaid($order);
 
         $paid = $order->fresh(['payments']);
-        if (! $credentialHold && ! $this->supplierFulfillment()->hasPending($paid)) {
+        $receiptEligible = (! $credentialHold || TelegramLinkPackageDelivery::awaitingAccess($paid))
+            && ! $this->supplierFulfillment()->hasPending($paid);
+        if ($receiptEligible) {
             $this->dispatchReceiptMaterialization($paid);
         }
         $this->credentialMails()->record($paid);
@@ -527,7 +530,7 @@ class OrderStateMachine implements OrderLifecycle
             order: $paid,
             payment: $paid->payments->firstWhere('id', $payment->id),
             newlyApplied: true,
-            receiptEligible: ! $credentialHold && ! $this->supplierFulfillment()->hasPending($paid) && in_array($paid->order_status, [OrderStatus::Processing, OrderStatus::Completed], true),
+            receiptEligible: $receiptEligible && in_array($paid->order_status, [OrderStatus::Processing, OrderStatus::Completed], true),
             salesProofEligible: $salesProofEnabled,
         );
     }

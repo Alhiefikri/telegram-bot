@@ -5,6 +5,7 @@ namespace App\Services\Telegram;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentStatus;
 use App\Enums\TelegramNavigationScreen;
+use App\Exceptions\TelegramApiException;
 use App\Jobs\VerifyProviderPaymentStatus;
 use App\Models\Customer;
 use App\Models\Order;
@@ -29,6 +30,7 @@ use App\Services\WijayaPay\WijayaPayReconciliationOutcome;
 use App\Storefront\StorefrontInvoiceUrl;
 use App\Support\Money;
 use App\Support\PaymentProvider;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
@@ -60,6 +62,7 @@ class TelegramOrderIntents
         private TelegramProductNameRenderer $productNames,
         private StorefrontInvoiceUrl $invoiceUrls,
         private TelegramStarsCustomerInvoice $starsInvoice,
+        private TelegramLinkPackageDelivery $linkPackages,
     ) {}
 
     public function sendLatestOrderStatus(Customer $customer, string $chatId): void
@@ -417,7 +420,11 @@ class TelegramOrderIntents
         }
 
         $payment = $order->payments->first();
-        if ($payment?->isTelegramStars() && $chatId !== (string) $customer->telegram_id) {
+        $hasPackages = $order->hasLinkPackages();
+        if (($payment?->isTelegramStars() || $hasPackages) && $chatId !== (string) $customer->telegram_id) {
+            return;
+        }
+        if ($hasPackages && preg_match('/\A[1-9][0-9]*\z/D', $chatId) !== 1) {
             return;
         }
         $sakurupiahWasPayable = $this->isSakurupiahPayable($payment);
@@ -495,6 +502,14 @@ class TelegramOrderIntents
             && $paymentStatus === PaymentStatus::Pending ? $this->starsInvoice->pending($customer, $order, $payment) : null;
         $instruction = $starsPending === null ? $this->orderInstruction($customer, $order, $payment)
             : $this->locale->translate($customer, $starsPending['key']);
+        $packages = $hasPackages && $order->api_order_claim_id === null
+            ? $this->credentialPresentation->linkPackagesForCustomer($customer, $order)
+            : [];
+        if (TelegramLinkPackageDelivery::awaitingAccess($order)) {
+            $instruction = $this->locale->translate($customer, 'link_package.pending');
+        } elseif ($hasPackages && $order->order_status === OrderStatus::Completed && $paymentStatus === PaymentStatus::Paid) {
+            $instruction = $this->locale->translate($customer, $packages === [] ? 'link_package.unavailable' : 'link_package.choose');
+        }
         $delivery = $this->credentialPresentation->forCustomer($customer, $order, $payment);
         if (! $delivery->isEmpty()) {
             $lines[] = '';
@@ -554,6 +569,14 @@ class TelegramOrderIntents
                 $markup,
                 $unit->options() + ($isLast ? ($starsPending['options'] ?? []) : []),
             );
+        }
+        foreach ($packages as $package) {
+            try {
+                $this->linkPackages->send($customer, $order, $this->linkPackages->unit($customer, $order, $package, details: true), details: true);
+            } catch (RequestException $exception) {
+                // Telegram's rejected payload description may echo the access URL.
+                throw new TelegramApiException('sendMessage', $exception->response?->status());
+            }
         }
         if ($sakurupiahPresentationRecovered) {
             $effect = $this->outboundEffects->recordSakurupiahPresentationRecovery($order, $payment, $customer);

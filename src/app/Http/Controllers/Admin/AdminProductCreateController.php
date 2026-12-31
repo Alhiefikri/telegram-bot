@@ -94,7 +94,7 @@ class AdminProductCreateController extends Controller
                 $newValues['quantity_price_tiers'] = $tierChange['after'];
                 $newValues['telegram_plan_button_label'] = $product->telegram_plan_button_label;
                 $newValues['manual_stock'] = $manualStock;
-                $newValues += $product->only(['delivery_format', 'link_package_origins', 'link_package_api_enabled']);
+                $newValues += $product->only(['delivery_format', 'link_package_origins', 'link_package_api_enabled', 'link_package_store_bot_enabled']);
 
                 $auditLogger->log(
                     'product.created',

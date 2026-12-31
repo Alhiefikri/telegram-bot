@@ -39,7 +39,8 @@ final class ReceiptDeliveryPipeline
         }
 
         $source = Order::query()->find($effect->source_id);
-        if ($source !== null && ! $this->outboundEffects->manualReceiptReady($source)) {
+        if ($source !== null && ! array_key_exists('link_package_pending', $effect->outcome_metadata ?? [])
+            && ! $this->outboundEffects->manualReceiptReady($source)) {
             return;
         }
 
@@ -56,7 +57,9 @@ final class ReceiptDeliveryPipeline
             $manualGroup = TelegramOutboundEffectService::manualReceiptGroupKey((string) $order->id);
             if (! $this->receiptIsEligible($order)
                 || (TelegramOutboundEffectService::hasOrderOnlyReceipt($order)
-                    && ! ($this->isExplicitReceiptEffect($claimed) && ($claimed->outcome_metadata['account_count'] ?? 0) > 0)
+                    && ! ($this->isExplicitReceiptEffect($claimed)
+                        && (($claimed->outcome_metadata['account_count'] ?? 0) > 0 || $order->hasLinkPackages())
+                        && ($claimed->outcome_metadata['link_package_pending'] ?? false) === false)
                     && ! in_array($claimed->effect_group_key, [$manualGroup, $manualGroup.':text-fallback'], true))
                 || (string) $order->customer?->telegram_id !== (string) $claimed->telegram_chat_id) {
                 $this->ledger->finalizeNotDeliverable(
@@ -71,9 +74,12 @@ final class ReceiptDeliveryPipeline
 
             $metadata = $claimed->outcome_metadata ?? [];
             if (! $this->outboundEffects->manualReceiptReady($order)
-                || ($order->orderItems->contains(fn ($item): bool => $item->manual_unlimited)
+                || (($metadata['link_package_pending'] ?? false) && ! TelegramLinkPackageDelivery::awaitingAccess($order))
+                || (! ($metadata['link_package_pending'] ?? false)
+                    && $order->orderItems->contains(fn ($item): bool => $item->manual_unlimited)
                     && (! isset($metadata['account_count'])
-                        || (int) $metadata['account_count'] !== $order->orderItems->sum(fn ($item): int => $item->stockItems->count())))) {
+                        || (int) $metadata['account_count'] !== $order->orderItems->reject(fn ($item) => $item->isLinkPackage())
+                            ->sum(fn ($item): int => $item->stockItems->count())))) {
                 $this->ledger->finalizeNotDeliverable(
                     (string) $claimed->getKey(),
                     (string) $claimed->claim_token,
@@ -342,6 +348,8 @@ final class ReceiptDeliveryPipeline
         return $order->payment_status === PaymentStatus::Paid
             && in_array($order->order_status, [OrderStatus::PendingPayment, OrderStatus::Processing, OrderStatus::Completed], true)
             && $order->customer?->telegram_id !== null
+            && (! $order->hasLinkPackages() || ($order->api_order_claim_id === null
+                && preg_match('/\A[1-9][0-9]*\z/D', (string) $order->customer->telegram_id) === 1))
             && ! app(SupplierFulfillmentService::class)->hasExternalHandoff($order)
             && ! app(SupplierFulfillmentService::class)->hasPending($order);
     }
@@ -406,7 +414,7 @@ final class ReceiptDeliveryPipeline
         int|string $orderId,
         bool $dispatchCleanup = true,
     ): bool {
-        if (! in_array($effect->effect_group_key, [
+        if (($effect->outcome_metadata['link_package_pending'] ?? false) || ! in_array($effect->effect_group_key, [
             TelegramOutboundEffectService::receiptEffectGroupKey((string) $orderId),
             TelegramOutboundEffectService::receiptTextFallbackEffectGroupKey((string) $orderId),
             TelegramOutboundEffectService::legacyReceiptEffectGroupKey((string) $orderId),

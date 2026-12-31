@@ -8,7 +8,6 @@ use App\Enums\OrderStatus;
 use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
-use App\Models\OrderRefund;
 use App\Models\Payment;
 use App\Models\ProductStockItem;
 use App\Services\CredentialDeliveryFormatter;
@@ -82,9 +81,7 @@ final class CredentialDeliveryPresentation
         return DB::transaction(function () use ($customer, $order): array {
             $locked = Order::query()->where('customer_id', $customer->id)->sharedLock()->find($order->id);
             if ($locked === null || $locked->order_status !== OrderStatus::Completed
-                || $this->eligibility->rejectionReason($locked, $customer) !== null
-                || OrderRefund::query()->where('order_id', $locked->id)->exists()
-                || $locked->manualFulfillmentReviews()->open()->exists()) {
+                || $this->eligibility->rejectionReason($locked, $customer) !== null) {
                 return [];
             }
 

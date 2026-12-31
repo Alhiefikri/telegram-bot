@@ -13,9 +13,14 @@ final readonly class TelegramDocumentPayload
 {
     public const MAX_BYTES = 1_048_576;
 
+    // The Owner paste request can be up to 2 MiB. Leave room for localized
+    // labels and unit headings in a single on-demand document.
+    private const MAX_LINK_PACKAGE_BYTES = 4_194_304;
+
     public function __construct(
         private string $documentContents,
         private string $filename,
+        bool $linkPackage = false,
     ) {
         if ($this->documentContents === '') {
             throw new InvalidArgumentException('Telegram document payload cannot be empty.');
@@ -33,7 +38,7 @@ final readonly class TelegramDocumentPayload
             throw new InvalidArgumentException('Telegram document payload must use LF line endings.');
         }
 
-        if (strlen($this->documentContents) > self::MAX_BYTES) {
+        if (strlen($this->documentContents) > ($linkPackage ? self::MAX_LINK_PACKAGE_BYTES : self::MAX_BYTES)) {
             throw new InvalidArgumentException('Telegram document payload exceeds the configured size limit.');
         }
 

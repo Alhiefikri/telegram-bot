@@ -16,16 +16,16 @@ use InvalidArgumentException;
 #[Fillable(['category_id', 'product_family_id', 'family_sort_order', 'family_option_label', 'telegram_plan_button_label', 'family_id', 'family_order', 'option_label', 'name', 'icon', 'custom_emoji_id', 'description', 'description_ms', 'description_en', 'product_type', 'access_duration', 'region', 'account_type', 'device_limit', 'included_items', 'limitations', 'fulfillment_expectation', 'warranty_policy', 'warranty_policy_ms', 'warranty_policy_en', 'support_policy', 'delivery_note', 'delivery_format', 'link_package_origins', 'usage_guide_title', 'usage_guide_url', 'price_amount', 'usdt_price_amount', 'reseller_price_amount', 'reseller_usdt_price_amount', 'currency', 'image_path', 'telegram_image_path', 'telegram_channel_image_path', 'is_active', 'unique_credential_email', 'manual_unlimited', 'manual_stock', 'featured_rank'])]
 class Product extends Model
 {
-    protected $attributes = ['delivery_format' => OrderDeliveryFormat::Account->value, 'link_package_api_enabled' => false];
+    protected $attributes = ['delivery_format' => OrderDeliveryFormat::Account->value, 'link_package_api_enabled' => false, 'link_package_store_bot_enabled' => false];
 
     /** @use HasFactory<ProductFactory> */
     use HasFactory, SoftDeletes;
 
-    protected $hidden = ['delivery_format', 'link_package_origins', 'link_package_api_enabled', 'unique_credential_email', 'manual_stock', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
+    protected $hidden = ['delivery_format', 'link_package_origins', 'link_package_api_enabled', 'link_package_store_bot_enabled', 'unique_credential_email', 'manual_stock', 'telegram_content', 'supplier_available_stock', 'supplier_available_until', 'supplierSources', 'supplierPricePolicy'];
 
     protected function casts(): array
     {
-        return ['link_package_origins' => 'array', 'link_package_api_enabled' => 'boolean', 'telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'manual_stock' => 'boolean', 'featured_rank' => 'integer'];
+        return ['link_package_origins' => 'array', 'link_package_api_enabled' => 'boolean', 'link_package_store_bot_enabled' => 'boolean', 'telegram_content' => 'array', 'category_id' => 'integer', 'product_family_id' => 'integer', 'family_sort_order' => 'integer', 'price_amount' => 'integer', 'usdt_price_amount' => 'integer', 'reseller_price_amount' => 'integer', 'reseller_usdt_price_amount' => 'integer', 'stock' => 'integer', 'reserved_stock' => 'integer', 'supplier_available_stock' => 'integer', 'supplier_available_until' => 'datetime', 'is_active' => 'boolean', 'unique_credential_email' => 'boolean', 'manual_unlimited' => 'boolean', 'manual_stock' => 'boolean', 'featured_rank' => 'integer'];
     }
 
     /**
@@ -93,6 +93,15 @@ class Product extends Model
             ->orWhere(fn (Builder $links) => $links
                 ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)
                 ->where('link_package_api_enabled', true)));
+    }
+
+    public function scopeStoreBotVisible(Builder $query): Builder
+    {
+        return $this->scopeActiveCatalogListing($query)->where(fn (Builder $formats) => $formats
+            ->where('delivery_format', OrderDeliveryFormat::Account->value)
+            ->orWhere(fn (Builder $links) => $links
+                ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)
+                ->where('link_package_store_bot_enabled', true)));
     }
 
     public function scopeActiveCatalogListing(Builder $query): Builder

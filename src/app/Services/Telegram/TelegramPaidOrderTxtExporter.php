@@ -40,14 +40,50 @@ final class TelegramPaidOrderTxtExporter
     public function export(Order $order, Customer $customer): ?TelegramDocumentPayload
     {
         try {
-            $contents = $this->renderForCustomer($order, $customer);
+            $linkPackage = $order->hasLinkPackages();
+            $contents = $linkPackage
+                ? $this->renderLinkPackages($order, $customer)
+                : $this->renderForCustomer($order, $customer);
 
-            return $contents === null ? null : new TelegramDocumentPayload($contents, $this->filename($order));
+            return $contents === null ? null : new TelegramDocumentPayload($contents, $this->filename($order), linkPackage: $linkPackage);
         } catch (Throwable) {
             // Never let malformed persisted credential data or a renderer
             // detail become an exception/log value containing a secret.
             throw new InvalidArgumentException('TXT credential export is unavailable.');
         }
+    }
+
+    private function renderLinkPackages(Order $order, Customer $customer): ?string
+    {
+        if ($order->api_order_claim_id !== null) {
+            return null;
+        }
+
+        $packages = $this->credentialPresentation->linkPackagesForCustomer($customer, $order);
+        if ($packages === []) {
+            return null;
+        }
+
+        $sections = ['LHIE STORE'."\n".'Order : '.$this->displayLine($this->orderReference($order), 'Order reference')];
+        $previousItem = null;
+        foreach ($packages as $unit) {
+            if ($unit->orderItemId !== $previousItem) {
+                $sections[] = 'Plan : '.$this->displayLine($unit->productName, 'Product name');
+                $previousItem = $unit->orderItemId;
+            }
+            $lines = [$this->locale->translate($customer, 'link_package.unit', [
+                'number' => $unit->number,
+            ])];
+            foreach ($unit->package->links as $device => $url) {
+                $lines[] = $this->locale->translate($customer, TelegramLinkPackageDelivery::deviceKey($device, $unit)).' : '.$url;
+            }
+            if ($unit->package->note !== null) {
+                array_push($lines, ...$this->blockLines($unit->package->note, 'Delivery note'));
+            }
+            $sections[] = implode("\n", $lines);
+        }
+
+        return implode("\n\n", $sections);
     }
 
     /** @return list<TelegramDocumentPayload> */
@@ -409,7 +445,9 @@ final class TelegramPaidOrderTxtExporter
     {
         $count = 0;
         foreach ($order->orderItems as $item) {
-            $count += $item->stockItems->whereNull('retired_at')->count();
+            if (! $item->isLinkPackage()) {
+                $count += $item->stockItems->whereNull('retired_at')->count();
+            }
         }
 
         return $count;

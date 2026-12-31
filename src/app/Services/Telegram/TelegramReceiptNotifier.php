@@ -37,6 +37,7 @@ class TelegramReceiptNotifier
         private TelegramOutboundEffectLedgerProtocol $ledger,
         private TelegramUiIcons $uiIcons,
         private TelegramProductNameRenderer $productNames,
+        private TelegramLinkPackageDelivery $linkPackages,
     ) {}
 
     /**
@@ -114,8 +115,24 @@ class TelegramReceiptNotifier
         }
 
         try {
+            $packageUnits = [];
+            if ($order->hasLinkPackages() && $order->api_order_claim_id === null) {
+                if (TelegramLinkPackageDelivery::awaitingAccess($order)) {
+                    $pending = $this->linkPackages->pending($customer, $order);
+
+                    return new TelegramReceiptPlan([$pending], [$pending], 0, 0);
+                }
+                $packages = $this->credentialPresentation->linkPackagesForCustomer($customer, $order);
+                if ($packages === []) {
+                    throw new \InvalidArgumentException('Telegram link package release is unavailable.');
+                }
+                foreach ($packages as $package) {
+                    $packageUnits[] = $this->linkPackages->unit($customer, $order, $package);
+                }
+            }
+
             $delivery = $this->credentialPresentation->forCustomer($customer, $order);
-            $stockItemCount = $order->orderItems->sum(
+            $stockItemCount = $order->orderItems->reject(fn ($item) => $item->isLinkPackage())->sum(
                 static fn ($item): int => $item->stockItems->count(),
             );
             if ($stockItemCount > 0 && $delivery->accountCount() !== $stockItemCount) {
@@ -169,8 +186,8 @@ class TelegramReceiptNotifier
                 }
 
                 return new TelegramReceiptPlan(
-                    photoUnits: $photoFree ? [] : $units,
-                    textUnits: $units,
+                    photoUnits: $photoFree ? [] : [...$units, ...$packageUnits],
+                    textUnits: [...$units, ...$packageUnits],
                     productCount: $this->credentialRenderer->receiptProductCount($delivery),
                     accountCount: $delivery->accountCount(),
                     guides: $delivery->usageGuides(),
@@ -178,6 +195,14 @@ class TelegramReceiptNotifier
                     copyableCredentials: $copyableCredentials,
                     documents: $documents,
                     firstDocumentSequence: $photoFree ? 1 : 2,
+                );
+            }
+            if ($delivery->isEmpty() && $packageUnits !== []) {
+                return new TelegramReceiptPlan(
+                    photoUnits: $photoFree ? [] : [$blocks[0], ...$packageUnits],
+                    textUnits: $packageUnits,
+                    productCount: $order->orderItems->count(),
+                    accountCount: 0,
                 );
             }
             if ($delivery->isEmpty()) {
@@ -201,16 +226,16 @@ class TelegramReceiptNotifier
             }
 
             return new TelegramReceiptPlan(
-                photoUnits: $photoFree ? [] : $this->packReceiptBlocks(
+                photoUnits: $photoFree ? [] : [...$this->packReceiptBlocks(
                     $blocks,
                     TelegramReceiptPlan::PHOTO_CAPTION_LIMIT,
                     photoFirst: true,
-                ),
-                textUnits: $this->packReceiptBlocks(
+                ), ...$packageUnits],
+                textUnits: [...$this->packReceiptBlocks(
                     $blocks,
                     TelegramReceiptPlan::MESSAGE_TEXT_LIMIT,
                     photoFirst: false,
-                ),
+                ), ...$packageUnits],
                 productCount: $this->credentialRenderer->receiptProductCount($delivery),
                 accountCount: $delivery->accountCount(),
                 guides: $delivery->usageGuides(),
@@ -436,7 +461,7 @@ class TelegramReceiptNotifier
             $this->assertReceiptPlanMatchesEffect($plan, $effect, textFallback: false);
             $unit = $plan->photoUnit((int) $effect->sequence);
 
-            if ($plan->usesDocument() && (int) $effect->sequence > 1) {
+            if ($plan->hasDocumentAt((int) $effect->sequence)) {
                 return $this->sendReceiptDocument($plan->documentPayload((int) $effect->sequence), $customer, $unit);
             }
 
@@ -457,6 +482,10 @@ class TelegramReceiptNotifier
                 );
             }
 
+            if ($unit->containsPackageLinks()) {
+                return $this->linkPackages->send($customer, $order, $unit);
+            }
+
             return $this->bot->sendMessage(
                 $customer->telegram_id,
                 $unit->text(),
@@ -472,8 +501,12 @@ class TelegramReceiptNotifier
             $plan = $this->receiptPlanForEffect($order, $effect);
             $this->assertReceiptPlanMatchesEffect($plan, $effect, textFallback: true);
             $unit = $plan->textUnit((int) $effect->sequence);
-            if ($plan->usesDocument() && ($effect->template_version === TelegramOutboundEffectService::TEMPLATE_RECEIPT_TEXT || (int) $effect->sequence > 1)) {
+            if ($plan->hasDocumentAt((int) $effect->sequence)) {
                 return $this->sendReceiptDocument($plan->documentPayload((int) $effect->sequence), $customer, $unit);
+            }
+
+            if ($unit->containsPackageLinks()) {
+                return $this->linkPackages->send($customer, $order, $unit);
             }
 
             return $this->bot->sendMessage(

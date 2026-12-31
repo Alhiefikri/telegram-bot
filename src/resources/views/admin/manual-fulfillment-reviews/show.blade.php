@@ -180,7 +180,7 @@
                                 <fieldset class="min-w-0 rounded-lg border border-admin-line p-3">
                                     <legend class="px-1 font-semibold text-admin-ink">{{ $row['item']->product_name }} · kurang {{ $row['missing'] }} unit</legend>
                                     @if ($row['item']->isLinkPackage())
-                                        <p class="text-sm text-admin-muted">Satu URL HTTPS per baris: Mobile / HP / Tablet, Desktop / PC / Laptop, atau Smart TV / TV, diikuti titik dua. Minimal satu perangkat per unit.</p>
+                                        <p class="text-sm text-admin-muted">Satu URL HTTPS per baris: Mobile / HP / Tablet, Desktop / PC / Laptop, atau Smart TV / TV, diikuti titik dua. Gunakan Pairing TV jika pembeli perlu memasangkan Smart TV. Minimal satu perangkat per unit.</p>
                                         @for ($unit = $row['item']->localQuantity() - $row['missing'] + 1; $unit <= $row['item']->localQuantity(); $unit++)
                                             <section class="mt-3 rounded border border-admin-line p-3">
                                                 <x-admin-dashboard.field-label>

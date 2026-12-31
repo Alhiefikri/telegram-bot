@@ -28,7 +28,7 @@ final class TelegramStockIntents
 
     public function send(Customer $customer, string $chatId): void
     {
-        $entries = $this->browse->allPublicEntries();
+        $entries = $this->browse->allPublicEntries(storeBot: true);
         if ($entries === []) {
             $this->bot->sendMessage(
                 $chatId,
