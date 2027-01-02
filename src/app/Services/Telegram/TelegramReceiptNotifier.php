@@ -483,7 +483,7 @@ class TelegramReceiptNotifier
             }
 
             if ($unit->containsPackageLinks()) {
-                return $this->linkPackages->send($customer, $order, $unit);
+                return $this->linkPackages->send($customer, $unit);
             }
 
             return $this->bot->sendMessage(
@@ -506,7 +506,7 @@ class TelegramReceiptNotifier
             }
 
             if ($unit->containsPackageLinks()) {
-                return $this->linkPackages->send($customer, $order, $unit);
+                return $this->linkPackages->send($customer, $unit);
             }
 
             return $this->bot->sendMessage(

@@ -148,6 +148,8 @@ final class CustomerApiOrderTest extends TestCase
 
         $reviewRoute = route('admin.manual-fulfillment-reviews.link-packages', $order->manualFulfillmentReviews()->sole());
         $inputs = LinkPackageInvoice::inputs($order);
+        $inputs[$item->id]['units'][1]['paste'] .= "\n.example.test\tTRUE\t/\tFALSE\t0\tSessionId\tfixture-cookie-1";
+        $item->update(['link_package_origins' => [LinkPackageInvoice::ORIGIN, 'https://example.test']]);
         if ($mixed) {
             unset($inputs[$account->id]);
         }
@@ -178,7 +180,9 @@ final class CustomerApiOrderTest extends TestCase
             ['device' => 'tv', 'label' => 'TV', 'url' => LinkPackageInvoice::ORIGIN.'/tv/fixture-link-1'],
         ], $packages[0]['links']);
         $this->assertSame('Buka di aplikasi.', $packages[0]['note']);
+        $this->assertSame(".example.test\tTRUE\t/\tFALSE\t0\tSessionId\tfixture-cookie-1", $packages[0]['cookies']);
         $this->assertArrayNotHasKey('note', $packages[1]);
+        $this->assertArrayNotHasKey('cookies', $packages[1]);
         $this->assertNotSame($packages[0]['links'], $packages[1]['links']);
         foreach ($packages as $unit) {
             $this->assertSame('link_package', $unit['format']);

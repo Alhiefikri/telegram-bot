@@ -572,7 +572,7 @@ class TelegramOrderIntents
         }
         foreach ($packages as $package) {
             try {
-                $this->linkPackages->send($customer, $order, $this->linkPackages->unit($customer, $order, $package, details: true), details: true);
+                $this->linkPackages->send($customer, $this->linkPackages->unit($customer, $order, $package));
             } catch (RequestException $exception) {
                 // Telegram's rejected payload description may echo the access URL.
                 throw new TelegramApiException('sendMessage', $exception->response?->status());

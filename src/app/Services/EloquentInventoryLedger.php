@@ -63,7 +63,7 @@ class EloquentInventoryLedger implements InventoryLedger
             $product = $products[$item->product_id] ?? null;
             $visible = $product?->isLinkPackage()
                 ? $product->hasActiveCatalogListing()
-                    && (($supportsApiLinkPackages && $product->link_package_api_enabled)
+                    && (($supportsApiLinkPackages && ($product->link_package_store_bot_enabled || $product->link_package_api_enabled))
                         || ($supportsStoreBotLinkPackages && $product->link_package_store_bot_enabled))
                 : $product?->isPublicVisible();
             if (! $visible) {

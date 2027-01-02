@@ -92,7 +92,9 @@ class Product extends Model
             ->where('delivery_format', OrderDeliveryFormat::Account->value)
             ->orWhere(fn (Builder $links) => $links
                 ->where('delivery_format', OrderDeliveryFormat::LinkPackage->value)
-                ->where('link_package_api_enabled', true)));
+                ->where(fn (Builder $enabled) => $enabled
+                    ->where('link_package_store_bot_enabled', true)
+                    ->orWhere('link_package_api_enabled', true))));
     }
 
     public function scopeStoreBotVisible(Builder $query): Builder

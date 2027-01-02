@@ -220,22 +220,14 @@
                                     </x-admin-dashboard.select>
                                 </x-admin-dashboard.field-label>
                                 <div x-show="productDeliveryFormat === 'link_package'" class="mt-2">
-                                    <x-admin-dashboard.field-label>
-                                        Origin HTTPS penerbit (satu per baris)
-                                        <x-admin-dashboard.textarea name="link_package_origins_input" x-model="productLinkPackageOrigins" maxlength="4096" rows="3" spellcheck="false" class="mt-1" />
-                                    </x-admin-dashboard.field-label>
-                                     <p class="text-xs text-admin-muted">Gunakan Input Manual (stok terbatas).</p>
+                                     <p class="text-xs text-admin-muted">Gunakan Input Manual (stok terbatas). Origin otomatis: netflix.com.</p>
                                      @if (auth()->user()?->role?->canManageCustomerApiAvailability())
                                          <input type="hidden" name="link_package_store_bot_enabled" :value="productLinkPackageStoreBotEnabled ? '1' : '0'" :disabled="productDeliveryFormat !== 'link_package'">
-                                         <label class="mt-2 flex items-center gap-2">
+                                         <label class="mt-2 flex items-center gap-2 text-sm">
                                              <input type="checkbox" x-model="productLinkPackageStoreBotEnabled">
-                                             Jual Paket Link ini di Store Bot
+                                             Aktifkan penjualan Paket Link (Store Bot &amp; API reseller)
                                          </label>
-                                         <input type="hidden" name="link_package_api_enabled" :value="productLinkPackageApiEnabled ? '1' : '0'" :disabled="productDeliveryFormat !== 'link_package'">
-                                         <label class="mt-2 block text-sm">
-                                             <input type="checkbox" x-model="productLinkPackageApiEnabled">
-                                             Jual lewat API reseller (aktifkan setelah rilis Store Bot)
-                                         </label>
+                                         <p class="mt-1 text-xs text-admin-muted">Saat dicentang, produk tampil di katalog Store Bot dan otomatis tersedia untuk API reseller (bila API aktif).</p>
                                      @endif
                                 </div>
                                  @foreach (['delivery_format', 'link_package_origins_input', 'link_package_api_enabled', 'link_package_store_bot_enabled'] as $field)

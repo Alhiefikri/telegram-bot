@@ -15,6 +15,8 @@ use Illuminate\Http\Client\RequestException;
 
 final class TelegramLinkPackageDelivery
 {
+    public const NAVIGATION_PREFIX = 'link-nav:';
+
     public function __construct(
         private readonly TelegramBotClient $bot,
         private readonly TelegramLocale $locale,
@@ -42,15 +44,18 @@ final class TelegramLinkPackageDelivery
         );
     }
 
-    public function unit(Customer $customer, Order $order, LinkPackageDeliveryUnit $unit, bool $details = false): TelegramMessageUnit
+    public function unit(Customer $customer, Order $order, LinkPackageDeliveryUnit $unit): TelegramMessageUnit
     {
-        $rows = [];
-        foreach ($unit->package->links as $device => $url) {
-            $rows[] = [$this->button($customer, 'link_'.$device, self::deviceKey($device, $unit), ['url' => $url])];
+        $buttons = [];
+        $devices = $unit->package->devices();
+        $tvActivation = self::NAVIGATION_PREFIX.'tv:'.$order->id;
+        foreach ($devices as $device) {
+            $buttons[] = $device === 'tv'
+                ? $this->button($customer, 'menu.link_tv', 'link_package.tv_pairing', ['callback_data' => $tvActivation])
+                : $this->button($customer, $device === 'mobile' ? 'message.phone' : 'menu.link_desktop', 'link_package.'.$device, ['url' => $unit->package->links[$device]]);
         }
-        $rows[] = $details ? $this->downloadRow($customer, $order) : $this->detailsRow($customer, $order);
-        $rows[] = [$this->button($customer, 'support', 'link_package.support', ['callback_data' => 'menu:support'])];
-        $rows[] = [$this->button($customer, 'home', 'link_package.home', ['callback_data' => 'menu:home'])];
+        $buttons[] = $this->downloadButton($customer, $order);
+        $rows = [...array_chunk($buttons, 2), $this->navigationRow($customer, $order)];
 
         $item = $order->orderItems->firstWhere('id', $unit->orderItemId);
         $name = e($unit->productName);
@@ -59,6 +64,9 @@ final class TelegramLinkPackageDelivery
             $this->locale->translate($customer, 'link_package.plan', ['plan' => $name, 'number' => $unit->number]),
             $this->locale->translate($customer, 'payment.invoice', ['invoice' => e($order->invoice_number)]),
         ];
+        if (in_array('tv', $devices, true)) {
+            $lines[] = $this->locale->translate($customer, 'link_package.tv_instructions');
+        }
         if ($unit->package->note !== null) {
             $lines[] = e($unit->package->note);
         }
@@ -66,12 +74,7 @@ final class TelegramLinkPackageDelivery
         return new TelegramMessageUnit(implode("\n", $lines), replyMarkup: ['inline_keyboard' => $rows], containsCredentials: true, containsPackageLinks: true);
     }
 
-    public static function deviceKey(string $device, LinkPackageDeliveryUnit $unit): string
-    {
-        return 'link_package.'.($device === 'tv' && $unit->package->tvPairing ? 'tv_pairing' : $device);
-    }
-
-    public function send(Customer $customer, Order $order, TelegramMessageUnit $unit, bool $details = false): array
+    public function send(Customer $customer, TelegramMessageUnit $unit): array
     {
         $options = $unit->options() + ['protect_content' => true];
         try {
@@ -90,7 +93,13 @@ final class TelegramLinkPackageDelivery
             }
         }
 
-        $rows = $details ? [$this->downloadRow($customer, $order)] : [$this->detailsRow($customer, $order)];
+        $rows = [];
+        foreach ($unit->replyMarkup()['inline_keyboard'] as $row) {
+            $actions = array_values(array_filter($row, fn (array $button): bool => ! isset($button['url'])));
+            if ($actions !== []) {
+                $rows[] = $actions;
+            }
+        }
 
         return $this->bot->sendMessage($customer->telegram_id, $unit->text()."\n\n".$this->locale->translate($customer, 'link_package.fallback'), [
             'inline_keyboard' => $rows,
@@ -105,17 +114,25 @@ final class TelegramLinkPackageDelivery
 
     private function detailsRow(Customer $customer, Order $order): array
     {
-        return [$this->button($customer, 'link_details', 'link_package.details', ['callback_data' => 'order:'.$order->invoice_number])];
+        return [$this->button($customer, 'message.receipt', 'link_package.details', ['callback_data' => 'order:'.$order->invoice_number])];
     }
 
-    private function downloadRow(Customer $customer, Order $order): array
+    private function downloadButton(Customer $customer, Order $order): array
     {
-        return [$this->button($customer, 'link_txt', 'link_package.txt', ['callback_data' => TelegramReceiptActionPanel::TXT_CALLBACK_PREFIX.$order->id])];
+        return $this->button($customer, 'message.download', 'link_package.txt', ['callback_data' => TelegramReceiptActionPanel::TXT_CALLBACK_PREFIX.$order->id]);
     }
 
-    private function button(Customer $customer, string $slot, string $key, array $action): array
+    private function navigationRow(Customer $customer, Order $order): array
     {
-        return $this->icons->apply('menu.'.$slot, $this->locale->translate($customer, $key), preserveFallbackOnRejection: true)
+        return [
+            $this->button($customer, 'menu.support', 'link_package.support', ['callback_data' => self::NAVIGATION_PREFIX.'support:'.$order->id]),
+            $this->button($customer, 'menu.home', 'link_package.home', ['callback_data' => self::NAVIGATION_PREFIX.'home:'.$order->id]),
+        ];
+    }
+
+    private function button(Customer $customer, string $slotKey, string $key, array $action): array
+    {
+        return $this->icons->apply($slotKey, $this->locale->translate($customer, $key), preserveFallbackOnRejection: true)
             + $action + ['style' => 'primary'];
     }
 }

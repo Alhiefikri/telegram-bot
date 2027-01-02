@@ -180,17 +180,20 @@
                                 <fieldset class="min-w-0 rounded-lg border border-admin-line p-3">
                                     <legend class="px-1 font-semibold text-admin-ink">{{ $row['item']->product_name }} · kurang {{ $row['missing'] }} unit</legend>
                                     @if ($row['item']->isLinkPackage())
-                                        <p class="text-sm text-admin-muted">Satu URL HTTPS per baris: Mobile / HP / Tablet, Desktop / PC / Laptop, atau Smart TV / TV, diikuti titik dua. Gunakan Pairing TV jika pembeli perlu memasangkan Smart TV. Minimal satu perangkat per unit.</p>
+                                        <p class="text-sm text-admin-muted">Tempel blok paket atau tautan perangkat per unit. Parser otomatis mengambil tautan HTTPS sesuai origin produk pada label HP/Mobile, PC/Desktop, dan TV/Smart TV serta Cookie Netscape (jika ada, untuk file TXT) sambil mengabaikan info akun di sekitarnya. Untuk aktivasi TV lewat admin tanpa tautan, tulis Pairing TV.</p>
                                         @for ($unit = $row['item']->localQuantity() - $row['missing'] + 1; $unit <= $row['item']->localQuantity(); $unit++)
                                             <section class="mt-3 rounded border border-admin-line p-3">
                                                 <x-admin-dashboard.field-label>
                                                     Blok Paket Link · unit {{ $unit }}
                                                     <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][units][{{ $unit }}][paste]" rows="5" maxlength="16384" class="mt-1" spellcheck="false" />
                                                 </x-admin-dashboard.field-label>
-                                                <x-admin-dashboard.field-label class="mt-2">
-                                                    Catatan pemakaian · unit {{ $unit }} (opsional)
-                                                    <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][units][{{ $unit }}][note]" rows="2" maxlength="500" class="mt-1" spellcheck="false" />
-                                                </x-admin-dashboard.field-label>
+                                                <details class="mt-2">
+                                                    <summary class="cursor-pointer text-sm text-admin-muted">Tambah catatan (opsional)</summary>
+                                                    <x-admin-dashboard.field-label class="mt-2">
+                                                        Catatan pemakaian · unit {{ $unit }}
+                                                        <x-admin-dashboard.textarea name="items[{{ $row['item']->id }}][units][{{ $unit }}][note]" rows="2" maxlength="500" class="mt-1" spellcheck="false" />
+                                                    </x-admin-dashboard.field-label>
+                                                </details>
                                                 <p role="status" class="mt-2 text-sm" data-location="items.{{ $row['item']->id }}.units.{{ $unit }}" x-text="feedback[$el.dataset.location]"></p>
                                             </section>
                                         @endfor

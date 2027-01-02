@@ -77,21 +77,13 @@
                                 </select>
                                 <span class="workspace-field-error" x-text="error('detail', 'delivery_format')"></span>
                             </label>
-                            <label x-show="draft.detail.delivery_format === 'link_package'">Origin HTTPS penerbit (satu per baris)
-                                <textarea name="link_package_origins_input" x-model="draft.detail.link_package_origins_input" maxlength="4096" rows="3" spellcheck="false"></textarea>
-                                <small>Gunakan Input Manual (stok terbatas).</small>
-                                <span class="workspace-field-error" x-text="error('detail', 'link_package_origins_input')"></span>
-                            </label>
+                            <p class="workspace-muted" x-show="draft.detail.delivery_format === 'link_package'">Gunakan Input Manual (stok terbatas). Origin otomatis: netflix.com.</p>
                             @if (auth()->user()?->role?->canManageCustomerApiAvailability())
                                 <label x-show="draft.detail.delivery_format === 'link_package'">
                                     <input type="checkbox" x-model="draft.detail.link_package_store_bot_enabled">
-                                    Jual Paket Link ini di Store Bot
+                                    Aktifkan penjualan Paket Link (Store Bot &amp; API reseller)
+                                    <small>Saat dicentang, produk tampil di katalog Store Bot dan otomatis tersedia untuk API reseller (bila API aktif).</small>
                                     <span class="workspace-field-error" x-text="error('detail', 'link_package_store_bot_enabled')"></span>
-                                </label>
-                                <label x-show="draft.detail.delivery_format === 'link_package'">
-                                    <input type="checkbox" x-model="draft.detail.link_package_api_enabled">
-                                    Jual lewat API reseller (aktifkan setelah rilis Store Bot)
-                                    <span class="workspace-field-error" x-text="error('detail', 'link_package_api_enabled')"></span>
                                 </label>
                             @endif
                             <label x-show="draft.detail.manual_stock">

@@ -90,11 +90,14 @@ class StorefrontApiDocsTest extends TestCase
             ->assertSee('X-Delivery-Capabilities: link_package', false)
             ->assertSee('"state": "not_ready"', false)
             ->assertSee('https://activation.example.test/mobile/package-1', false)
+            ->assertSee('Cookie-Editor', false)
+            ->assertSee('"cookies": ".example.test\\tTRUE\\t/\\tFALSE\\t0\\tSessionId\\texample-cookie-value"', false)
             ->assertDontSee('console.log(unit.number, unit.format, unit.text)', false);
         $schema = $this->get('/api-docs/openapi.json')->assertOk();
         $schema->assertJsonPath('components.schemas.ProductStock.properties.available.type', ['integer', 'null'])
             ->assertJsonPath('components.schemas.ProductStock.required', ['available', 'is_available', 'quantity_available'])
-            ->assertJsonPath('components.schemas.LinkPackageDeliveryUnit.properties.format.const', 'link_package');
+            ->assertJsonPath('components.schemas.LinkPackageDeliveryUnit.properties.format.const', 'link_package')
+            ->assertJsonPath('components.schemas.LinkPackageDeliveryUnit.properties.cookies.type', 'string');
         $openapi = $schema->json();
         $parameter = collect($openapi['paths']['/api/v1/products']['get']['parameters'])->firstWhere('name', 'available');
         $this->assertStringContainsString('even without local stock', $parameter['description']);

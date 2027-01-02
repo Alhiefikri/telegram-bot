@@ -90,7 +90,8 @@ final class LocalFulfillmentInput
             foreach ($positions as $position) {
                 $field = "items.{$item->id}.units.{$position}";
                 try {
-                    $package = self::linkPackage($units[$position] ?? null, $item->link_package_origins ?? []);
+                    $origins = $item->link_package_origins;
+                    $package = self::linkPackage($units[$position] ?? null, is_array($origins) && $origins !== [] ? $origins : LinkPackagePayload::DEFAULT_ORIGINS);
                     foreach ($package->links as $url) {
                         if (isset($seenUrls[$url])) {
                             throw new InvalidArgumentException('Tautan identik sudah digunakan pada unit lain dalam invoice ini.');
@@ -100,10 +101,14 @@ final class LocalFulfillmentInput
                         $seenUrls[$url] = true;
                     }
                     $normalized[$item->id][] = $package;
-                    $preview[$field] = array_map(
+                    $devices = array_map(
                         fn (string $device): string => $device === 'tv' && $package->tvPairing ? 'Pairing TV' : LinkPackagePayload::label($device),
                         $package->devices(),
                     );
+                    if ($package->cookies !== null) {
+                        $devices[] = 'Cookie Netscape';
+                    }
+                    $preview[$field] = $devices;
                 } catch (InvalidArgumentException $exception) {
                     $errors[$field] = [$exception->getMessage()];
                 }

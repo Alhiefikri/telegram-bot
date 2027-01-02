@@ -29,6 +29,7 @@ final readonly class LinkPackageDeliveryUnit
             'format' => CredentialFormat::LinkPackage->value,
             'links' => $links,
             ...($this->package->note === null ? [] : ['note' => $this->package->note]),
+            ...($this->package->cookies === null ? [] : ['cookies' => $this->package->cookies]),
         ];
     }
 }

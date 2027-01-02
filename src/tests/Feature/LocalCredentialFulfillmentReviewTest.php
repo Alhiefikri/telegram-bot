@@ -50,6 +50,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\Support\LinkPackageInvoice;
 use Tests\Support\NonTransactionalDatabaseTestCase;
 
@@ -85,6 +86,9 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $review = $order->manualFulfillmentReviews()->sole();
         $route = route('admin.manual-fulfillment-reviews.link-packages', $review);
         $items = LinkPackageInvoice::inputs($order);
+        if ($quantity === 2) {
+            $items[$item->id]['units'][2]['paste'] = "TV:\r\n".LinkPackageInvoice::ORIGIN."/tv/fixture-link-2\r\nHP\r\n".LinkPackageInvoice::ORIGIN.'/hp/fixture-link-2';
+        }
         $presentation = app(CredentialDeliveryPresentation::class);
         $this->assertSame(OrderStatus::Processing, $order->order_status);
         $this->assertSame(PaymentStatus::Paid, $review->payment->status);
@@ -109,6 +113,13 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
             $invalid[$item->id]['units'][2] = $items[$item->id]['units'][1];
             $this->postJson($route, ['operation' => 'preview', 'items' => $invalid])
                 ->assertUnprocessable()->assertJsonValidationErrors("items.$item->id.units.2");
+            $invalid[$item->id]['units'][2]['paste'] = '1. Mobile (HP/Tablet): '
+                .LinkPackageInvoice::ORIGIN.'/activate?session_token=fixture-secret';
+            $sessionPreview = $this->postJson($route, ['operation' => 'preview', 'items' => $invalid])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors("items.$item->id.units.2")
+                ->assertDontSee('fixture-secret');
+            $this->assertSame(['Baris 1: Tautan pengalihan atau parameter sesi tidak didukung.'], $sessionPreview->json('errors')["items.$item->id.units.2"]);
             $this->assertDatabaseCount('product_stock_items', 0);
         }
         $preview = $this->postJson($route, ['operation' => 'preview', 'items' => $items])
@@ -194,6 +205,107 @@ final class LocalCredentialFulfillmentReviewTest extends NonTransactionalDatabas
         $this->assertSame(PaymentStatus::Refunded, $order->fresh()->payment_status);
         $this->assertDatabaseCount('product_stock_items', 0);
         $this->assertStringNotContainsString('fixture-link', json_encode(session()->all()));
+    }
+
+    public function test_link_package_confirmation_rolls_back_units_and_receipt_obligations_on_late_write_failure(): void
+    {
+        $order = LinkPackageInvoice::make(2, mixed: true);
+        $review = $order->manualFulfillmentReviews()->sole();
+        $route = route('admin.manual-fulfillment-reviews.link-packages', $review);
+        $items = LinkPackageInvoice::inputs($order);
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $preview = $this->postJson($route, ['operation' => 'preview', 'items' => $items])->assertOk();
+        $confirmation = ['operation' => 'confirm', 'items' => $items, 'confirmation' => $preview->json('confirmation')];
+        $receipts = TelegramOutboundEffect::query()->where('effect_group_key', TelegramOutboundEffectService::manualReceiptGroupKey($order->id));
+
+        $failAuditWrite = true;
+        AuditLog::creating(static function (AuditLog $audit) use (&$failAuditWrite): void {
+            if ($failAuditWrite && $audit->action === 'manual_fulfillment_review.local_credentials_provided') {
+                $failAuditWrite = false;
+                throw new RuntimeException('Fixture write failure');
+            }
+        });
+
+        $this->postJson($route, $confirmation)->assertServerError()->assertDontSee('fixture-link')->assertDontSee('Fixture write failure');
+        $this->assertDatabaseCount('product_stock_items', 0);
+        $this->assertSame(0, $receipts->count());
+        $this->assertSame(OrderStatus::Processing, $order->fresh()->order_status);
+        $this->assertSame(PaymentStatus::Paid, $review->payment->fresh()->status);
+        $this->assertSame(ManualFulfillmentReview::STATE_PENDING, $review->fresh()->state);
+
+        $this->postJson($route, $confirmation)->assertOk();
+        $this->assertDatabaseCount('product_stock_items', 3);
+        $this->assertSame(3, $receipts->count());
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+    }
+
+    public function test_owner_can_fulfill_link_package_from_full_supplier_credential_dump(): void
+    {
+        $order = LinkPackageInvoice::make();
+        $item = $order->orderItems()->sole();
+        $item->update(['link_package_origins' => ['https://www.netflix.com']]);
+        $review = $order->manualFulfillmentReviews()->sole();
+        $route = route('admin.manual-fulfillment-reviews.link-packages', $review);
+        $token = 'Bgi%2FxOvcAxLCAUKcZTuANVjPr7UxQUr7fixture';
+        $mobile = 'https://www.netflix.com/unsupported?nftoken='.$token;
+        $desktop = 'https://www.netflix.com/browse?nftoken='.$token;
+        $tv = 'https://www.netflix.com/tv2?nftoken='.$token;
+
+        $paste = "=================================================\n"
+            ." KREDENSIAL PEMBELIAN RESMI\n"
+            ."=================================================\n"
+            ."Order Ref    : RNT-FIXTURE123456\n"
+            ."Paket        : PREMIUM\n"
+            ."Region       : RW [RW]\n"
+            ."Tanggal      : 30/12/2026, 09.35.30 WIB\n\n"
+            ."- Name: ,…\n"
+            ."- Email: fixture-buyer@example.test\n"
+            ."- Phone: 01234-567890\n"
+            ."- Card: **** 0000\n\n"
+            ."3 TAUTAN LOGIN INSTAN (1-KLIK LANGSUNG NONTON):\n"
+            ."1. Mobile (HP/Tablet): $mobile\n"
+            ."2. Desktop (PC/Laptop): $desktop\n"
+            ."3. Smart TV (Pairing): $tv\n\n"
+            ."FORMAT COOKIE NETSCAPE (SIAP IMPOR KE COOKIE-EDITOR):\n"
+            .".netflix.com\tTRUE\t/\tFALSE\t0\tNetflixId\tv%3D3%26ct%3Dfixture-cookie-secret\n"
+            .".netflix.com\tTRUE\t/\tFALSE\t0\tSecureNetflixId\tv%3D3%26mac%3Dfixture-secure-secret\n";
+
+        $items = [
+            $item->id => [
+                'units' => [
+                    1 => ['paste' => $paste, 'note' => ''],
+                ],
+            ],
+        ];
+
+        $this->actingAs(User::factory()->create(['role' => UserRole::Owner]));
+        $preview = $this->postJson($route, ['operation' => 'preview', 'items' => $items])
+            ->assertOk()
+            ->assertDontSee('fixture-buyer@example.test')
+            ->assertDontSee('fixture-cookie-secret')
+            ->assertDontSee($token);
+        $this->assertSame(['HP', 'PC / Laptop', 'Pairing TV', 'Cookie Netscape'], $preview->json('units')["items.$item->id.units.1"]);
+
+        $this->postJson($route, [
+            'operation' => 'confirm',
+            'items' => $items,
+            'confirmation' => $preview->json('confirmation'),
+        ])->assertOk();
+
+        $this->assertSame(OrderStatus::Completed, $order->fresh()->order_status);
+        $this->assertSame(ManualFulfillmentReview::STATE_FULFILLED, $review->fresh()->state);
+        $units = app(CredentialDeliveryPresentation::class)->linkPackagesForCustomer($order->customer, $order);
+        $this->assertCount(1, $units);
+        $this->assertSame(['mobile' => $mobile, 'desktop' => $desktop, 'tv' => $tv], $units[0]->package->links);
+        $this->assertTrue($units[0]->package->tvPairing);
+        $this->assertSame(
+            ".netflix.com\tTRUE\t/\tFALSE\t0\tNetflixId\tv%3D3%26ct%3Dfixture-cookie-secret\n"
+            .".netflix.com\tTRUE\t/\tFALSE\t0\tSecureNetflixId\tv%3D3%26mac%3Dfixture-secure-secret",
+            $units[0]->package->cookies,
+        );
+        $stored = json_encode($item->stockItems()->sole()->credential_payload, JSON_THROW_ON_ERROR);
+        $this->assertStringNotContainsString('fixture-buyer@example.test', $stored);
+        $this->assertStringNotContainsString('fixture-cookie-secret', $item->stockItems()->sole()->getRawOriginal('credential_payload'));
     }
 
     public function test_admin_can_configure_package_but_existing_selections_and_direct_sku_cannot_be_sold(): void

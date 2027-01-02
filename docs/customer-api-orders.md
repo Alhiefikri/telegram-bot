@@ -124,8 +124,10 @@ delivery is delayed.
 
 ## Paket Link (opt-in)
 
-After Store Bot rollout, the Owner can enable **Jual lewat API reseller** on an active
-Paket Link Product in the Dashboard. Send `X-Delivery-Capabilities: link_package`
+When the Owner checks **Aktifkan penjualan Paket Link (Store Bot & API reseller)**
+on an active Paket Link Product in the Dashboard, the SKU is automatically
+enabled for both the Store Bot catalog and the reseller API (as long as the
+global Customer API gate is ON). Send `X-Delivery-Capabilities: link_package`
 on `GET /api/v1/products`, `GET /api/v1/products/{id}`, and `POST /api/v1/orders`;
 keep it on catalog continuation requests. Without both opt-ins, the catalog hides
 the SKU and direct detail or new checkout returns `404 not_found` before any debit.
@@ -161,8 +163,12 @@ After review releases all units (**HTTP 200**):
       {
         "id": "101", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 1,
         "format": "link_package",
-        "links": [{"device": "mobile", "label": "HP", "url": "https://activation.example.test/mobile/package-1"}],
-        "note": "Open the link on your phone."
+        "links": [
+          {"device": "mobile", "label": "HP", "url": "https://activation.example.test/mobile/package-1"},
+          {"device": "desktop", "label": "PC / Laptop", "url": "https://activation.example.test/desktop/package-1"}
+        ],
+        "note": "Open the link on your phone.",
+        "cookies": ".example.test\tTRUE\t/\tFALSE\t0\tSessionId\texample-cookie-value"
       },
       {
         "id": "102", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 2,
@@ -183,8 +189,18 @@ After review releases all units (**HTTP 200**):
   entry as a button or text link using `label` for the text and `url` for the
   destination. `device` is `mobile`, `desktop`, or `tv`; only available devices
   appear. Keep links grouped by `units[].id` and render `note` as plain text when
-  present. Link units contain no account fields or raw TXT. Handle any `legacy`
-  and `structured_account` units on the same page as before.
+  present.
+- When `cookies` is present, it contains tab-separated Netscape cookie lines
+  (LF line endings) ready to import into Cookie-Editor. Deliver it as a copyable
+  block or `.txt` download strictly to the owning buyer, and never write URLs or
+  `cookies` values to logs.
+- Link units contain no account login fields (email/password) or full supplier
+  metadata dumps. Handle any `legacy` and `structured_account` units on the same
+  page as before.
+- The Owner fulfillment form uses a smart parser that accepts full supplier
+  blocks (headers, account notes, numbered/emoji device labels, and Netscape
+  cookies), extracts only approved-origin device links plus matching Netscape
+  cookies, and discards unrelated account metadata before storage.
 - Continue with `cursor=pagination.next_cursor` while `has_more` is true. `state`
   and `progress` describe the whole order. Manual Paket Link review does not
   release a partial package order; each page rechecks entitlement, including

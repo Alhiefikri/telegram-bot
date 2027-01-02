@@ -71,16 +71,32 @@ final class TelegramPaidOrderTxtExporter
                 $sections[] = 'Plan : '.$this->displayLine($unit->productName, 'Product name');
                 $previousItem = $unit->orderItemId;
             }
-            $lines = [$this->locale->translate($customer, 'link_package.unit', [
-                'number' => $unit->number,
-            ])];
-            foreach ($unit->package->links as $device => $url) {
-                $lines[] = $this->locale->translate($customer, TelegramLinkPackageDelivery::deviceKey($device, $unit)).' : '.$url;
+            $blocks = [
+                "=================================================\n"
+                .$this->locale->translate($customer, 'link_package.unit', ['number' => $unit->number])."\n"
+                .'=================================================',
+            ];
+            $step = 1;
+            foreach ($unit->package->devices() as $device) {
+                if ($device === 'tv') {
+                    $blocks[] = $step.'. '.$this->locale->translate($customer, 'link_package.tv_pairing').":\n"
+                        .$this->locale->translate($customer, 'link_package.tv_instructions');
+                } else {
+                    $blocks[] = $step.'. '.$this->locale->translate($customer, 'link_package.'.$device).":\n"
+                        .$unit->package->links[$device];
+                }
+                $step++;
+            }
+            if ($unit->package->cookies !== null) {
+                $blocks[] = "-------------------------------------------------\n"
+                    .$this->locale->translate($customer, 'link_package.cookies_heading')."\n"
+                    ."-------------------------------------------------\n"
+                    .$unit->package->cookies;
             }
             if ($unit->package->note !== null) {
-                array_push($lines, ...$this->blockLines($unit->package->note, 'Delivery note'));
+                $blocks[] = implode("\n", $this->blockLines($unit->package->note, 'Delivery note'));
             }
-            $sections[] = implode("\n", $lines);
+            $sections[] = implode("\n\n", $blocks);
         }
 
         return implode("\n\n", $sections);

@@ -76,10 +76,16 @@ final class TelegramNavigationPresenter
     /**
      * Routine navigation that guarantees a canonical root for subsequent
      * callbacks, creating it when this chat has not established one yet.
+     * When $belowMessageId is supplied and the existing root sits above that
+     * message in the chat, refresh it so the response appears visibly below.
      */
-    public function presentOrEstablish(Customer $customer, string $chatId, TelegramNavigationSurface $surface): void
+    public function presentOrEstablish(Customer $customer, string $chatId, TelegramNavigationSurface $surface, ?int $belowMessageId = null): void
     {
-        if ($this->presentOnCurrentRoot($customer, $chatId, $surface) !== null) {
+        $root = $this->roots->currentForChat($customer, $chatId);
+        if ($root !== null) {
+            $refresh = $belowMessageId !== null && $root->message_id < $belowMessageId;
+            $this->roots->render($root, $chatId, $surface, refresh: $refresh);
+
             return;
         }
 

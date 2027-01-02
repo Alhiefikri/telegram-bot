@@ -784,6 +784,7 @@ final class CustomerApiDocumentation
                     'format' => ['type' => 'string', 'const' => 'link_package', 'description' => 'A manually fulfilled activation link package.'],
                     'links' => ['type' => 'array', 'minItems' => 1, 'maxItems' => 3, 'description' => 'Only available devices for this unit, in mobile, desktop, TV order.', 'items' => ['$ref' => '#/components/schemas/LinkPackageLink']],
                     'note' => ['type' => 'string', 'maxLength' => 500, 'description' => 'Optional plain-text instructions for this unit.'],
+                    'cookies' => ['type' => 'string', 'maxLength' => 12288, 'description' => 'Optional Netscape-format cookie lines (tab-separated, LF line endings) ready to import into Cookie-Editor. Treat this as a sensitive session credential: send it only to the buyer and never log it.'],
                 ],
             ],
             'LinkPackageLink' => [

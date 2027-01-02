@@ -981,6 +981,31 @@ class TelegramMenuIntents
         );
     }
 
+    public function tvActivationSupportSurface(Customer $customer, string $invoiceNumber): TelegramNavigationSurface
+    {
+        $adminContactUrl = $this->supportContact->resolve()['url'];
+        $keyboard = [];
+        if ($adminContactUrl) {
+            $keyboard[] = [[
+                ...$this->uiIcons->apply('menu.support', $this->locale->translate($customer, 'support.contact'), preserveFallbackOnRejection: true),
+                'url' => $adminContactUrl,
+                'style' => 'primary',
+            ]];
+        }
+        $keyboard[] = $this->navigationRow($customer);
+        $tvIcon = $this->uiIcons->renderTextIcon('menu.link_tv');
+        $body = $this->locale->translate($customer, 'link_package.tv_support_message', [
+            'invoice' => e($invoiceNumber),
+        ]);
+
+        return new TelegramNavigationSurface(
+            TelegramNavigationScreen::Support,
+            $this->locale->code($customer),
+            $tvIcon !== '' ? $tvIcon.' '.$body : $body,
+            ['inline_keyboard' => $keyboard],
+        );
+    }
+
     /**
      * Localized Back/Home chrome for routine navigation screens.
      *

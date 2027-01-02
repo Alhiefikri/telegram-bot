@@ -26,20 +26,33 @@ final class AdminPaidOrderOutcome
             ->where('effect_type', TelegramOutboundEffectType::ReceiptCredentials->value)->get();
         if (TelegramOutboundEffectService::hasOrderOnlyReceipt($order)) {
             $effects = $effects->filter(fn ($effect) => ($effect->outcome_metadata['account_count'] ?? 0) > 0
+                || (($effect->outcome_metadata['link_package_pending'] ?? null) === false
+                    && ($effect->outcome_metadata['contains_credentials'] ?? false) === true)
                 || str_starts_with((string) $effect->effect_group_key, TelegramOutboundEffectService::manualReceiptGroupKey($order->id)));
         }
+        $order->orderItems->loadCount('stockItems');
+        $allocationCount = $order->orderItems->sum('stock_items_count');
+        $linkPackageAllocationCount = $order->orderItems->filter(fn ($item) => $item->isLinkPackage())->sum('stock_items_count');
+        $nonLinkAllocationCount = $allocationCount - $linkPackageAllocationCount;
         $complete = false;
-        $completedAccountCounts = [];
+        $deliveryProven = false;
         foreach ($effects->groupBy('effect_group_key') as $key => $group) {
             if (app(TelegramOutboundEffectLedgerProtocol::class)->isReceiptGroupComplete($key)
                 && $group->every(fn ($effect) => app(TelegramOutboundEffectPolicy::class)->isReceiptEffectComplete($effect)
                     && ($effect->state->value !== 'sent' || app(TelegramOutboundResponseValidator::class)->isValidMessageId((string) $effect->telegram_message_id)))) {
                 $complete = true;
                 $metadata = $group->first()->outcome_metadata ?? [];
-                if (isset($metadata['account_count'])
-                    && $group->contains(fn ($effect) => $effect->state->value === 'sent'
-                        && ($effect->outcome_metadata['contains_credentials'] ?? null) === true)) {
-                    $completedAccountCounts[] = (int) $metadata['account_count'];
+                $sentCredentialChunks = $group->filter(fn ($effect) => $effect->state->value === 'sent'
+                    && ($effect->outcome_metadata['contains_credentials'] ?? null) === true
+                    && ($effect->outcome_metadata['link_package_pending'] ?? false) === false)->count();
+                if ($allocationCount > 0 && isset($metadata['account_count']) && $sentCredentialChunks > 0) {
+                    $accountsMatch = (int) $metadata['account_count'] === $nonLinkAllocationCount;
+                    $packagesMatch = $linkPackageAllocationCount === 0
+                        || ($group->every(fn ($effect) => ($effect->outcome_metadata['link_package_pending'] ?? null) === false)
+                            && $sentCredentialChunks >= $linkPackageAllocationCount);
+                    if ($accountsMatch && $packagesMatch) {
+                        $deliveryProven = true;
+                    }
                 }
             }
         }
@@ -59,9 +72,6 @@ final class AdminPaidOrderOutcome
         $resolved = $order->orderItems->isNotEmpty();
         $intervention = $review || $unknown || $failed;
         $lines = [];
-        $order->orderItems->loadCount('stockItems');
-        $allocationCount = $order->orderItems->sum('stock_items_count');
-        $deliveryProven = $complete && $allocationCount > 0 && in_array($allocationCount, $completedAccountCounts, true);
         foreach ($order->orderItems as $item) {
             $f = $fulfillments->get($item->id);
             $supplierResolved = true;

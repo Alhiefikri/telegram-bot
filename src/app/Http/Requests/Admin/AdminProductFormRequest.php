@@ -33,7 +33,7 @@ abstract class AdminProductFormRequest extends FormRequest
             if (! $product->manual_stock || $product->manual_unlimited || $product->unique_credential_email) {
                 throw ValidationException::withMessages(['delivery_format' => 'Paket Link membutuhkan Input Manual (stok terbatas) tanpa aturan email unik.']);
             }
-            if (array_key_exists('link_package_origins_input', $validated)) {
+            if (array_key_exists('link_package_origins_input', $validated) && trim((string) $validated['link_package_origins_input']) !== '') {
                 try {
                     $origins = LinkPackagePayload::approvedOrigins($validated['link_package_origins_input']);
                 } catch (InvalidArgumentException $exception) {
@@ -41,15 +41,23 @@ abstract class AdminProductFormRequest extends FormRequest
                 }
             }
             if ($origins === []) {
-                throw ValidationException::withMessages(['link_package_origins_input' => 'Isi minimal satu origin HTTPS resmi penerbit.']);
+                $origins = LinkPackagePayload::DEFAULT_ORIGINS;
             }
         }
         $product->delivery_format = $format;
         $product->link_package_origins = $format === OrderDeliveryFormat::LinkPackage->value ? $origins : null;
-        $product->link_package_api_enabled = $product->isLinkPackage()
-            && (bool) ($validated['link_package_api_enabled'] ?? $product->link_package_api_enabled);
-        $product->link_package_store_bot_enabled = $product->isLinkPackage()
-            && (bool) ($validated['link_package_store_bot_enabled'] ?? $product->link_package_store_bot_enabled);
+        if (! $product->isLinkPackage()) {
+            $product->link_package_store_bot_enabled = false;
+            $product->link_package_api_enabled = false;
+        } elseif (array_key_exists('link_package_store_bot_enabled', $validated)) {
+            $enabled = (bool) $validated['link_package_store_bot_enabled'];
+            $product->link_package_store_bot_enabled = $enabled;
+            $product->link_package_api_enabled = array_key_exists('link_package_api_enabled', $validated)
+                ? (bool) $validated['link_package_api_enabled']
+                : $enabled;
+        } elseif (array_key_exists('link_package_api_enabled', $validated)) {
+            $product->link_package_api_enabled = (bool) $validated['link_package_api_enabled'];
+        }
     }
 
     /** @var list<string> */

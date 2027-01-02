@@ -70,8 +70,12 @@ MD;
       {
         "id": "101", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 1,
         "format": "link_package",
-        "links": [{"device": "mobile", "label": "HP", "url": "https://activation.example.test/mobile/package-1"}],
-        "note": "Open the link on your phone."
+        "links": [
+          {"device": "mobile", "label": "HP", "url": "https://activation.example.test/mobile/package-1"},
+          {"device": "desktop", "label": "PC / Laptop", "url": "https://activation.example.test/desktop/package-1"}
+        ],
+        "note": "Open the link on your phone.",
+        "cookies": ".example.test\tTRUE\t/\tFALSE\t0\tSessionId\texample-cookie-value"
       },
       {
         "id": "102", "product_id": "42", "order_item_id": "71", "product_name": "Example Pass", "number": 2,
@@ -164,18 +168,40 @@ Before forwarding to the buyer, atomically claim each unit by `(API order ID, un
 MD),
 
             $this->section('link-package', 'Paket Link', 'Link Packages', <<<'MD'
-Setelah Owner mengaktifkan SKU, kirim `X-Delivery-Capabilities: link_package` pada daftar/detail produk dan checkout. Gunakan header yang sama saat melanjutkan katalog. SKU ini memiliki `delivery_format: "link_package"`. Tanpa opt-in atau aktivasi Owner, SKU disembunyikan dan detail/pembelian langsung mengembalikan `404`. Produk akun lama tidak memerlukan header. Pesanan yang sudah diterima tetap dapat dipulihkan dengan key dan body yang sama; baca status/pengiriman tanpa header ini.
+SKU **Paket Link** adalah produk yang aksesnya disiapkan Owner setelah pembayaran selesai — misalnya paket tautan per perangkat (HP, PC/Laptop, Smart TV) dan, bila tersedia, file cookie Netscape siap impor.
 
-Saat `GET /api/v1/orders/{id}/delivery` mengembalikan `not_ready` dan `progress.review_required: true`, beri tahu pembeli bahwa akses sedang disiapkan. Cek pesanan yang sama dengan jeda yang makin panjang dan ikuti `Retry-After`; jangan beli ulang. Hubungi support dengan invoice yang sama bila perlu. Setelah siap, ambil `pagination.next_cursor` selama `has_more: true`. Status berlaku untuk seluruh pesanan; pencabutan akses menghentikan pelepasan pada halaman berikutnya.
+**Cara melihat dan memesan:**
+Kirim header `X-Delivery-Capabilities: link_package` saat memanggil daftar produk, detail produk, dan checkout (`POST /api/v1/orders`). Pastikan Anda tetap membawa header ini saat berpindah halaman katalog. Produk Paket Link ditandai dengan `delivery_format: "link_package"`. Jika header tidak dikirim atau Owner belum mengaktifkan SKU untuk API reseller, produk tidak akan muncul di katalog dan pembelian langsung mengembalikan `404`. Produk akun biasa tidak memerlukan header ini. Untuk pesanan yang sudah terlanjur diterima, replay dengan key & body yang sama tetap aman, dan pembacaan status atau pengiriman tidak memerlukan header ini.
 
-Pilih cara render berdasarkan `units[].format`. Untuk `link_package`, kelompokkan per `units[].id`: buat tombol atau tautan teks dengan `label` sebagai teks dan `url` sebagai tujuan. Tampilkan `note` sebagai teks biasa jika ada. Unit `legacy` dan `structured_account` pada halaman yang sama tetap memakai format lama. Kirim link hanya kepada pembeli yang sesuai dan jangan catat URL ke log.
+**Saat menunggu akses disiapkan:**
+Jika `GET /api/v1/orders/{id}/delivery` mengembalikan `state: "not_ready"` dengan `progress.review_required: true`, artinya saldo sudah terpotong dan Owner sedang menyiapkan akses pembeli. Sampaikan hal tersebut kepada pembeli Anda dengan tenang, lalu cek ulang pesanan yang sama secara berkala dengan jeda yang makin panjang sambil mengikuti `Retry-After`. Jangan membuat pesanan baru untuk retry. Setelah siap, ambil seluruh halaman menggunakan `pagination.next_cursor` selama `has_more: true`.
+
+**Cara menampilkan ke pembeli:**
+Selalu cek `units[].format` sebelum merender:
+- Untuk `link_package`, kelompokkan berdasarkan `units[].id` dan tampilkan setiap item di `links[]` sebagai tombol atau tautan dengan teks `label` dan tujuan `url`.
+- Jika `note` tersedia, tampilkan sebagai teks biasa.
+- Jika `cookies` tersedia, berikan sebagai blok teks salin atau lampiran file `.txt` (format Netscape siap impor ke ekstensi Cookie-Editor) — beri tahu pembeli agar tidak membagikannya ke orang lain.
+- Unit `legacy` dan `structured_account` pada halaman yang sama tetap dirender seperti biasa.
+
+**Keamanan:** kirim link dan `cookies` hanya kepada pembeli pemilik pesanan. Jangan menyimpan atau mencatat URL maupun isi `cookies` ke log aplikasi atau analitik Anda.
 MD
                 ."\n\n".$linkPackageExamples, <<<'MD'
-Once the Owner enables a SKU, send `X-Delivery-Capabilities: link_package` on product list/detail and checkout. Keep the header on subsequent catalog pages. These SKUs carry `delivery_format: "link_package"`. Without opt-in or Owner enablement, the SKU is hidden and direct lookups or new purchases return `404`. Legacy account SKUs do not require the header. Accepted orders can still be recovered with the same key and body; status and delivery reads do not require this header.
+**Link Package** SKUs deliver access prepared by the Owner after payment succeeds — typically per-device activation links (mobile, desktop, Smart TV) and, when supplied by the provider, ready-to-import Netscape cookies.
 
-When `GET /api/v1/orders/{id}/delivery` returns `not_ready` with `progress.review_required: true`, tell the buyer their access is being prepared. Check the same order with increasing delays and honor `Retry-After`; do not buy again. Contact support with the same invoice if needed. Once ready, pass `pagination.next_cursor` while `has_more: true`. State describes the whole order; revocation stops further release.
+**Discovering and purchasing:**
+Send `X-Delivery-Capabilities: link_package` on product list, product detail, and checkout (`POST /api/v1/orders`), and keep it on paginated catalog requests. These SKUs include `delivery_format: "link_package"`. Without the header or Owner API enablement, the SKU is hidden from the catalog and direct lookups or new orders return `404`. Standard account products do not need this header. Accepted orders can still be recovered with the same idempotency key and body, and order status/delivery reads do not require the header.
 
-Render each unit according to `units[].format`. For `link_package`, group by `units[].id`: use `label` as button or hyperlink text and `url` as the destination. Display `note` as plain text if present. Render `legacy` and `structured_account` units on the same page as before. Send links only to the intended buyer and keep URLs out of logs.
+**While access is being prepared:**
+When `GET /api/v1/orders/{id}/delivery` returns `state: "not_ready"` with `progress.review_required: true`, payment has already succeeded and the Owner is preparing the buyer's package. Let your buyer know their access is on the way, then poll the same order with increasing backoff while honoring `Retry-After`. Never place a second order to retry delivery. Once ready, keep following `pagination.next_cursor` while `has_more` is `true`.
+
+**Rendering for the buyer:**
+Always branch on `units[].format`:
+- For `link_package`, group by `units[].id` and render each `links[]` entry as a button or link using `label` as the display text and `url` as the destination.
+- Display `note` as plain text whenever present.
+- When `cookies` is present, provide it as a copyable code block or downloadable `.txt` file (tab-separated Netscape format, ready to import into Cookie-Editor) and remind the buyer to keep it private.
+- Render any `legacy` or `structured_account` units on the same page using your existing flow.
+
+**Security:** send links and `cookies` strictly to the buyer who owns the order. Never write URLs or `cookies` values into application logs or analytics.
 MD
                 ."\n\n".$linkPackageExamples),
 

@@ -37,9 +37,17 @@ class TelegramUiIcon extends Model
         return $query->orderBy('sort_order')->orderBy('label')->orderBy('id');
     }
 
+    /** @var list<string> */
+    private const REUSED_LINK_PACKAGE_SLOTS = [
+        'menu.link_mobile',
+        'menu.link_details',
+        'menu.link_txt',
+    ];
+
     public function scopeButtonSlots(Builder $query): Builder
     {
-        return $query->where(fn (Builder $slots) => $slots->where('key', 'like', 'menu.%')->orWhere('key', 'payment.stars'));
+        return $query->where(fn (Builder $slots) => $slots->where('key', 'like', 'menu.%')->orWhere('key', 'payment.stars'))
+            ->whereNotIn('key', self::REUSED_LINK_PACKAGE_SLOTS);
     }
 
     public function hasCustomEmoji(): bool
