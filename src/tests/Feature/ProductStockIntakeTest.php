@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\CredentialAccessMethod;
 use App\Enums\CredentialFormat;
 use App\Enums\InventoryMovementType;
+use App\Enums\OrderDeliveryFormat;
 use App\Enums\UserRole;
 use App\Jobs\SendProductStockNotifications;
 use App\Models\AuditLog;
@@ -564,6 +565,48 @@ class ProductStockIntakeTest extends TestCase
         $this->assertStringContainsString('2+ · Rp45.000 / 2.5 USDT', $request['text']);
         $this->assertStringContainsString('5+ · Rp40.000 / 2 USDT', $request['text']);
         $this->assertStringNotContainsString('10+ ·', $request['text']);
+    }
+
+    #[TestWith([true, 0, 'Back in stock'])]
+    #[TestWith([true, 2, 'Stock added'])]
+    #[TestWith([false, 0, ''])]
+    public function test_group_restock_for_link_package_requires_store_bot_visibility(bool $storeBotEnabled, int $initialStock, string $heading): void
+    {
+        Queue::fake();
+        config(['services.telegram.token' => 'bot-token']);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 778]])]);
+        StoreChannelSetting::current()->forceFill([
+            'log_group_chat_id' => '-100555',
+            'log_group_activated_at' => now()->subMinute(),
+        ])->save();
+        Customer::factory()->create();
+        $product = Product::factory()->create([
+            'delivery_format' => OrderDeliveryFormat::LinkPackage->value,
+            'manual_stock' => true,
+            'stock' => $initialStock,
+        ]);
+        $product->forceFill(['link_package_store_bot_enabled' => $storeBotEnabled])->save();
+
+        $movement = app(StockAdjustmentService::class)->adjustWithAvailability($product, 5)['movement_id'];
+        $job = new SendProductStockNotifications($movement);
+        $job->handle(app(StockNotificationDeliveryPipeline::class));
+        $job->handle(app(StockNotificationDeliveryPipeline::class));
+
+        if (! $storeBotEnabled) {
+            Http::assertNothingSent();
+            $this->assertSame(0, StockNotificationRecipient::query()->count());
+
+            return;
+        }
+
+        $this->assertSame('store_log_group', StockNotificationRecipient::query()->sole()->recipient_type);
+        Http::assertSentCount(1);
+        $request = Http::recorded()->sole()[0];
+        $this->assertSame('-100555', (string) $request['chat_id']);
+        $this->assertStringStartsWith("🔔 $heading\n", $request['text']);
+        $available = $initialStock + 5;
+        $this->assertStringContainsString("Available: $available (+5)", $request['text']);
     }
 
     public function test_restock_notification_text_keeps_its_original_tier_after_catalog_edit_and_retry(): void

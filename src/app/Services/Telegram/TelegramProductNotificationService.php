@@ -150,7 +150,11 @@ class TelegramProductNotificationService
         $customerCursor = max(0, $customerCursor);
         $limit = max(1, $limit);
 
-        if (! $product || ! $product->is_active || $product->isLinkPackage() || $addedQuantity < 1) {
+        if (! $product || ! $product->is_active || $addedQuantity < 1) {
+            return ['deliveries' => [], 'next_cursor' => $customerCursor, 'has_more' => false];
+        }
+        if ($product->isLinkPackage() && ($logGroupChatId === null
+            || ! Product::query()->storeBotVisible()->whereKey($product->getKey())->exists())) {
             return ['deliveries' => [], 'next_cursor' => $customerCursor, 'has_more' => false];
         }
         $availableStock = $availableAfter ?? $product->availableStock();
