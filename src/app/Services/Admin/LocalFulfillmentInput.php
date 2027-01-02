@@ -15,7 +15,7 @@ use JsonException;
 
 final class LocalFulfillmentInput
 {
-    public static function accounts(mixed $input): array
+    private static function accounts(mixed $input): array
     {
         $data = Validator::make(['account' => $input], [
             'account' => ['required', 'array:format,credentials'],
@@ -23,15 +23,20 @@ final class LocalFulfillmentInput
             'account.credentials' => ['required', 'string', 'max:1048576'],
         ])->validate()['account'];
 
-        if ($data['format'] === 'legacy') {
+        return self::parseAccounts($data['format'], $data['credentials']);
+    }
+
+    public static function parseAccounts(string $format, string $credentials): array
+    {
+        if ($format === 'legacy') {
             return array_values(array_filter(
-                array_map('trim', preg_split('/\r\n|\r|\n/', $data['credentials'])),
+                array_map('trim', preg_split('/\r\n|\r|\n/', $credentials)),
                 fn (string $line): bool => $line !== '',
             ));
         }
 
         try {
-            $accounts = json_decode($data['credentials'], true, 512, JSON_THROW_ON_ERROR);
+            $accounts = json_decode($credentials, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw ValidationException::withMessages(['credentials' => 'JSON akun tidak valid. Periksa format lalu kirim ulang.']);
         }

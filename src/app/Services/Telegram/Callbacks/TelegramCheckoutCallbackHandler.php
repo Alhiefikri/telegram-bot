@@ -339,7 +339,7 @@ class TelegramCheckoutCallbackHandler implements TelegramCallbackHandler
             expectedUsdTotalMicro: $currency === 'usd' ? $expectedTotal : null,
         );
         $selection = $this->session->get($context->customer);
-            $product = Product::query()->withAvailability()->storeBotVisible()->find($state['productId']);
+        $product = Product::query()->withAvailability()->storeBotVisible()->find($state['productId']);
         $quote = $product === null ? null : $this->safeQuote($product, (int) ($selection['quantity'] ?? 0));
         if ($quote === null || ($selection['quantity'] ?? null) !== $state['quantity']
             || ($currency === 'usd' ? $quote->usdtSubtotal !== $state['usdTotal'] : $quote->idrSubtotal !== $state['idrTotal'])) {

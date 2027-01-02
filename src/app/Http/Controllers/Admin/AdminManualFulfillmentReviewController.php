@@ -221,10 +221,13 @@ class AdminManualFulfillmentReviewController extends Controller
         try {
             $data = Validator::make($request->only('items'), [
                 'items' => ['required', 'array'],
+                'items.*' => ['required', 'array'],
+                'items.*.format' => ['required', 'in:legacy,structured_account'],
+                'items.*.credentials' => ['required', 'string', 'max:1048576'],
             ])->validate();
             $credentials = [];
             foreach ($data['items'] as $itemId => $input) {
-                $credentials[$itemId] = LocalFulfillmentInput::accounts($input);
+                $credentials[$itemId] = LocalFulfillmentInput::parseAccounts($input['format'], $input['credentials']);
             }
             $resolutions->provideLocalCredentials(
                 $review,
