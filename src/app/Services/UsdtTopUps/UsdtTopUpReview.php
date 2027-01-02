@@ -597,7 +597,8 @@ final class UsdtTopUpReview
     {
         $this->sharedBinding($target, $hash, false);
         $ownerAttribution = ($target->payment_snapshot['requires_owner_attribution'] ?? false) === true;
-        $expected = $ownerAttribution ? (int) $target->payable_micro : $amount->units();
+        $strictLegacy = $ownerAttribution && ($target->payment_snapshot['auto_settle_exact'] ?? false) !== true;
+        $expected = $strictLegacy ? (int) $target->payable_micro : $amount->units();
         $inspection = $this->sharedInspector->inspect($hash, $target->payment_snapshot, $expected, allowLate: ! $ownerAttribution);
         if (! $inspection->verified() || $inspection->evidence === null) {
             throw new DomainException('USDT review requires one authentic exactly representable finalized transfer: '.$inspection->reason);
@@ -614,12 +615,18 @@ final class UsdtTopUpReview
 
     private function sharedReviewEvidence(CustomerUsdtTopUp $target): Builder
     {
+        $reasons = match (true) {
+            ($target->payment_snapshot['auto_settle_exact'] ?? false) === true => [
+                'shared_owner_attribution_required', 'canonical_final_amount_mismatch', 'shared_attribution_ambiguous',
+            ],
+            ($target->payment_snapshot['requires_owner_attribution'] ?? false) === true => ['shared_owner_attribution_required'],
+            default => ['canonical_final_amount_mismatch', 'shared_attribution_ambiguous'],
+        };
+
         return DB::table('customer_usdt_top_up_inbox as inbox')
             ->join('customer_usdt_top_up_evidence as evidence', 'evidence.inbox_id', '=', 'inbox.id')
             ->where('inbox.top_up_id', $target->id)->where('evidence.top_up_id', $target->id)
-            ->whereIn('evidence.reason', ($target->payment_snapshot['requires_owner_attribution'] ?? false) === true
-                ? ['shared_owner_attribution_required']
-                : ['canonical_final_amount_mismatch', 'shared_attribution_ambiguous']);
+            ->whereIn('evidence.reason', $reasons);
     }
 
     private function sharedBinding(CustomerUsdtTopUp $target, ?string $hash, bool $lock): void

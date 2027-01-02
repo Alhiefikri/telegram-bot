@@ -521,7 +521,8 @@ final class CustomerUsdtFundingReservationService
             }
             if ($requireExpired
                 && $reservation->expires_at->gt(now()->subMinutes(self::PENDING_LOOKUP_GRACE_MINUTES))
-                && DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->where('state', 'pending')->exists()) {
+                && (($target->payment_snapshot['detect_unique_amount'] ?? false) === true
+                    || DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->where('state', 'pending')->exists())) {
                 throw new CustomerUsdtFundingReservationConflict('Bukti pembayaran masih diperiksa.');
             }
 

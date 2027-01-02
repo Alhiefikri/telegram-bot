@@ -13,6 +13,7 @@ use App\Models\UsdtBscRailInvoice;
 use App\Models\UsdtSharedTopUpReceiver;
 use App\Services\Bsc\BscFinalReceiptInspection;
 use App\Services\Bsc\BscInvoiceAttribution;
+use App\Services\Bsc\BscRpcException;
 use App\Services\Bsc\BscTokenAmount;
 use App\Services\Bsc\BscTransactionInput;
 use App\Services\MoneyReceipts\ExternalMoneyReceiptClaims;
@@ -37,9 +38,12 @@ final class UsdtTopUpSettlement
 {
     private const TERMINAL = ['settled', 'externally_refunded', 'resolved_by_compensation', 'rejected'];
 
+    private const DISCOVERY_REVIEW_HOLDS = ['shared_discovery_multiple_transfers', 'shared_attribution_ambiguous', 'shared_owner_attribution_required'];
+
     public function __construct(
         private readonly UsdtTopUpRail $rail,
         private readonly SharedBscReceiptInspector $sharedInspector,
+        private readonly SharedBscTransferDiscovery $sharedDiscovery,
         private readonly CustomerUsdtBalanceLedger $ledger,
         private readonly ExternalMoneyReceiptClaims $receipts,
         private readonly CustomerUsdtFundingReservationService $reservations,
@@ -90,6 +94,9 @@ final class UsdtTopUpSettlement
             ->join('customer_usdt_top_ups as targets', 'targets.id', '=', 'work.top_up_id')
             ->whereIn('targets.rail', ['bsc_usdt', 'bsc_shared'])
             ->where(fn ($query) => $query->where('targets.rail', '<>', 'bsc_shared')->orWhere('work.state', '<>', 'manual_review')
+                ->orWhere(fn ($discovery) => $discovery->where('targets.payment_snapshot->auto_settle_exact', true)
+                    ->where('targets.expires_at', '>', now()->subMinutes(CustomerUsdtFundingReservationService::PENDING_LOOKUP_GRACE_MINUTES))
+                    ->whereNotIn('work.last_error', self::DISCOVERY_REVIEW_HOLDS))
                 ->orWhereExists(fn ($inbox) => $inbox->selectRaw('1')->from('customer_usdt_top_up_inbox as inbox')
                     ->whereColumn('inbox.top_up_id', 'work.top_up_id')->where('inbox.state', 'pending')
                     ->where('inbox.next_check_at', '<=', now())))
@@ -155,7 +162,10 @@ final class UsdtTopUpSettlement
             }
             $inbox = DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $topUpId)
                 ->where('state', 'pending')->where('next_check_at', '<=', now())->orderBy('next_check_at')->orderBy('id')->first();
-            if ($isShared && $inbox === null && $work->state === 'manual_review') {
+            $canStillDiscover = ($target->payment_snapshot['auto_settle_exact'] ?? false) === true
+                && $target->expires_at->gt(now()->subMinutes(CustomerUsdtFundingReservationService::PENDING_LOOKUP_GRACE_MINUTES))
+                && ! in_array($work->last_error, self::DISCOVERY_REVIEW_HOLDS, true);
+            if ($isShared && $inbox === null && $work->state === 'manual_review' && ! $canStillDiscover) {
                 return null;
             }
             $token = bin2hex(random_bytes(16));
@@ -170,6 +180,9 @@ final class UsdtTopUpSettlement
         if ($claim === null) {
             return false;
         }
+        $discovered = null;
+        $discoveryError = null;
+        $target = $claim['target'];
         $inspection = $claim['inbox'] === null ? null
             : ($claim['is_shared']
                 ? $this->sharedInspector->inspect(
@@ -180,14 +193,25 @@ final class UsdtTopUpSettlement
                 )
                 : $this->rail->inspect(Customer::query()->findOrFail($claim['target']->customer_id),
                     $claim['target']->reference, $claim['inbox']->tx_hash, allowLate: true));
-        $this->apply($claim, $inspection);
+        $autoSettle = ($target->payment_snapshot['auto_settle_exact'] ?? false) === true;
+        $withinDiscoveryGrace = $target->expires_at->gt(now()->subMinutes(CustomerUsdtFundingReservationService::PENDING_LOOKUP_GRACE_MINUTES));
+        if (($target->payment_snapshot['detect_unique_amount'] ?? false) === true && $withinDiscoveryGrace
+            && ($claim['inbox'] === null || ($autoSettle && $inspection?->verified()))
+            && ! DB::table('customer_usdt_top_up_resolutions')->where('top_up_id', $target->id)->exists()) {
+            try {
+                $discovered = $this->sharedDiscovery->find($target->payment_snapshot, (int) $target->payable_micro);
+            } catch (BscRpcException) {
+                $discoveryError = 'shared_discovery_unavailable';
+            }
+        }
+        $this->apply($claim, $inspection, $discovered, $discoveryError);
 
         return true;
     }
 
-    private function apply(array $claim, ?BscFinalReceiptInspection $inspection): void
+    private function apply(array $claim, ?BscFinalReceiptInspection $inspection, ?array $discovered, ?string $discoveryError): void
     {
-        DB::transaction(function () use ($claim, $inspection): void {
+        DB::transaction(function () use ($claim, $inspection, $discovered, $discoveryError): void {
             $target = $claim['target'];
             $isShared = (bool) ($claim['is_shared'] ?? false);
             $snapshot = is_array($target->payment_snapshot) ? $target->payment_snapshot : [];
@@ -233,7 +257,21 @@ final class UsdtTopUpSettlement
                 $state = 'expired_unresolved';
             }
             if ($inspection === null) {
-                $this->finish($work, ['state' => $state, 'next_check_at' => now()->addMinute()]);
+                $nextCheck = now()->addMinute();
+                if ($resolution === null && ! in_array($state, self::TERMINAL, true)) {
+                    if (count($discovered ?? []) > 1) {
+                        $state = 'manual_review';
+                        $discoveryError = 'shared_discovery_multiple_transfers';
+                    } elseif (count($discovered ?? []) === 1
+                        && ! DB::table('customer_usdt_top_up_inbox')->where('top_up_id', $target->id)->where('tx_hash', $discovered[0])->exists()) {
+                        $this->insertHint($target->id, $discovered[0]);
+                        $nextCheck = now();
+                    }
+                }
+                $this->finish($work, [
+                    'state' => $state, 'next_check_at' => $nextCheck,
+                    'last_error' => $discoveryError ?? ($discovered === null || $state === 'manual_review' ? $work->last_error : null),
+                ]);
 
                 return;
             }
@@ -287,8 +325,15 @@ final class UsdtTopUpSettlement
                 $expectedMinConfirmations = (int) $invoice->minimum_confirmations;
             }
             $ownerAttribution = $isShared && ($snapshot['requires_owner_attribution'] ?? false) === true;
+            $autoSettle = $ownerAttribution && ($snapshot['auto_settle_exact'] ?? false) === true;
+            if ($autoSettle && $inspection->verified() && $discovered === [$inspection->evidence?->txHash]
+                && $work->last_error !== 'shared_discovery_multiple_transfers') {
+                $ownerAttribution = false;
+            }
             if ($ownerAttribution && $inspection->verified()) {
-                $inspection = new BscFinalReceiptInspection('review', 'shared_owner_attribution_required', $inspection->evidence);
+                $inspection = $autoSettle && $discoveryError !== null
+                    ? new BscFinalReceiptInspection('pending', $discoveryError)
+                    : new BscFinalReceiptInspection('review', 'shared_owner_attribution_required', $inspection->evidence);
             } elseif (! $ownerAttribution && ($inspection->verified() || $inspection->reason === 'canonical_final_amount_mismatch')
                 && $inspection->evidence !== null) {
                 $evidence = $inspection->evidence;

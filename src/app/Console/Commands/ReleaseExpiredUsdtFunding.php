@@ -49,10 +49,13 @@ final class ReleaseExpiredUsdtFunding extends Command
             ->where(fn ($query) => $query->whereNull('work.lease_until')->orWhere('work.lease_until', '<=', now()))
             ->where(fn ($query) => $query
                 ->where('reservations.expires_at', '<=', now()->subMinutes(CustomerUsdtFundingReservationService::PENDING_LOOKUP_GRACE_MINUTES))
-                ->orWhereNotExists(fn ($inbox) => $inbox->selectRaw('1')
-                    ->from('customer_usdt_top_up_inbox as inbox')
-                    ->whereColumn('inbox.top_up_id', 'targets.id')
-                    ->where('inbox.state', 'pending')))
+                ->orWhere(fn ($withoutLookup) => $withoutLookup
+                    ->where(fn ($target) => $target->whereNull('targets.payment_snapshot->detect_unique_amount')
+                        ->orWhere('targets.payment_snapshot->detect_unique_amount', false))
+                    ->whereNotExists(fn ($inbox) => $inbox->selectRaw('1')
+                        ->from('customer_usdt_top_up_inbox as inbox')
+                        ->whereColumn('inbox.top_up_id', 'targets.id')
+                        ->where('inbox.state', 'pending'))))
             ->whereNotExists(fn ($query) => $query->select(DB::raw(1))
                 ->from('customer_usdt_top_up_resolutions as resolutions')
                 ->whereColumn('resolutions.top_up_id', 'targets.id'))

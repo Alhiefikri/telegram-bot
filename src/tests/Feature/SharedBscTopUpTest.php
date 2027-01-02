@@ -85,7 +85,7 @@ final class SharedBscTopUpTest extends TestCase
         app(SharedTopUpReceiverRegistry::class)->activate($this->owner, BscUsdtRailRpcFixture::ADDRESS, 'Shared top-up');
     }
 
-    public function test_shared_invoice_allocates_exact_amount_and_requires_txid(): void
+    public function test_shared_invoice_discovers_final_transfer_without_txid_and_credits_once(): void
     {
         $preview = $this->preview($this->customer);
         $this->assertSame('opened', $preview->outcome);
@@ -102,9 +102,21 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame('ready', DB::table('customer_usdt_top_up_work')->where('top_up_id', $target->id)->value('state'));
         $this->assertSame('awaiting_payment', DB::table('customer_usdt_top_up_settlement_work')->where('top_up_id', $target->id)->value('state'));
 
-        // No credit before an authoritative transaction hint.
-        app(UsdtTopUpSettlement::class)->recover();
-        $this->assertSame(0, DB::table('customer_usdt_balance_entries')->count());
+        $settlement = app(UsdtTopUpSettlement::class);
+        $settlement->recover();
+        $this->assertDatabaseCount('customer_usdt_top_up_inbox', 0);
+        $this->travel(1)->minutes();
+        $this->rpc->logs = [$this->rpc->log()];
+        $settlement->recover();
+        $settlement->recover();
+        $this->assertDatabaseHas('customer_usdt_top_up_inbox', ['top_up_id' => $target->id, 'tx_hash' => BscUsdtRailRpcFixture::TX]);
+        $this->assertDatabaseHas('customer_usdt_top_up_settlement_work', ['top_up_id' => $target->id, 'state' => 'settled']);
+        $this->assertDatabaseHas('customer_usdt_balance_entries', ['amount_micro' => 1_000_000]);
+        $this->assertDatabaseCount('usdt_top_up_review_requests', 0);
+        $this->travel(1)->minutes();
+        $settlement->recover();
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
+        $this->assertDatabaseCount('external_money_receipts', 1);
     }
 
     public function test_exact_amount_from_a_different_token_contract_cannot_fund_a_shared_wallet(): void
@@ -118,6 +130,83 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertDatabaseCount('external_money_receipts', 0);
         $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
         $this->assertDatabaseMissing('telegram_outbound_effects', ['source_id' => $target->id, 'target_type' => 'admin']);
+    }
+
+    public function test_three_customers_requesting_the_same_amount_are_credited_correctly_out_of_order(): void
+    {
+        $second = Customer::factory()->create(['telegram_id' => 961021]);
+        $third = Customer::factory()->create(['telegram_id' => 961022]);
+        $customers = [$this->customer, $second, $third];
+        $roots = [$this->root, $this->rootFor($second, 221), $this->rootFor($third, 222)];
+        $payables = [10_000_000, 10_001_000, 10_002_000];
+        $tokenUnits = ['10000000000000000000', '10001000000000000000', '10002000000000000000'];
+        $hashes = ['0x'.str_repeat('c', 64), '0x'.str_repeat('d', 64), '0x'.str_repeat('e', 64)];
+        $targets = [];
+        foreach ($customers as $index => $customer) {
+            $intent = $this->preview($customer, $roots[$index], '10')->intent;
+            $targets[$index] = $this->confirm($customer, $roots[$index], $intent)->topUp;
+            $this->assertSame($payables[$index], (int) $targets[$index]->payable_micro);
+            $this->assertSame(10_000_000, $targets[$index]->payment_snapshot['requested_micro']);
+            $this->assertSame(BscUsdtRailRpcFixture::ADDRESS, $targets[$index]->payment_snapshot['receiver_address']);
+        }
+
+        $settlement = app(UsdtTopUpSettlement::class);
+        foreach ([2, 0, 1] as $index) {
+            $log = array_replace($this->rpc->log(amount: $tokenUnits[$index]), ['transactionHash' => $hashes[$index]]);
+            $this->rpc->logs[] = $log;
+            $this->rpc->receipt['transactionHash'] = $hashes[$index];
+            $this->rpc->receipt['logs'] = [$log];
+            $target = $targets[$index];
+
+            $settlement->recover();
+            $settlement->recover();
+
+            $this->assertDatabaseHas('customer_usdt_balance_accounts', [
+                'customer_id' => $customers[$index]->id, 'balance_micro' => $payables[$index],
+            ]);
+            $this->assertDatabaseHas('external_money_receipts', [
+                'target_id' => $target->id, 'tx_hash' => $hashes[$index],
+            ]);
+            $this->travel(1)->minutes();
+        }
+
+        $settlement->recover();
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 3);
+        $this->assertDatabaseCount('external_money_receipts', 3);
+        $this->assertDatabaseCount('usdt_top_up_review_requests', 0);
+    }
+
+    public function test_shared_discovery_holds_multiple_candidate_transfers_without_selecting_a_hash(): void
+    {
+        $target = $this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent)->topUp;
+        $this->rpc->logs = [$this->rpc->log(), array_replace($this->rpc->log(index: 1), [
+            'transactionHash' => '0x'.str_repeat('c', 64),
+        ])];
+
+        app(UsdtTopUpSettlement::class)->recover();
+
+        $this->assertDatabaseHas('customer_usdt_top_up_settlement_work', [
+            'top_up_id' => $target->id, 'state' => 'manual_review', 'last_error' => 'shared_discovery_multiple_transfers',
+        ]);
+        $this->assertDatabaseCount('customer_usdt_top_up_inbox', 0);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
+    }
+
+    public function test_invalid_txid_does_not_stop_a_later_exact_transfer_from_being_discovered(): void
+    {
+        $target = $this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent)->topUp;
+        $settlement = app(UsdtTopUpSettlement::class);
+        $settlement->submit($this->customer, $target->id, '0x'.str_repeat('d', 64));
+        $settlement->check($target->id);
+        $this->assertDatabaseHas('customer_usdt_top_up_settlement_work', ['top_up_id' => $target->id, 'state' => 'manual_review']);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
+
+        $this->travel(1)->minutes();
+        $this->rpc->logs = [$this->rpc->log()];
+        $settlement->recover();
+        $settlement->recover();
+        $this->assertDatabaseHas('customer_usdt_top_up_resolutions', ['top_up_id' => $target->id, 'kind' => 'settled']);
+        $this->assertDatabaseCount('customer_usdt_balance_entries', 1);
     }
 
     public function test_bscscan_link_requires_owner_confirmation_then_settles_once(): void
@@ -135,10 +224,25 @@ final class SharedBscTopUpTest extends TestCase
         ]);
         $this->assertDatabaseCount('external_money_receipts', 0);
         $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
-        $preview = $this->ownerPreview($target);
+        $this->authenticateOwner();
+        $this->withCookie(config('session.cookie'), session()->getId());
+        $reviewUrl = route('admin.store-balance.usdt-review.index', ['top_up' => $target->id]);
+        $previewUrl = route('admin.store-balance.usdt-review.previews.store');
+        $reviewInput = ['top_up_id' => $target->id, 'reason' => 'Matched exchange withdrawal records with Customer account.'];
+        $this->post($previewUrl, $reviewInput + ['transaction_hash' => 'https://bscscan.com/tx/0x1234'])
+            ->assertRedirect($reviewUrl)->assertSessionHasErrors('transaction_hash');
+        $this->assertDatabaseCount('usdt_top_up_review_requests', 0);
+        $this->post($previewUrl, $reviewInput + ['transaction_hash' => 'https://bscscan.com/tx/'.BscUsdtRailRpcFixture::TX])
+            ->assertSessionHasNoErrors();
+        $preview = UsdtTopUpReviewRequest::query()->sole();
+        $this->assertSame(BscUsdtRailRpcFixture::TX, $preview->transaction_hash);
         $this->travel(1)->minutes();
         $settlement->recover();
-        $this->confirmOwnerPreview($preview);
+        $this->post(route('admin.store-balance.usdt-review.previews.confirm', $preview->id), [
+            'fingerprint' => $preview->fingerprint,
+            'version' => 1,
+            'password' => 'owner-password',
+        ])->assertRedirect($reviewUrl)->assertSessionHasNoErrors();
 
         $this->assertSame(1_000_000, (int) DB::table('customer_usdt_balance_entries')->sum('amount_micro'));
         $this->assertSame('settled', DB::table('customer_usdt_top_up_resolutions')->value('kind'));
@@ -200,7 +304,7 @@ final class SharedBscTopUpTest extends TestCase
 
     public function test_legacy_fuzzy_payment_does_not_claim_a_competing_exact_invoice(): void
     {
-        $first = $this->legacyTarget($this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent)->topUp, 1000002);
+        $first = $this->legacyTarget($this->confirm($this->customer, $this->root, $this->preview($this->customer, amount: '1.000002')->intent)->topUp);
         $other = Customer::factory()->create(['telegram_id' => 961011]);
         $root = $this->rootFor($other, 211);
         $second = $this->confirm($other, $root, $this->preview($other, $root)->intent)->topUp;
@@ -247,7 +351,7 @@ final class SharedBscTopUpTest extends TestCase
         $this->ownerPreview($first);
     }
 
-    public function test_open_invoices_keep_the_same_requested_payable(): void
+    public function test_open_invoices_reserve_distinct_payables_for_the_same_requested_amount(): void
     {
         $other = Customer::factory()->create(['telegram_id' => 961002]);
         $otherRoot = $this->rootFor($other, 201);
@@ -257,7 +361,9 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame('opened', $first->outcome);
         $this->assertSame('opened', $second->outcome);
         $this->assertSame(5_000_000, (int) $first->intent->payable_micro);
-        $this->assertSame(5_000_000, (int) $second->intent->payable_micro);
+        $this->assertSame(5_001_000, (int) $second->intent->payable_micro);
+        $this->assertSame(5_000_000, $second->intent->payment_snapshot['requested_micro']);
+        $this->assertSame($second->intent->id, $this->preview($other, $otherRoot, '5')->intent->id);
     }
 
     public function test_rotating_the_shared_address_invalidates_a_pending_preview(): void
@@ -285,7 +391,7 @@ final class SharedBscTopUpTest extends TestCase
         $otherRoot = $this->rootFor($other, 202);
         $secondPreview = $this->preview($other, $otherRoot);
         $second = $this->confirm($other, $otherRoot, $secondPreview->intent)->topUp;
-        $this->assertSame(1_000_000, (int) $second->amount_micro);
+        $this->assertSame(1_001_000, (int) $second->amount_micro);
 
         app(UsdtTopUpSettlement::class)->submit($other, $second->id, BscUsdtRailRpcFixture::TX);
         app(UsdtTopUpSettlement::class)->check($second->id);
@@ -326,15 +432,16 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertDatabaseCount('external_money_receipts', 1);
     }
 
-    public function test_existing_checkout_does_not_change_top_up_amount_or_explicit_fee(): void
+    public function test_top_up_avoids_checkout_payable_and_preserves_explicit_fee(): void
     {
         CustomerUsdtFundingPolicy::current()->update(['application_fee_micro' => 100000]);
         $payment = Payment::factory()->create(['provider' => 'manual', 'method' => 'USDT_BEP20', 'currency' => 'USDT', 'amount' => 1100000]);
         PaymentBscDetail::factory()->forPayment($payment)->create();
         $preview = $this->preview($this->customer);
         $this->assertSame('opened', $preview->outcome);
-        $this->assertSame(1000000, $preview->intent->amount_micro);
-        $this->assertSame(1100000, $preview->intent->payable_micro);
+        $this->assertSame(1001000, $preview->intent->amount_micro);
+        $this->assertSame(1101000, $preview->intent->payable_micro);
+        $this->assertSame(100000, $preview->intent->fee_micro);
     }
 
     public function test_checkout_amount_avoids_pending_and_confirmed_shared_top_up_amounts(): void
@@ -408,7 +515,7 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertStringStartsWith('usdt_reorg_incident:', DB::table('customer_usdt_balance_accounts')->where('customer_id', $this->customer->id)->value('frozen_reason'));
     }
 
-    public function test_short_transfer_cannot_credit_a_new_exact_amount_invoice(): void
+    public function test_short_transfer_needs_owner_review_and_credits_only_the_actual_amount(): void
     {
         $service = app(UsdtFundingIntentService::class);
         $opened = $service->open($this->customer, '961001', (int) $this->root->id, (int) $this->root->message_id,
@@ -425,8 +532,10 @@ final class SharedBscTopUpTest extends TestCase
         $this->assertSame(1000001, (int) $target->fresh()->payable_micro);
         $this->assertDatabaseCount('external_money_receipts', 0);
         $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
-        $this->expectException(DomainException::class);
-        $this->ownerPreview($target);
+        $preview = $this->ownerPreview($target);
+        $this->assertSame(990001, (int) $preview->amount_micro);
+        $this->confirmOwnerPreview($preview);
+        $this->assertDatabaseHas('customer_usdt_balance_entries', ['amount_micro' => 990001]);
     }
 
     public function test_exact_transfer_after_deadline_cannot_be_approved(): void
@@ -574,20 +683,21 @@ final class SharedBscTopUpTest extends TestCase
         }
     }
 
-    public function test_owner_can_attribute_one_of_two_invoices_with_the_same_amount(): void
+    public function test_owner_credits_the_selected_customer_for_a_reserved_amount(): void
     {
         $this->confirm($this->customer, $this->root, $this->preview($this->customer)->intent);
         $other = Customer::factory()->create(['telegram_id' => 961010]);
         $root = $this->rootFor($other, 210);
         $target = $this->confirm($other, $root, $this->preview($other, $root)->intent)->topUp;
-        $this->assertSame(1000000, (int) $target->payable_micro);
+        $this->assertSame(1001000, (int) $target->payable_micro);
+        $this->rpc->receipt['logs'] = [$this->rpc->log(amount: '1001000000000000000')];
         $settlement = app(UsdtTopUpSettlement::class);
         $settlement->submit($other, $target->id, BscUsdtRailRpcFixture::TX);
         $settlement->check($target->id);
         $this->assertDatabaseCount('customer_usdt_balance_entries', 0);
         $this->confirmOwnerPreview($this->ownerPreview($target));
-        $this->assertDatabaseMissing('customer_usdt_balance_accounts', ['customer_id' => $this->customer->id, 'balance_micro' => 1000000]);
-        $this->assertDatabaseHas('customer_usdt_balance_accounts', ['customer_id' => $other->id, 'balance_micro' => 1000000]);
+        $this->assertDatabaseMissing('customer_usdt_balance_accounts', ['customer_id' => $this->customer->id]);
+        $this->assertDatabaseHas('customer_usdt_balance_accounts', ['customer_id' => $other->id, 'balance_micro' => 1001000]);
     }
 
     public function test_shared_review_requires_an_attribution_basis(): void
@@ -609,7 +719,7 @@ final class SharedBscTopUpTest extends TestCase
     private function legacyTarget(CustomerUsdtTopUp $target, ?int $payableMicro = null): CustomerUsdtTopUp
     {
         $snapshot = $target->payment_snapshot;
-        unset($snapshot['requires_owner_attribution']);
+        unset($snapshot['requires_owner_attribution'], $snapshot['detect_unique_amount'], $snapshot['auto_settle_exact']);
         DB::table('customer_usdt_top_ups')->where('id', $target->id)->update([
             'payment_snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR),
             'amount_micro' => $payableMicro === null ? $target->amount_micro : $payableMicro - $target->fee_micro,

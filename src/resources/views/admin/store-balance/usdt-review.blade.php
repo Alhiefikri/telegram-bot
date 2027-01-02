@@ -123,13 +123,13 @@
                 <form method="POST" action="{{ route('admin.store-balance.usdt-review.previews.store') }}" class="mt-5 grid gap-3 border-t border-admin-line pt-4" aria-label="Tinjau transfer BSC">
                     @csrf
                     <input type="hidden" name="top_up_id" value="{{ $selected->id }}">
-                    <p class="text-sm font-medium text-admin-muted">Preview menggunakan TXID yang dikirim Customer untuk target ini dan transfer yang sudah diperiksa. TXID dan alamat pengirim bukan bukti kepemilikan. Periksa bukti independen yang menghubungkan transfer dengan Customer; bukti ambigu atau belum final ditahan tanpa kredit.</p>
+                    <p class="text-sm font-medium text-admin-muted">Preview menggunakan transfer yang sudah diperiksa, baik terdeteksi otomatis maupun dari TXID Customer. Periksa bukti independen yang menghubungkan transfer dengan Customer. Bukti ambigu atau belum final ditahan tanpa kredit.</p>
                     <x-admin-dashboard.field-label for="shared-review-reason">Dasar atribusi Customer (bukan TXID atau nominal saja)</x-admin-dashboard.field-label>
                     <x-admin-dashboard.textarea id="shared-review-reason" name="reason" :value="old('reason')" :rows="3" minlength="20" maxlength="1000" required />
                     <details @if(old('transaction_hash')) open @endif>
                         <summary class="min-h-11 cursor-pointer py-3 text-sm font-semibold text-admin-accent-strong">Pilih TXID jika ada lebih dari satu</summary>
-                        <x-admin-dashboard.field-label for="shared-review-hash">TXID yang dikirim Customer untuk target ini</x-admin-dashboard.field-label>
-                        <x-admin-dashboard.input id="shared-review-hash" name="transaction_hash" type="text" autocomplete="off" maxlength="66" :value="old('transaction_hash')" />
+                        <x-admin-dashboard.field-label for="shared-review-hash">TXID lengkap atau link BscScan untuk transfer ini (opsional)</x-admin-dashboard.field-label>
+                        <x-admin-dashboard.input id="shared-review-hash" name="transaction_hash" type="text" autocomplete="off" :maxlength="\App\Services\Bsc\BscTransactionInput::MAX_LENGTH" :value="old('transaction_hash')" />
                     </details>
                     <x-admin-dashboard.button type="submit" variant="ink">Periksa transfer dan kredit</x-admin-dashboard.button>
                 </form>

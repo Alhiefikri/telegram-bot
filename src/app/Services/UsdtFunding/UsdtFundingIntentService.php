@@ -12,11 +12,13 @@ use App\Models\CustomerUsdtTopUp;
 use App\Models\ManualPaymentSetting;
 use App\Models\TelegramNavigationRoot;
 use App\Services\Bsc\BscReadiness;
+use App\Services\Bsc\BscUniquePaymentAmount;
 use App\Services\UsdtBalance\UsdtMicroAmount;
 use App\Services\UsdtReceivers\UsdtDepositReceiverRegistry;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use OverflowException;
 
 /** Confirmation owns DB facts only. No rail, RPC, provider or Telegram calls. */
 final class UsdtFundingIntentService
@@ -28,6 +30,7 @@ final class UsdtFundingIntentService
         private readonly CustomerUsdtFundingReservationService $reservations,
         private readonly UsdtDepositReceiverRegistry $receivers,
         private readonly SharedTopUpReceiverRegistry $sharedReceivers,
+        private readonly BscUniquePaymentAmount $bscAmounts,
     ) {}
 
     public function open(Customer $customer, string $chatId, int $rootId, int $messageId, UsdtMicroAmount $amount, CustomerUsdtFundingRail $rail = CustomerUsdtFundingRail::BscUsdt): UsdtFundingIntentResult
@@ -81,10 +84,18 @@ final class UsdtFundingIntentService
                 if ($shared === null) {
                     return new UsdtFundingIntentResult('unavailable');
                 }
+                // Checkout uses this allocator under the same payment-setting lock.
+                try {
+                    $amountMicro = $this->bscAmounts->allocate($amountMicro + $feeMicro) - $feeMicro;
+                } catch (OverflowException) {
+                    return new UsdtFundingIntentResult('unavailable');
+                }
                 $sharedReceiverId = (int) $shared->getKey();
                 $terms = [
                     'requested_micro' => $amount->units(),
                     'requires_owner_attribution' => true,
+                    'detect_unique_amount' => true,
+                    'auto_settle_exact' => true,
                     'shared_receiver_id' => $sharedReceiverId,
                     'receiver_address' => $shared->address_normalized,
                     'chain_id' => (int) $shared->chain_id,

@@ -26,31 +26,36 @@ Add a new `bsc_shared` rail:
   authorized by the Owner on 2026-10-29, an active, verified BSC USDT checkout
   receiver can also serve top-ups by referencing its existing immutable
   `checkout` claim. Customer-exclusive deposit bindings remain isolated.
-- New top-ups keep the selected amount without a uniqueness suffix. Any
-  configured application fee remains separate. Checkout amount allocation
-  retains its existing rules and avoids known shared top-up amounts.
-- The Customer sends the exact amount to the shared address and submits the
-  transaction hash or a BscScan transaction link. The hash/link is only a
-  lookup hint.
+- New top-ups reserve the exact payable amount with the checkout allocator
+  under the shared payment-setting lock. When the selected amount plus fee is
+  occupied, the allocator tries 0.001-USDT increments. The increment is
+  credited to the Customer; the configured application fee stays separate.
+  Recent invoices remain reserved for the existing 24-hour lookback.
+- The Customer sends the displayed amount to the shared address. Bounded
+  finalized-log discovery searches the invoice window for an exact match.
+  A transaction hash or BscScan link remains an optional lookup hint.
+  Existing invoices without the discovery snapshot flag still require a hint.
 - The settlement verifies one successful USDT BEP20 Transfer to the snapshot
   address, the frozen invoice window, canonical block facts, minimum
-  confirmations and finalized-block rules. New invoices require the exact
-  payable amount inside the invoice window. Even an exact transfer awaits an
-  Owner's independent attribution and password confirmation. Previously issued
-  invoices keep their original amount and settlement terms.
+  confirmations and finalized-block rules. New auto-settlement invoices credit
+  only when finalized-log discovery identifies a single exact transfer, the
+  receipt independently verifies it in the invoice window, and no competing
+  binding or receipt claim exists. An exact hash alone is not auto-settlement
+  authority. Older invoices retain their original settlement terms. Exceptions
+  remain in Owner review or unresolved.
 - The global external-money receipt registry claims the `(chain, tx hash, log
   index)` identity once. A second target submitting the same transfer is
   routed to manual review, never credited twice.
-- Owner review can resolve a finalized transfer held for an ambiguous amount,
-  but not a TXID submitted against another target or a competing receipt claim.
-  Unverifiable transfers never credit a balance.
+- Multiple discovered transfers require review. Owner review cannot use a
+  TXID bound to another target or a competing receipt claim. Unverifiable
+  transfers never credit a balance.
 
 ## Consequences
 
 - The rail does not prove that the Customer owns the sending wallet. The
   first Customer to submit a public transaction hash could claim a transfer
-  made by someone else. For new invoices, neither a matching amount nor a
-  public hash authorizes an automatic credit.
+  made by someone else. New automatic credits use a reserved, immutable
+  invoice and independent chain discovery rather than first hash submission.
 - One shared address concentrates custody. The application stores only the
   public address and no key material; the Owner remains responsible for
   custody, monitoring and withdrawals.

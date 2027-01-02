@@ -9,6 +9,7 @@ use App\Models\CustomerUsdtTopUp;
 use App\Models\UsdtReorgRecoveryRequest;
 use App\Models\UsdtTopUpReviewRequest;
 use App\Models\User;
+use App\Services\Bsc\BscTransactionInput;
 use App\Services\UsdtBalance\UsdtMicroAmount;
 use App\Services\UsdtTopUps\UsdtReorgIncidentService;
 use App\Services\UsdtTopUps\UsdtTopUpReview;
@@ -95,11 +96,18 @@ final class AdminUsdtTopUpReviewController extends Controller
         if ($target->rail === 'bsc_shared') {
             $data = $request->validate([
                 'top_up_id' => ['required', 'uuid'],
-                'transaction_hash' => ['nullable', 'string', 'regex:/\A0x[a-fA-F0-9]{64}\z/'],
+                'transaction_hash' => ['nullable', 'string', 'max:'.BscTransactionInput::MAX_LENGTH],
                 'reason' => ['required', 'string', 'min:20', 'max:1000'],
             ]);
+            $submitted = $data['transaction_hash'] ?? null;
+            $hash = $submitted === null ? null : BscTransactionInput::normalize($submitted);
+            if ($submitted !== null && $hash === null) {
+                return redirect()->route('admin.store-balance.usdt-review.index', ['top_up' => $target->id])
+                    ->withErrors(['transaction_hash' => 'Masukkan TXID lengkap atau tautan transaksi BscScan yang valid. Jika hanya ada satu transfer, kolom ini boleh dikosongkan.'])
+                    ->withInput($request->only('reason', 'transaction_hash'));
+            }
             try {
-                $preview = $reviews->requestShared($request->user(), $target->id, $data['reason'], $data['transaction_hash'] ?? null);
+                $preview = $reviews->requestShared($request->user(), $target->id, $data['reason'], $hash);
             } catch (DomainException|InvalidArgumentException $error) {
                 return redirect()->route('admin.store-balance.usdt-review.index', ['top_up' => $target->id])
                     ->withErrors(['review' => 'Review ditahan. '.$error->getMessage()])

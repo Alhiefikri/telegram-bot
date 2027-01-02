@@ -221,11 +221,17 @@ final class TelegramUsdtBalanceIntents
                 $lines[] = $this->locale->translate($customer, 'balance.usdt.status.bep20_howto');
             }
             $lines[] = '';
-            $lines[] = $this->locale->translate($customer, $isBinance
-                ? 'balance.usdt.status.order_howto'
-                : 'balance.usdt.status.hash_howto');
-            $lines[] = '';
-            $lines[] = $this->locale->translate($customer, 'balance.usdt.status.wait_hint');
+            $proofHelp = match (true) {
+                $isBinance => 'balance.usdt.status.order_howto',
+                ($snapshot['auto_settle_exact'] ?? false) === true => 'balance.usdt.status.auto_credit_howto',
+                ($snapshot['detect_unique_amount'] ?? false) === true => 'balance.usdt.status.auto_detect_howto',
+                default => 'balance.usdt.status.hash_howto',
+            };
+            $lines[] = $this->locale->translate($customer, $proofHelp);
+            if (($snapshot['detect_unique_amount'] ?? false) !== true) {
+                $lines[] = '';
+                $lines[] = $this->locale->translate($customer, 'balance.usdt.status.wait_hint');
+            }
         } else {
             $credited = $status->isSettled() || $status->balanceAfterMicro !== null;
             $lines[] = '';

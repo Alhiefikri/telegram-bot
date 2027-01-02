@@ -7,6 +7,7 @@ namespace App\Services\Bsc;
 use App\Enums\PaymentStatus;
 use App\Models\Payment;
 use Illuminate\Support\Facades\DB;
+use OverflowException;
 
 /**
  * Keeps the catalog amount when free, then tries 0.001-USDT steps.
@@ -27,8 +28,8 @@ final class BscUniquePaymentAmount
         }
 
         $recent = now()->subHours(BscInvoiceAttribution::LOOKBACK_HOURS);
-        for ($rangeStart = $baseAmountMicro; ; $rangeStart += self::CANDIDATE_BATCH_SIZE * $increment) {
-            $rangeEnd = $rangeStart + ((self::CANDIDATE_BATCH_SIZE - 1) * $increment);
+        for ($rangeStart = $baseAmountMicro; ; $rangeStart = $candidate + $increment) {
+            $rangeEnd = $rangeStart + min(PHP_INT_MAX - $rangeStart, (self::CANDIDATE_BATCH_SIZE - 1) * $increment);
             $occupied = Payment::query()
                 ->where('provider', 'manual')
                 ->where('method', 'USDT_BEP20')
@@ -54,10 +55,16 @@ final class BscUniquePaymentAmount
                 $occupied[(int) $amount] = true;
             }
 
-            for ($candidate = $rangeStart; $candidate <= $rangeEnd; $candidate += $increment) {
+            for ($candidate = $rangeStart; ; $candidate += $increment) {
                 if (! isset($occupied[$candidate])) {
                     return $candidate;
                 }
+                if ($rangeEnd - $candidate < $increment) {
+                    break;
+                }
+            }
+            if (PHP_INT_MAX - $candidate < $increment) {
+                throw new OverflowException('No representable BSC payment amount remains.');
             }
         }
     }

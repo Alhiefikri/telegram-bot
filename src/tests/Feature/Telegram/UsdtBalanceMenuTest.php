@@ -10,6 +10,8 @@ use App\Models\CustomerBalanceAccount;
 use App\Models\CustomerUsdtFundingPolicy;
 use App\Models\CustomerUsdtTopUp;
 use App\Models\ManualPaymentSetting;
+use App\Models\Payment;
+use App\Models\PaymentBscDetail;
 use App\Models\TelegramNavigationRoot;
 use App\Models\User;
 use App\Services\Bsc\BscVerificationRpcClientInterface;
@@ -1089,6 +1091,10 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
     public function test_usdt_command_amount_opens_one_shared_target_without_money_effect(): void
     {
         $root = $this->startRoot();
+        $checkout = Payment::factory()->create([
+            'provider' => 'manual', 'method' => 'USDT_BEP20', 'currency' => 'USDT', 'amount' => 1_500_000,
+        ]);
+        PaymentBscDetail::factory()->forPayment($checkout)->create();
 
         $this->sendText('/usdt 1.5');
         $edit = $this->lastCanonicalEdit(self::CHAT_ID);
@@ -1097,19 +1103,25 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
 
         $this->assertStringContainsString('💎 Top-up via USDT BEP20', $copy);
         $this->assertStringContainsString('🧾 Invoice: usdt:', $copy);
-        $this->assertStringContainsString('Masuk saldo: 1.5 USDT', $copy);
-        $this->assertStringContainsString('Kirim tepat: 1.5 USDT', $copy);
+        $this->assertStringContainsString('Masuk saldo: 1.501 USDT', $copy);
+        $this->assertStringContainsString('Kirim tepat: 1.501 USDT', $copy);
+        $html = $edit['caption'] ?? $edit['text'];
+        $this->assertStringContainsString('<code>1.501</code> USDT', $html);
+        $this->assertStringContainsString('<code>'.BscUsdtRailRpcFixture::ADDRESS.'</code>', $html);
+        $buttons = array_merge(...$edit['reply_markup']['inline_keyboard']);
+        $this->assertSame([], array_column($buttons, 'copy_text'));
+        $this->assertStringContainsString('Saldo masuk otomatis', $copy);
         $this->assertStringNotContainsString('Nominal:', $copy);
         $this->assertStringContainsString('Kirim hanya USDT BEP20 ke alamat ini.', $copy);
         $this->assertStringContainsString("Alamat penerima\n0x", $copy);
-        $this->assertStringContainsString('Setelah transfer, tekan Kirim TXID / link BscScan', $copy);
+        $this->assertStringContainsString('Jika transfer belum terdeteksi, gunakan Kirim TXID / link BscScan.', $copy);
         $this->assertStringContainsString('Status: Menunggu pembayaran', $copy);
         $this->assertStringContainsString('🧾 Invoice: usdt:'.$target->id, $copy);
         $this->assertStringNotContainsString('Rp', $copy);
 
         $this->assertSame('bsc_shared', $target->rail);
-        $this->assertSame(1_500_000, (int) $target->amount_micro);
-        $this->assertSame(1_500_000, (int) $target->payable_micro);
+        $this->assertSame(1_501_000, (int) $target->amount_micro);
+        $this->assertSame(1_501_000, (int) $target->payable_micro);
         $this->assertSame(1, DB::table('customer_usdt_funding_reservations')->count());
         $this->assertSame(1, DB::table('customer_usdt_top_up_work')->count());
         $this->assertSame(1, DB::table('customer_usdt_top_up_settlement_work')->count());
@@ -1119,7 +1131,7 @@ final class UsdtBalanceMenuTest extends TelegramBotTestSupport
         // silently replacing the requested amount.
         $this->sendText('/usdt@lhiestore_bot 2');
         $copy = $this->editCopy($this->lastCanonicalEdit(self::CHAT_ID));
-        $this->assertStringContainsString('Kirim tepat: 1.5 USDT', $copy);
+        $this->assertStringContainsString('Kirim tepat: 1.501 USDT', $copy);
         $this->assertStringNotContainsString('Kirim tepat: 2 USDT', $copy);
         $this->assertSame(1, CustomerUsdtTopUp::query()->count());
         $this->assertSame($target->id, CustomerUsdtTopUp::query()->sole()->id);
